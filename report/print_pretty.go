@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -167,6 +168,12 @@ func escapeSnippet(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// escapeInline keeps untrusted metadata on a single terminal line. Snippets
+// preserve tabs and newlines for layout; metadata must display them literally.
+func escapeInline(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(escapeSnippet(s), "\t", `\t`), "\n", `\n`)
 }
 
 // normalizeSnippet changes presentation only. Preserve the column hint through
@@ -730,16 +737,21 @@ func (p *prettyRenderer) meta(f Finding, noColor bool, redact uint) {
 		}
 		p.println("│")
 		if f.Location.Path != "" {
-			p.dotLeader("path", f.Location.Path, maxKey)
+			p.dotLeader("path", escapeInline(f.Location.Path), maxKey)
 		}
 		if f.Confidence != "" {
-			p.dotLeader("confidence", strings.ToUpper(f.Confidence), maxKey)
+			p.dotLeader("confidence", escapeInline(strings.ToUpper(f.Confidence)), maxKey)
 		}
 		if len(encodings) > 0 {
-			p.dotLeader("encoding", strings.Join(encodings, ", "), maxKey)
+			p.dotLeader("encoding", escapeInline(strings.Join(encodings, ", ")), maxKey)
 		}
 	}
+	// The snippet shows the matching lines; keep message metadata to its subject.
 	attributes := reportAttributes(f.Attributes)
+	if strings.HasPrefix(f.Attr("resource"), "git.") && f.Attr("url") == "" {
+		attributes = maps.Clone(attributes)
+		attributes["url"] = "local only"
+	}
 	if len(attributes) > 0 {
 		if f.Location.Path == "" && f.Confidence == "" && len(encodings) == 0 {
 			p.println("│")
@@ -749,13 +761,11 @@ func (p *prettyRenderer) meta(f Finding, noColor bool, redact uint) {
 		keys := make([]string, 0, len(attributes))
 		for k := range attributes {
 			keys = append(keys, k)
-			if len(k) > maxK {
-				maxK = len(k)
-			}
+			maxK = max(maxK, len(escapeInline(k)))
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			p.dotLeader(k, attributes[k], maxK)
+			p.dotLeader(escapeInline(k), escapeInline(attributes[k]), maxK)
 		}
 	}
 	if !f.Analysis.IsZero() {

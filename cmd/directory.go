@@ -8,8 +8,18 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/scan"
-	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 )
+
+// multipleErrors wraps multiple scan errors into a single error that supports
+// errors.Unwrap so callers can inspect individual errors.
+type multipleErrors struct {
+	msg  string
+	errs []error
+}
+
+func (e *multipleErrors) Error() string   { return e.msg }
+func (e *multipleErrors) Unwrap() []error { return e.errs }
 
 type DirectoryCmd struct {
 	ScanFlags          `embed:""`
@@ -60,7 +70,7 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 		}
 		validationEnabled = validationEnabled || runner.ValidationEnabled()
 
-		s := &sources.Files{
+		s := &filesystem.Files{
 			Logger:          runtime.Logger(),
 			Prefilter:       findings.FilePrefilterFunc(filters.shouldSkip),
 			FollowSymlinks:  options.FollowSymlinks,

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -31,8 +32,10 @@ import (
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
+	"github.com/betterleaks/betterleaks/v2/sources/gitpatch"
+	"github.com/betterleaks/betterleaks/v2/sources/gogit"
 	"github.com/betterleaks/betterleaks/v2/sources/prefilter"
-	"github.com/betterleaks/betterleaks/v2/sources/scm"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
@@ -548,7 +551,7 @@ func TestPathOnlyRuleRunsOnFirstFileFragment(t *testing.T) {
 	}
 	timingCollector := ruletiming.NewCollector()
 	scanner := mustNew(t, cfg)
-	source := &sources.File{
+	source := &filesystem.File{
 		Content: strings.NewReader(strings.Repeat("aa\n\n", 100_000)),
 		Path:    "bundle.p12",
 	}
@@ -2403,6 +2406,8 @@ func expectedAWSFinding(line string, location report.Location) report.Finding {
 }
 
 // TestFromGit tests the FromGit function
+//
+//nolint:exhaustruct // Fixtures specify only the options relevant to the scenario.
 func TestFromGit(t *testing.T) {
 	previous := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
@@ -2687,18 +2692,14 @@ func TestFromGit(t *testing.T) {
 			cfg := loadTestConfig(t, "simple")
 			scanner := mustNew(t, cfg)
 
-			platform, remoteURL := sources.ResolveRemote(t.Context(), scm.UnknownPlatform, tt.source)
-			findings, err := collectSourceFindings(
-				t.Context(), scanner,
-
-				&sources.Git{
-					RepoPath:        tt.source,
-					LogOpts:         tt.logOpts,
-					Prefilter:       mustPrefilter(t, cfg.PrefilterExpr),
-					Platform:        platform,
-					RemoteURL:       remoteURL,
-					MaxArchiveDepth: 8,
-				})
+			var src sources.Source = &gogit.Source{RepoPath: tt.source, MaxArchiveDepth: 8, Prefilter: mustPrefilter(t, cfg.PrefilterExpr)}
+			if tt.logOpts != "" {
+				args := append([]string{"-C", tt.source, "log", "-p", "-U0"}, strings.Fields(tt.logOpts)...)
+				patch, err := exec.Command("git", args...).Output()
+				require.NoError(t, err)
+				src = &gitpatch.GitDiff{Content: bytes.NewReader(patch), Prefilter: mustPrefilter(t, cfg.PrefilterExpr)}
+			}
+			findings, err := collectSourceFindings(t.Context(), scanner, src)
 
 			require.NoError(t, err)
 
@@ -2710,6 +2711,7 @@ func TestFromGit(t *testing.T) {
 	}
 }
 
+//nolint:exhaustruct // Fixtures specify only the options relevant to the scenario.
 func TestFromGitStaged(t *testing.T) {
 	tests := []struct {
 		cfgName          string
@@ -2749,17 +2751,9 @@ func TestFromGitStaged(t *testing.T) {
 	for _, tt := range tests {
 		cfg := loadTestConfig(t, "simple")
 		scanner := mustNew(t, cfg)
-		platform, remoteURL := sources.ResolveRemote(t.Context(), scm.UnknownPlatform, tt.source)
-		findings, err := collectSourceFindings(
-			t.Context(), scanner,
-
-			&sources.Git{
-				RepoPath:  tt.source,
-				Mode:      sources.GitStaged,
-				Prefilter: mustPrefilter(t, cfg.PrefilterExpr),
-				Platform:  platform,
-				RemoteURL: remoteURL,
-			})
+		patch, err := exec.Command("git", "-C", tt.source, "diff", "--cached", "-U0", "--no-ext-diff", "--no-textconv").Output()
+		require.NoError(t, err)
+		findings, err := collectSourceFindings(t.Context(), scanner, &gitpatch.GitDiff{Content: bytes.NewReader(patch), Prefilter: mustPrefilter(t, cfg.PrefilterExpr)})
 
 		require.NoError(t, err)
 
@@ -2791,7 +2785,7 @@ func TestScanBinaryFiles(t *testing.T) {
 		t.Run(engine.Version(), func(t *testing.T) {
 			for _, usePrefilter := range []bool{true, false} {
 				t.Run(fmt.Sprintf("prefilter=%t", usePrefilter), func(t *testing.T) {
-					source := &sources.Files{Path: dir}
+					source := &filesystem.Files{Path: dir}
 					want := []string{"program", "program.exe", "report.pdf", "data.bin"}
 					if usePrefilter {
 						source.Prefilter = mustPrefilter(t, cfg.PrefilterExpr)
@@ -2844,7 +2838,7 @@ func TestScanTGZArchives(t *testing.T) {
 			path := filepath.Join(t.TempDir(), tc.name)
 			require.NoError(t, os.WriteFile(path, tc.data, 0o600))
 			for depth := 0; depth <= tc.depth; depth++ {
-				findings, err := collectSourceFindings(t.Context(), scanner, &sources.Files{Path: path, MaxArchiveDepth: depth})
+				findings, err := collectSourceFindings(t.Context(), scanner, &filesystem.Files{Path: path, MaxArchiveDepth: depth})
 				require.NoError(t, err)
 				if depth < tc.depth {
 					require.Empty(t, findings, "archive depth %d", depth)
@@ -2874,7 +2868,7 @@ func TestBinaryFindingReports(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "data.db")
 				require.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
 				scanner := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(1))
-				findings, err := collectSourceFindings(t.Context(), scanner, &sources.Files{Path: path})
+				findings, err := collectSourceFindings(t.Context(), scanner, &filesystem.Files{Path: path})
 				require.NoError(t, err)
 				require.Len(t, findings, 1)
 				f := findings[0]
@@ -3009,7 +3003,7 @@ func TestFromFiles(t *testing.T) {
 			findings, err := collectSourceFindings(
 				t.Context(), scanner,
 
-				&sources.Files{
+				&filesystem.Files{
 					Prefilter:      mustPrefilter(t, cfg.PrefilterExpr),
 					FollowSymlinks: true,
 					Path:           tt.source,
@@ -3460,7 +3454,7 @@ func TestDetectWithArchives(t *testing.T) {
 			scanner := mustNew(t, cfg)
 			findings, err := collectSourceFindings(
 				ctx, scanner,
-				&sources.Files{
+				&filesystem.Files{
 					Path:            tt.source,
 					Prefilter:       mustPrefilter(t, cfg.PrefilterExpr),
 					MaxArchiveDepth: 8,
@@ -3517,7 +3511,7 @@ func TestDetectWithSymlinks(t *testing.T) {
 		findings, err := collectSourceFindings(
 			t.Context(), scanner,
 
-			&sources.Files{
+			&filesystem.Files{
 				Prefilter:      mustPrefilter(t, cfg.PrefilterExpr),
 				FollowSymlinks: true,
 				Path:           tt.source,

@@ -1,0 +1,261 @@
+package filesystem
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
+	"github.com/mholt/archives"
+	"github.com/stretchr/testify/require"
+)
+
+// panicReader panics on the first Read, emulating a decompressor that blows up
+// on malformed content after OpenReader already succeeded.
+type panicReader struct {
+	closed bool
+}
+
+func (p *panicReader) Read([]byte) (int, error) {
+	panic("boom during read")
+}
+
+func (p *panicReader) Close() error {
+	p.closed = true
+	return nil
+}
+
+// panicDecompressor is an archives.Decompressor whose reader panics. When
+// panicOnOpen is set, OpenReader itself panics instead.
+type panicDecompressor struct {
+	reader      io.ReadCloser
+	openErr     error
+	panicOnOpen bool
+}
+
+func (d *panicDecompressor) OpenReader(_ io.Reader) (io.ReadCloser, error) {
+	if d.panicOnOpen {
+		panic("boom during open")
+	}
+	return d.reader, d.openErr
+}
+
+type closePanicReader struct {
+	io.Reader
+}
+
+func (*closePanicReader) Close() error {
+	panic("boom during close")
+}
+
+func TestFile_decompressorFragments_recoversAndClosesReader(t *testing.T) {
+	t.Run("panic while reading closes the inner reader", func(t *testing.T) {
+		pr := &panicReader{}
+		s := &File{Path: "evil.lz"}
+
+		require.NotPanics(t, func() {
+			s.decompressorFragments(
+				t.Context(),
+				&panicDecompressor{reader: pr},
+				strings.NewReader("irrelevant"),
+				func(sources.Fragment, error) error { return nil },
+			)
+		})
+
+		require.True(t, pr.closed, "inner reader should be closed after a recovered panic")
+	})
+
+	t.Run("panic inside OpenReader is recovered", func(t *testing.T) {
+		s := &File{Path: "evil.lz"}
+
+		require.NotPanics(t, func() {
+			s.decompressorFragments(
+				t.Context(),
+				&panicDecompressor{panicOnOpen: true},
+				strings.NewReader("irrelevant"),
+				func(sources.Fragment, error) error { return nil },
+			)
+		})
+	})
+
+	t.Run("typed nil reader returned with an error is not closed", func(t *testing.T) {
+		var typedNilReader *panicReader
+		yielded := false
+		s := &File{Path: "evil.gz"}
+
+		require.NotPanics(t, func() {
+			s.decompressorFragments(
+				t.Context(),
+				&panicDecompressor{
+					reader:  typedNilReader,
+					openErr: errors.New("invalid header"),
+				},
+				strings.NewReader("irrelevant"),
+				func(sources.Fragment, error) error {
+					yielded = true
+					return nil
+				},
+			)
+		})
+
+		require.False(t, yielded)
+	})
+
+	t.Run("panic while closing the inner reader is recovered", func(t *testing.T) {
+		s := &File{Path: "evil.gz"}
+
+		require.NotPanics(t, func() {
+			s.decompressorFragments(
+				t.Context(),
+				&panicDecompressor{
+					reader: &closePanicReader{Reader: strings.NewReader("")},
+				},
+				strings.NewReader("irrelevant"),
+				func(sources.Fragment, error) error { return nil },
+			)
+		})
+	})
+}
+
+// panicExtractor is an archives.Extractor whose Extract panics, emulating a
+// decoder (e.g. rardecode) that blows up on a malformed archive header.
+type panicExtractor struct{}
+
+func (panicExtractor) Extract(context.Context, io.Reader, archives.FileHandler) error {
+	panic("boom during extract")
+}
+
+func TestFile_extractorFragments_recoversPanic(t *testing.T) {
+	s := &File{Path: "evil.rar"}
+
+	require.NotPanics(t, func() {
+		s.extractorFragments(
+			t.Context(),
+			panicExtractor{},
+			strings.NewReader("irrelevant"),
+			func(sources.Fragment, error) error { return nil },
+		)
+	})
+}
+
+// TestFile_Fragments_malformedRarDoesNotPanic drives the real 16-byte RAR5
+// payload through the public entry point. Before the extractorFragments
+// recover() guard, this panicked with "slice bounds out of range [3:1]" inside
+// rardecode and killed the process.
+func TestFile_Fragments_malformedRarDoesNotPanic(t *testing.T) {
+	// RAR5 signature followed by 8 zero bytes -> block header parses size = 0.
+	payload := "Rar!\x1a\x07\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+	s := &File{
+		Content:         strings.NewReader(payload),
+		Path:            "evil.rar",
+		MaxArchiveDepth: 5,
+	}
+
+	require.NotPanics(t, func() {
+		err := s.Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+		require.NoError(t, err)
+	})
+}
+
+// TestFile_Fragments_malformedGzipDoesNotPanic drives a gzip header with an
+// invalid compression method through the public entry point. OpenReader
+// returns an error and an io.ReadCloser interface holding a nil *gzip.Reader.
+func TestFile_Fragments_malformedGzipDoesNotPanic(t *testing.T) {
+	payload := "\x1f\x8b\x02\x00\x00\x00\x00\x00\x00\x03"
+	yielded := false
+	s := &File{
+		Content:         strings.NewReader(payload),
+		Path:            "evil.gz",
+		MaxArchiveDepth: 5,
+	}
+
+	require.NotPanics(t, func() {
+		err := s.Fragments(t.Context(), func(sources.Fragment, error) error {
+			yielded = true
+			return nil
+		})
+		require.NoError(t, err)
+	})
+	require.False(t, yielded)
+}
+
+func TestFile_Fragments_marksFirstFragment(t *testing.T) {
+	s := &File{
+		Content: strings.NewReader(strings.Repeat("a", stream.BufferSize-2) + "\n\nbb\n\n"),
+		Path:    "example.txt",
+	}
+
+	var fragments []sources.Fragment
+	require.NoError(t, s.Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
+		require.NoError(t, err)
+		fragments = append(fragments, fragment)
+		return nil
+	}))
+
+	require.Len(t, fragments, 2)
+	require.Equal(t, strings.Repeat("a", stream.BufferSize-2)+"\n\n", fragments[0].Raw)
+	require.Equal(t, "bb\n\n", fragments[1].Raw)
+	require.Equal(t, "true", fragments[0].Attr(sources.AttrFSFirstFragment))
+	require.Equal(t, "false", fragments[1].Attr(sources.AttrFSFirstFragment))
+}
+
+func TestFileLZ4StrictEndOfStream(t *testing.T) {
+	const text = "Package: example\nDescription: package-index-test-content\n"
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "Packages", Mode: 0600, Size: int64(len(text))}))
+	_, err := tw.Write([]byte(text))
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	for _, tc := range []struct {
+		name    string
+		content []byte
+	}{
+		{"plain", []byte(text)},
+		{"empty", nil},
+		{"tar", archive.Bytes()},
+	} {
+		for _, damage := range []string{"none", "checksum", "truncated"} {
+			t.Run(tc.name+"/"+damage, func(t *testing.T) {
+				var compressed bytes.Buffer
+				w, err := (archives.Lz4{}).OpenWriter(&compressed)
+				require.NoError(t, err)
+				_, err = w.Write(tc.content)
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				data := compressed.Bytes()
+				switch damage {
+				case "checksum":
+					data[len(data)-1] ^= 0xff
+				case "truncated":
+					data = data[:len(data)-2]
+				}
+				src := &File{Content: bytes.NewReader(data), Path: "Packages.lz4", DetectArchive: true, StrictArchives: true, MaxArchiveDepth: 8}
+				var content strings.Builder
+				var errs []error
+				err = src.Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
+					if err != nil {
+						errs = append(errs, err)
+					} else {
+						content.WriteString(fragment.Raw)
+					}
+					return nil
+				})
+				require.NoError(t, err)
+				if damage == "none" {
+					require.Empty(t, errs)
+					if tc.name != "empty" {
+						require.Contains(t, content.String(), text)
+					}
+				} else {
+					require.NotEmpty(t, errs)
+				}
+			})
+		}
+	}
+}
