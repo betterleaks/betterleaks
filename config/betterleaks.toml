@@ -2664,6 +2664,7 @@ confidence = "high"
 keywords = ["curl"]
 filter = '''
 entropy(finding["secret"]) <= 2.75
+|| matchesAny(finding["secret"], ["(?i)^your[a-z0-9_-]*(?:key|token)(?:[_-]?here)?$"])
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
