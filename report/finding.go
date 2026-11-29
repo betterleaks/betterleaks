@@ -88,6 +88,8 @@ func reportAttributes(attributes map[string]string) map[string]string {
 type Match struct {
 	Full  string `json:"full"`
 	Value string `json:"value"`
+	// Entropy is the original non-empty Value's Shannon entropy in bits per byte, rounded to three significant digits.
+	Entropy json.Number `json:"entropy,omitempty"`
 	// Fingerprint identifies the original Value bytes independently of rule or location.
 	// It is a 64-character lowercase SHA-256 digest, or hmac-sha256: followed by
 	// the HMAC-SHA-256 digest when the scanner has a fingerprint key.
@@ -101,6 +103,12 @@ type Match struct {
 	// pretty-output snippets and local filtering. It is not serialized or exposed
 	// to provider expressions.
 	Line string `json:"-"`
+
+	// LineColumnOffset is the zero-based byte offset of Line's first byte within
+	// its source line. It is non-zero when a long source line was split into
+	// chunks, so Location.StartColumn (a source-wide column) can be rebased onto
+	// Line for snippet rendering. It is not serialized.
+	LineColumnOffset int `json:"-"`
 
 	// Context is the explicitly requested source window around the match, also
 	// exposed as finding.context to local filters. It stays empty when no context

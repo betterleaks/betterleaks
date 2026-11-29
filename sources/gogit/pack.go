@@ -2,7 +2,7 @@ package gogit
 
 import (
 	"bufio"
-	"compress/zlib"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/internal/gitpack"
+	"github.com/klauspost/compress/zlib"
 )
 
 type objectPack struct {
@@ -22,6 +23,9 @@ type objectPack struct {
 		io.ReaderAt
 		io.Closer
 	}
+	// data is the mapped pack, when mapping succeeded. Inflating from it
+	// avoids copying compressed bytes through a buffered reader.
+	data     []byte
 	end      int64
 	hashSize int
 }
@@ -78,7 +82,10 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 				index.Close()
 				return err
 			}
-			p := &objectPack{index: index, file: f, end: end - int64(id.Size()), hashSize: id.Size()}
+			p := &objectPack{index: index, file: f, data: nil, end: end - int64(id.Size()), hashSize: id.Size()}
+			if mapped, ok := f.(interface{ Bytes() []byte }); ok && int64(len(mapped.Bytes())) == end {
+				p.data = mapped.Bytes()
+			}
 			s.packs = append(s.packs, p)
 			var header [12]byte
 			if _, err := f.ReadAt(header[:], 0); err != nil {
@@ -118,18 +125,19 @@ func (s *objectStorage) closePacks() {
 
 type packInflater struct {
 	input  *bufio.Reader
+	mapped bytes.Reader
 	reader io.ReadCloser
 	buffer [32 << 10]byte
 }
 
 var packInflaters = sync.Pool{New: func() any {
-	return &packInflater{input: bufio.NewReaderSize(nil, 8192), reader: nil, buffer: [32 << 10]byte{}}
+	return &packInflater{input: bufio.NewReaderSize(nil, 8192), mapped: bytes.Reader{}, reader: nil, buffer: [32 << 10]byte{}}
 }}
 
 // readPacked reconstructs a packed object. It walks the delta chain down to a
 // cached or undeltified base reading only record headers, then inflates and
 // applies one delta at a time back up. Chain depth costs one position per
-// link, never stack frames or retained delta instructions.
+// link. Large intermediate versions borrow ranges between checkpoints.
 func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) (*storedObject, error) {
 	type link struct {
 		id     gitobj.Hash
@@ -138,6 +146,9 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 	}
 	var chain []link
 	var base *storedObject
+	// work is what the versions built since the last cached one cost,
+	// including inflating a base read whole.
+	work := float64(0)
 	for base == nil {
 		if err := s.ctx.Err(); err != nil {
 			return nil, err
@@ -155,8 +166,9 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 			return nil, fmt.Errorf("pack object %s: %w", id, err)
 		}
 		if !e.kind.IsDelta() {
-			base = &storedObject{id: id, kind: e.kind, raw: e.raw}
+			base = &storedObject{id: id, kind: e.kind, raw: e.raw, work: inflateWork * float64(len(e.raw))}
 			s.keep(base)
+			work = base.work
 			break
 		}
 		if len(chain) == maxDeltaChain {
@@ -179,22 +191,48 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 			if base, err = s.readFallback(id); err != nil {
 				return nil, err
 			}
+			work = inflateWork * float64(len(base.raw))
 			break
 		}
 		p, offset = next, nextOffset
 	}
+	if len(chain) == 0 {
+		return base, nil
+	}
+	var versions gitpack.DeltaChain
+	versions.Reset(base.raw)
 	for i := len(chain) - 1; i >= 0; i-- {
 		l := chain[i]
+		if len(base.raw) >= 64<<10 {
+			if cached := s.cached(l.id); cached != nil {
+				base = cached
+				versions.Reset(base.raw)
+				work = 0
+				continue
+			}
+		}
 		e, err := s.inflate(l.pack, l.offset, true)
 		if err != nil {
 			return nil, fmt.Errorf("pack object %s: %w", l.id, err)
 		}
-		raw, err := applyDelta(s.ctx, base.raw, e.raw, s.limit)
+		// Materializing every large intermediate can evict the very bases
+		// neighboring commits need. Bound borrowed inputs to eight deltas.
+		checkpoint := i%8 == 0 || s.disk != nil
+		err = versions.Apply(s.ctx, e.raw, s.limit, checkpoint)
+		if errors.Is(err, gitpack.ErrLimit) {
+			err = limitf("%s", err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("delta %s: %w", l.id, err)
 		}
-		base = &storedObject{id: l.id, kind: base.kind, raw: raw}
-		s.keep(base)
+		work += inflateWork * float64(len(e.raw))
+		if raw, ready := versions.Text(); ready {
+			work += float64(len(raw))
+			base = &storedObject{id: l.id, kind: base.kind, raw: raw, work: work}
+			if checkpoint || len(raw) < 256<<10 {
+				s.keep(base)
+			}
+		}
 	}
 	return base, nil
 }
@@ -216,9 +254,22 @@ func (s *objectStorage) inflate(p *objectPack, offset int64, deltas bool) (packE
 		return e, errors.New("git pack offset out of bounds")
 	}
 	inflater := packInflaters.Get().(*packInflater)
-	defer func() { inflater.input.Reset(nil); packInflaters.Put(inflater) }()
-	r := inflater.input
-	r.Reset(io.NewSectionReader(p.file, offset, p.end-offset))
+	defer func() {
+		inflater.input.Reset(nil)
+		inflater.mapped.Reset(nil)
+		packInflaters.Put(inflater)
+	}()
+	var r interface {
+		io.Reader
+		io.ByteReader
+	}
+	if p.data != nil {
+		inflater.mapped.Reset(p.data[offset:p.end])
+		r = &inflater.mapped
+	} else {
+		inflater.input.Reset(io.NewSectionReader(p.file, offset, p.end-offset))
+		r = inflater.input
+	}
 	header, err := gitpack.ReadHeader(r, offset, p.hashSize, s.limit)
 	if errors.Is(err, gitpack.ErrLimit) {
 		return e, limitf("%s", err)
@@ -239,27 +290,37 @@ func (s *objectStorage) inflate(p *objectPack, offset int64, deltas bool) (packE
 	if err != nil {
 		return e, err
 	}
-	var out strings.Builder
-	out.Grow(int(size))
-	_, err = io.CopyBuffer(&out, io.LimitReader(contextReader{s.ctx, inflater.reader}, size+1), inflater.buffer[:])
+	e.raw, err = inflater.readBody(s.ctx, int(size))
 	if closeErr := inflater.reader.Close(); err == nil {
 		err = closeErr
 	}
-	if err != nil {
-		return e, err
-	}
-	if int64(out.Len()) != size {
-		return e, errors.New("git packed object size mismatch")
-	}
-	e.raw = out.String()
-	return e, nil
+	return e, err
 }
 
-// applyDelta preserves the scan's skipped-content classification for shared decoder limits.
-func applyDelta(ctx context.Context, base, delta string, limit int64) (string, error) {
-	raw, err := gitpack.ApplyDelta(ctx, base, delta, limit)
-	if errors.Is(err, gitpack.ErrLimit) {
-		return "", limitf("%s", err)
+// Read through EOF to verify zlib's checksum, even when the declared size
+// has already been reached. Keep the builder and size accounting local.
+func (p *packInflater) readBody(ctx context.Context, size int) (string, error) {
+	var out strings.Builder
+	out.Grow(size)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		remaining := size - out.Len()
+		buf := p.buffer[:]
+		if remaining < len(buf) {
+			buf = buf[:remaining+1]
+		}
+		n, err := p.reader.Read(buf)
+		if err != nil && err != io.EOF {
+			return "", err
+		}
+		if n > remaining || (err == io.EOF && n < remaining) {
+			return "", errors.New("git packed object size mismatch")
+		}
+		out.Write(buf[:n])
+		if err == io.EOF {
+			return out.String(), nil
+		}
 	}
-	return raw, err
 }

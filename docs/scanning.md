@@ -56,7 +56,7 @@ Sources choose their own bounded I/O concurrency, independently of detection:
 | Source work | Concurrency |
 | :--- | :--- |
 | Filesystem readers | `GOMAXPROCS` |
-| Git history workers | Up to `min(GOMAXPROCS, 8)` |
+| Git history workers | Up to `min(GOMAXPROCS, 16)` |
 | S3 and Hugging Face object reads | 4 |
 | GitHub Actions runs | 4 |
 | Provider repositories or buckets | One target at a time |
@@ -622,6 +622,8 @@ Notes are scanned when `--include=notes` is selected.
 ```sh
 betterleaks git .                                # all history
 betterleaks git . --revision=origin/main..HEAD   # commits not yet on origin/main
+betterleaks git . --commit-list-file=commits.txt # only the listed commits
+git rev-list main..feature | betterleaks git . --commit-list-file=-
 betterleaks git . --include=commit-messages,notes
 betterleaks git . --since=2026-01-01 --author='Example <'
 betterleaks git https://github.com/owner/repo
@@ -639,6 +641,7 @@ validation, and diagnostic flags are also available; see `betterleaks git --help
 | `--clone-ref` | None | Add a fully qualified ref or pattern to the URL fetch; repeatable. |
 | `--clone-all-refs` | Off | Fetch all advertised refs under `refs/`; URL scans only. |
 | `--revision` | HEAD and all non-note refs | Start at a revision, or select an `A..B` range, from available history. |
+| `--commit-list-file` | None | Scan only the full commit IDs listed in a file, or stdin with `-`, without walking their history. |
 | `--since`, `--until` | Unbounded | Inclusive committer-date bounds, RFC3339 or `YYYY-MM-DD` (UTC). |
 | `--author`, `--committer` | No filter | Go regular expressions over `Name <email>`. |
 | `--max-commits` | `0` (unlimited) | Limit selected commits in the history walk. |
@@ -734,6 +737,18 @@ content counts as unreachable. `objects` includes the unreachable blobs.
   commit or annotated tag that peels to a commit; ambiguous prefixes fail.
   A full object ID naming a blob, tree, or missing object fails even if a branch
   has the same name. Use `refs/heads/NAME` to select such a branch explicitly.
+- `--commit-list-file=PATH` scans exactly the full commit IDs in PATH, one per
+  line; use `--commit-list-file=-` to read the list from stdin. Surrounding
+  whitespace and blank lines are ignored. Duplicate commits are scanned once.
+  Earlier commits are not selected automatically. Each selected commit is compared
+  with its first parent. Annotated tags select the commits they point to; an ID
+  naming a blob, tree, or missing object fails the scan. Empty input scans no
+  commits. It cannot be combined with `--revision` or `--include=reflogs`.
+  Date and identity filters and `--max-commits` still apply. Merge patches still
+  require `--include=merges`. Files and stdin are read once during execution,
+  with a 256 MiB input limit, including whitespace and duplicate IDs. Oversized
+  input fails the scan rather than scanning a partial list. `--max-commits` does
+  not reduce how much of the input list is read or validated.
 - `--since` and `--until` filter by committer time, in RFC3339 or `YYYY-MM-DD`
   (UTC). A date-only `--until` includes that whole day. Filtering never prunes the
   walk, so backdated commits are still found.
@@ -750,9 +765,10 @@ content counts as unreachable. `objects` includes the unreachable blobs.
   commits, as `git log -p` shows them: their whole tree appears as added. For
   exact attribution, fetch full history (`fetch-depth: 0` in GitHub Actions).
 
-The revision, date, and identity filters combine with AND. Object scans are not
-restricted by these filters or `--max-commits`. Notes and tag and reflog messages
-aren't restricted by `--revision`. Date and identity filters apply to note
+The revision or commit list, date, and identity filters combine with AND. Object
+scans are not restricted by these filters or `--max-commits`. Notes and tag messages
+aren't restricted by `--revision` or `--commit-list-file`; reflog messages aren't
+restricted by `--revision`. Date and identity filters apply to note
 commits, and `--max-commits` applies separately to each notes ref. Tag and reflog
 messages have none of these commit filters.
 
@@ -863,10 +879,14 @@ as needed; reopening a replaced or modified file causes an incomplete scan.
 ### Storage outside the repository
 
 A `.git` file, `commondir`, or `objects/info/alternates` can point at Git storage
-anywhere on disk. By default Betterleaks refuses storage outside the repository's
-directory, so a crafted repository cannot make it read, and report the secrets
-of, another repository on the same machine. Linked worktrees created with
-`git worktree add` are allowed because their main repository registers them.
+anywhere on disk. Git can also name object directories through
+`GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which a
+`receive-pack` quarantine uses. Betterleaks reads them like alternates, before
+the `objects/info/alternates` entries. By default Betterleaks refuses storage
+outside the repository's directory, so a crafted repository cannot make it read,
+and report the secrets of, another repository on the same machine. Linked
+worktrees created with `git worktree add` are allowed because their main
+repository registers them.
 Shared refs come from the common Git directory; `refs/bisect`, `refs/rewritten`,
 and `refs/worktree` come from the selected worktree. Reflog scanning includes
 the journals of all registered worktrees.
@@ -874,8 +894,9 @@ When `extensions.worktreeConfig` is enabled, worktree remote and branch
 settings override individual shared settings. Unspecified settings are retained,
 and URL rewrite rules are applied after merging.
 
-Repositories cloned with `--shared` or `--reference`, and submodule checkouts
-scanned directly, need `--allow-external-objects`. Relative alternates are not
+Repositories cloned with `--shared` or `--reference`, submodule checkouts
+scanned directly, and directories named by the object-directory environment
+variables need `--allow-external-objects`. Relative alternates are not
 supported.
 
 Symlinks inside Git storage must stay inside it, and storage files must be
@@ -929,6 +950,8 @@ Platform types and constants come from
 
 | CLI option | `gogit.Source` field | SDK behavior |
 |---|---|---|
+| `--commit-list-file` | `Commits` | Full commit IDs; `nil` uses `Revision`, and an empty slice selects no commits. |
+| `--author`, `--committer` | `Author`, `Committer` | Go regular expressions over `Name <email>`. |
 | `--max-commits` | `MaxCount` | `0` is unlimited. |
 | `--since`, `--until` | `Since`, `Until` | Inclusive `*time.Time` bounds; callers parse dates and choose any end-of-day adjustment. |
 | `--git-max-blob-mib` | `MaxBlobBytes` | Bytes, not MiB; `0` selects 64 MiB. |
@@ -939,11 +962,21 @@ Platform types and constants come from
 Skipped content is logged as a warning on `Logger`, and the scan continues.
 Storage outside the repository fails with `gogit.ErrExternalStore` unless
 `AllowExternalObjects` is set. The SDK additionally exposes `Workers` (default
-`min(GOMAXPROCS, 8)`, maximum 16) and `CacheMiB` (default 256, maximum 4096).
+`min(GOMAXPROCS, 16)`, maximum 16) and `CacheMiB` (default 512, maximum 4096).
 `DiskCacheMiB` enables a temporary-file cache of large reconstructed objects for
 repositories with deep delta chains; `0` disables it and the maximum is 4096.
 These three tuning fields have no CLI flags. `RemoteURL` overrides the fetch
 remote used for finding links. Don't change a Source while it is scanning.
+
+`CommitParents(ctx, rev)` returns a commit's parent object IDs, first parent
+first. A root commit has none and a merge has more than one, so a pre-receive
+hook can skip merges in-process instead of running `git rev-list --parents -n 1`.
+`rev` names a single commit (an object ID, ref, tag, or a bounded `^`/`~`
+suffix), not a range, and message-search suffixes are rejected because resolving
+them would walk history. Reading the resolved commit's parents does not. It
+reads objects under the same confinement as a scan (a quarantine named by
+`GIT_OBJECT_DIRECTORY` needs `AllowExternalObjects`) and requires a local
+`RepoPath`.
 
 For a complete program that applies the configuration's source prefilter and
 reports warnings, see [`examples/git.go`](../examples/git.go).
@@ -1004,6 +1037,28 @@ while read -r old new ref; do
     --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "${range[@]}"
 done | betterleaks stdin --git-diff --redact
 ```
+
+The SDK can instead read the quarantine in-process, without invoking Git: within
+the hook, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` name the
+quarantine objects, and a `gogit.Source` with `AllowExternalObjects` reads them.
+`Revision` takes a single revision or an `old..new` range, so scan a ref update
+as `old..new`; add `Include: []string{"merges"}` to scan conflict-resolution
+patches, matching `--diff-merges=first-parent`:
+
+```go
+// old, new, ref come from a line of the pre-receive stdin.
+src := &gogit.Source{
+    RepoPath:             ".",
+    Revision:             old + ".." + new, // an existing-ref update
+    Include:              []string{"merges"},
+    AllowExternalObjects: true,
+}
+```
+
+Deleted refs (`new` all zeros) have nothing to scan. A created ref (`old` all
+zeros) has no `old` to bound the range; `Revision` cannot exclude every existing
+ref, so scan the new tip (`Revision: new`) or use the `stdin --git-diff` loop
+above, whose `--not --all` selects only commits on no existing ref.
 
 ---
 
@@ -2053,7 +2108,15 @@ curl -sL https://example.com/blob.txt.gz | gunzip | betterleaks stdin
 
 # JSON report to stdout
 some-command | betterleaks stdin --output -
+
+# name the piped content so path prefilters, filters, and report locations apply
+kubectl get secret app -o yaml | betterleaks stdin --set-attr path=k8s/app-secret.yaml
 ```
+
+`--set-attr key=value` attaches a source attribute to piped content and can be
+repeated. A `path` attribute becomes the finding's `location.path` and is checked
+by `prefilter` and `filter` expressions like a file path; other keys appear under
+`attributes`. Values are literal, so commas are not separators.
 
 ---
 
@@ -2064,7 +2127,7 @@ some-command | betterleaks stdin --output -
 betterleaks filesystem . --config .betterleaks.toml
 
 # only run selected rules
-betterleaks git . --isolate-rule github-pat --isolate-rule aws-access-key
+betterleaks git . --isolate-rule github-pat --isolate-rule aws-access-token
 
 # disable selected rules
 betterleaks git . --disable-rule generic-api-key
@@ -2106,7 +2169,10 @@ carry no version field.
 The schema version is independent of the Betterleaks application version and
 changes when the report contract introduces a breaking change.
 Credential state uses `analysis.status`, `status_reason`, and `status_metadata`;
-permission enrichment uses `reason`, `metadata`, identity and capabilities.
+permission enrichment uses `metadata`, identity, and capabilities. The metadata
+maps remain separate. Optional enrichment caveats appear in `metadata.notes`,
+and enrichment runtime failures appear in `metadata.analysis_error` without
+changing credential status. See the [result contract](config.md#validation-and-credential-analysis).
 `component_sets_truncated` means the 100-combination discovery limit omitted
 possible credentials. Such a search cannot establish invalidity unless every
 possible combination was actually tested; a tested successful combination can

@@ -479,6 +479,8 @@ func TestScannerHashes(t *testing.T) {
 					assert.Equal(t, wantHashes["part"], decoded.ComponentSets[0].Components[0].RuleHash)
 					assert.Equal(t, finding.ComponentSets[0].Components[0].Match.Fingerprint, decoded.ComponentSets[0].Components[0].Match.Fingerprint)
 					assert.Equal(t, "REDACTED", decoded.Match.Value)
+					assert.Equal(t, json.Number("2.52"), decoded.Match.Entropy)
+					assert.Equal(t, json.Number("2.73"), decoded.ComponentSets[0].Components[0].Match.Entropy)
 					parsed, err := fingerprint.Parse(decoded.ComponentSets[0].Components[0].Match.Fingerprint)
 					require.NoError(t, err)
 					// An entry copied from a redacted component suppresses its parent.
@@ -489,6 +491,7 @@ func TestScannerHashes(t *testing.T) {
 					assert.Empty(t, mustNew(t, originalCfg, append(options, WithIgnoredFingerprints(parsed))...).ScanString("PRIMARY COMPONENT"))
 				} else {
 					assert.NotContains(t, string(data), `"fingerprint"`)
+					assert.NotContains(t, string(data), `"entropy"`)
 				}
 				var pretty bytes.Buffer
 				require.NoError(t, report.WritePretty(&pretty, finding, report.PrettyOptions{NoColor: true}))
@@ -735,11 +738,13 @@ func stripFindingMetadata(findings []report.Finding) []report.Finding {
 		findings[i].Attributes = nil
 		findings[i].RuleHash = ""
 		findings[i].Match.Fingerprint = ""
+		findings[i].Match.Entropy = ""
 		findings[i].Location.Path = ""
 		for si := range findings[i].ComponentSets {
 			for ci := range findings[i].ComponentSets[si].Components {
 				findings[i].ComponentSets[si].Components[ci].Location.Path = ""
 				findings[i].ComponentSets[si].Components[ci].Match.Fingerprint = ""
+				findings[i].ComponentSets[si].Components[ci].Match.Entropy = ""
 			}
 		}
 	}
@@ -1627,7 +1632,7 @@ func TestComponentProximity(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			window, err := contextwindow.Parse(tt.within)
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, withinProximity(tt.raw, computeLineOffsets(tt.raw), tt.fragmentStartLine, tt.primary, tt.component, window))
+			assert.Equal(t, tt.want, withinProximity(tt.raw, computeLineOffsets(tt.raw), tt.fragmentStartLine, 0, tt.primary, tt.component, window))
 		})
 	}
 }
@@ -3814,7 +3819,7 @@ func TestFindingMatchAndLocationHandoff(t *testing.T) {
 	summary, err := scanner.Scan(t.Context(), &sources.Reader{Content: strings.NewReader("token=alpha"), Attributes: attrs}, func(f report.Finding) error { finding = f; return nil })
 	require.NoError(t, err)
 	require.Equal(t, 1, summary.Findings)
-	require.Equal(t, report.Match{Full: "token=alpha", Value: "alpha", Fingerprint: fingerprint.Format(fingerprint.Sum([]byte("alpha"))), Captures: map[string]string{"token": "alpha"}, Line: "token=alpha"}, finding.Match)
+	require.Equal(t, report.Match{Full: "token=alpha", Value: "alpha", Entropy: "1.92", Fingerprint: fingerprint.Format(fingerprint.Sum([]byte("alpha"))), Captures: map[string]string{"token": "alpha"}, Line: "token=alpha"}, finding.Match)
 	require.Equal(t, "archive.zip!service.env", finding.Location.Path)
 	require.Equal(t, 1, finding.Location.StartLine)
 	require.Equal(t, "high", finding.Confidence)
@@ -3833,7 +3838,7 @@ func TestContextRetentionIsExplicit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig()
 			cfg.Rules[0].ValidateExpr = `{"result":"valid", "metadata": {"evidence":finding.context}}`
-			cfg.Rules[0].AnalyzeExpr = `{"reason":finding.context}`
+			cfg.Rules[0].AnalyzeExpr = `{"metadata":{"notes":[finding.context]}}`
 			// Local context extraction needs no retained copy. The optional context
 			// binding must reflect exactly the window the caller requested.
 			cfg.Rules[0].FilterExpr = fmt.Sprintf(`finding.line != "secret-alpha\n" || finding.context != %q || !(finding.fragment_raw[max(finding.match_start_idx - 20, 0):finding.match_start_idx] contains "tenant=acme")`, tc.want)
@@ -4225,5 +4230,86 @@ func BenchmarkNewDefaultConfig(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestFileChunkFindingColumns(t *testing.T) {
+	const token = "TOKEN123456"
+	raw := strings.Repeat("log: "+strings.Repeat("x", 126_000)+" "+token+"\n", 4)
+	scanner := mustNew(t, &config.Config{Rules: []config.Rule{{ID: "token", Regex: token}}})
+	findings, err := collectSourceFindings(t.Context(), scanner, &filesystem.File{Content: strings.NewReader(raw), Path: "large.log"})
+	require.NoError(t, err)
+	var want []report.Location
+	for offset := 0; offset < len(raw); {
+		index := strings.Index(raw[offset:], token)
+		if index < 0 {
+			break
+		}
+		start := offset + index
+		line := strings.Count(raw[:start], "\n") + 1
+		column := start - strings.LastIndex(raw[:start], "\n")
+		want = append(want, report.Location{Path: "large.log", StartLine: line, EndLine: line, StartColumn: column, EndColumn: column + len(token) - 1})
+		offset = start + len(token)
+	}
+	var got []report.Location
+	for _, finding := range findings {
+		got = append(got, finding.Location)
+	}
+	assert.ElementsMatch(t, want, got)
+}
+
+func TestFragmentFirstLineColumnOffset(t *testing.T) {
+	for _, tt := range []struct {
+		name, raw, regex string
+		want             report.Location
+	}{
+		{"first line", "é TOKEN", "TOKEN", report.Location{StartLine: 7, EndLine: 7, StartColumn: 104, EndColumn: 108}},
+		{"later line", "prefix\r\né TOKEN", "TOKEN", report.Location{StartLine: 8, EndLine: 8, StartColumn: 4, EndColumn: 8}},
+		{"multiline", "é TOKEN\nEND", "TOKEN\\nEND", report.Location{StartLine: 7, EndLine: 8, StartColumn: 104, EndColumn: 3}},
+		{"decoded", base64.StdEncoding.EncodeToString([]byte("TOKEN12345678901234567890")), "TOKEN12345678901234567890", report.Location{StartLine: 7, EndLine: 7, StartColumn: 101, EndColumn: 136}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scanner := mustNew(t, &config.Config{Rules: []config.Rule{{ID: "token", Regex: tt.regex}}}, WithMaxDecodeDepth(1))
+			findings, err := collectSourceFindings(t.Context(), scanner, fragmentSource{fragments: []sources.Fragment{{Raw: tt.raw, StartLine: 7, StartColumnOffset: 100}}})
+			require.NoError(t, err)
+			require.Len(t, findings, 1)
+			assert.Equal(t, tt.want, findings[0].Location)
+		})
+	}
+}
+
+func TestComponentColumnOffsetProximity(t *testing.T) {
+	const raw = "PART TOKEN\nPART"
+	for _, within := range []string{"5C", "4C"} {
+		scanner := mustNew(t, &config.Config{Rules: []config.Rule{
+			{ID: "token", Regex: "TOKEN", Components: []config.Component{{RuleID: "part", Within: within}}},
+			{ID: "part", Regex: "PART", SkipReport: true},
+		}})
+		findings, err := collectSourceFindings(t.Context(), scanner, fragmentSource{fragments: []sources.Fragment{{Raw: raw, StartLine: 7, StartColumnOffset: 100}}})
+		require.NoError(t, err)
+		require.Len(t, findings, 1)
+		primary := findings[0]
+		assert.Equal(t, report.Location{StartLine: 7, EndLine: 7, StartColumn: 106, EndColumn: 110}, primary.Location)
+		window, err := contextwindow.Parse(within)
+		require.NoError(t, err)
+		locations := []report.Location{
+			{StartLine: 7, EndLine: 7, StartColumn: 101, EndColumn: 104},
+			{StartLine: 8, EndLine: 8, StartColumn: 1, EndColumn: 4},
+		}
+		var want []report.Location
+		for i, loc := range locations {
+			accepted := i == 1 || within == "5C"
+			assert.Equal(t, accepted, withinProximity(raw, computeLineOffsets(raw), 7, 100, primary, report.Finding{Location: loc}, window))
+			if accepted {
+				want = append(want, loc)
+			}
+		}
+		var got []report.Location
+		for _, set := range primary.ComponentSets {
+			for _, component := range set.Components {
+				got = append(got, component.Location)
+			}
+		}
+		assert.ElementsMatch(t, want, got)
 	}
 }

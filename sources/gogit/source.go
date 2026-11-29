@@ -51,6 +51,11 @@ type Source struct {
 	// commits reachable from B but not from A. Empty scans HEAD and every non-note
 	// ref. It selects existing history and never fetches additional refs.
 	Revision string
+	// Commits selects full commit IDs without scanning earlier commits. Annotated
+	// tags select the commits they point to. Nil uses Revision; an empty slice
+	// selects no commits.
+	// Mutually exclusive with Revision and reflogs. Other commit filters still apply.
+	Commits []string
 	// Since and Until filter committer time inclusively, without pruning ancestors
 	// based on timestamps. Non-monotonic history therefore remains traversable.
 	Since, Until *time.Time
@@ -59,9 +64,9 @@ type Source struct {
 	// MaxCount limits selected commits in the date-prioritized history walk.
 	// It also limits note commits separately for each notes ref. Zero is unlimited.
 	MaxCount int
-	// Workers defaults to min(GOMAXPROCS, 8), at most 16.
+	// Workers defaults to GOMAXPROCS, at most 16.
 	Workers int
-	// CacheMiB defaults to 256 and limits cached materialized content bytes,
+	// CacheMiB defaults to 512 and limits cached materialized content bytes,
 	// excluding object overhead. Parsed trees have a separate 32 MiB budget.
 	CacheMiB int
 	// DiskCacheMiB enables a private temporary cache of large reconstructed
@@ -77,8 +82,10 @@ type Source struct {
 	// message and adds the commits it records to history and commit-messages.
 	Include, Exclude []string
 	// AllowExternalObjects permits Git storage outside the repository: a .git
-	// file, commondir, or object alternate that points elsewhere. Linked
-	// worktrees registered by their main repository are always allowed.
+	// file, commondir, or object alternate that points elsewhere, including the
+	// directories GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES
+	// name. Linked worktrees registered by their main repository are always
+	// allowed.
 	AllowExternalObjects bool
 	Prefilter            sources.PrefilterFunc
 	// MaxArchiveDepth controls nested archive expansion; zero disables it.
@@ -114,6 +121,13 @@ func (s *Source) Validate() error {
 		return errors.New("until must not precede since")
 	case strings.Contains(s.Revision, "..."):
 		return errors.New("symmetric revision ranges (A...B) are not supported; use A..B")
+	case s.Commits != nil && s.Revision != "":
+		return errors.New("commit list and revision are mutually exclusive")
+	}
+	for _, id := range s.Commits {
+		if !gitobj.IsHash(id) {
+			return fmt.Errorf("invalid commit ID %q; use a full object ID", id)
+		}
 	}
 	if err := (gitclone.CloneOptions{Refs: s.CloneRefs, AllRefs: s.CloneAllRefs}).Validate(); err != nil {
 		return err
@@ -123,8 +137,14 @@ func (s *Source) Validate() error {
 			return fmt.Errorf("invalid identity filter: %w", err)
 		}
 	}
-	_, err := s.selection()
-	return err
+	sel, err := s.selection()
+	if err != nil {
+		return err
+	}
+	if s.Commits != nil && sel.reflogs {
+		return errors.New("commit list and reflogs are mutually exclusive")
+	}
+	return nil
 }
 
 // selection is the resolved Include/Exclude choice.
@@ -265,7 +285,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	accept := s.selector()
 	workers := s.Workers
 	if workers == 0 {
-		workers = min(max(runtime.GOMAXPROCS(0), 1), 8)
+		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
 	maxBlob := s.MaxBlobBytes
 	if maxBlob == 0 {
@@ -307,6 +327,9 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 				continue
 			}
 			selected++
+			if !sel.merges && !sel.messages && len(walk.store.parents(commit)) > 1 {
+				continue // Still counts toward MaxCount and its parents have already been enqueued.
+			}
 			select {
 			case jobs <- commit:
 			case <-workCtx.Done():
@@ -397,14 +420,19 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if err != nil {
 		return err
 	}
-	for _, change := range changes {
+	for i, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if change.To.Name == "" {
 			continue
 		}
-		fileAttrs := maps.Clone(attrs)
+		// Earlier paths own separate maps. The final path can take ownership
+		// of the original commit attributes.
+		fileAttrs := attrs
+		if i+1 < len(changes) {
+			fileAttrs = maps.Clone(attrs)
+		}
 		fileAttrs[sources.AttrPath] = change.To.Name
 		fileAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
 		fileAttrs[sources.AttrGitBlobSHA] = change.To.TreeEntry.Hash.String()

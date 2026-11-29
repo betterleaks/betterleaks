@@ -2,9 +2,11 @@ package scan
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/bits"
 	"regexp/syntax"
 	"runtime"
 	"slices"
@@ -51,8 +53,41 @@ func logTrace(logger *slog.Logger, msg string, args ...any) {
 type ruleCandidates struct {
 	// Indexes match rulesBySpecificity, preserving rule order without building
 	// a map and sorted slice for every fragment and decode pass.
-	marked  []bool
-	windows []regexspan.Windows
+	marked      []uint64
+	windows     []regexspan.Windows
+	usedWindows []int
+}
+
+func (c *ruleCandidates) mark(index int) {
+	c.marked[index/64] |= 1 << uint(index%64)
+}
+
+// Yield in specificity order, visiting only set bits in each word.
+func (c *ruleCandidates) indexes(yield func(int) bool) {
+	for i, word := range c.marked {
+		for word != 0 {
+			if !yield(i*64 + bits.TrailingZeros64(word)) {
+				return
+			}
+			word &= word - 1
+		}
+	}
+}
+
+func (c *ruleCandidates) addWindow(index int, raw string, start, end int, plan *regexspan.Plan) {
+	w := &c.windows[index]
+	if len(w.Spans) == 0 {
+		c.usedWindows = append(c.usedWindows, index)
+	}
+	w.Add(raw, start, end, plan)
+}
+
+func (c *ruleCandidates) reset() {
+	clear(c.marked)
+	for _, i := range c.usedWindows {
+		c.windows[i].Reset()
+	}
+	c.usedWindows = c.usedWindows[:0]
 }
 
 // Scanner is an immutable rule engine with thread-safe lazy regex compilation. A
@@ -201,7 +236,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 	}
 	s.candidatePool.New = func() any {
 		return &ruleCandidates{
-			marked:  make([]bool, len(s.rulesBySpecificity)),
+			marked:  make([]uint64, (len(s.rulesBySpecificity)+63)/64),
 			windows: make([]regexspan.Windows, len(s.rulesBySpecificity)),
 		}
 	}
@@ -381,6 +416,11 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			workers.Go(func() {
 				findings, err := s.detectFragmentWithState(runCtx, fragment, &state)
 				s.workerSlots.Release(1)
+				if len(findings) == 0 && err == nil {
+					// An empty fragment result needs no handler or consumer wakeup.
+					<-resultSlots
+					return
+				}
 				resultsCh <- fragmentResult{findings: findings, err: err, fatal: err != nil}
 			})
 			return nil
@@ -513,42 +553,37 @@ ScanLoop:
 			break ScanLoop
 		default:
 			candidates := s.candidatePool.Get().(*ruleCandidates)
-			// Keywords select rules; proven assignment shapes can reject a hit.
+			// Keywords select rules; guards reject hits no match could use.
 			// Keep every eligible location for merging conservative search windows.
 			s.keywordMatcher.Visit(currentRaw, func(patternID, start, end int) bool {
 				for _, ruleIndex := range s.keywordRuleIndexes[patternID] {
 					rule := &s.rulesBySpecificity[ruleIndex]
-					if rule.guard != nil && !rule.guard.possible(currentRaw, end) {
+					if rule.guard == nil || rule.guard.possible(currentRaw, start, end) {
+						candidates.mark(ruleIndex)
+					} else if rule.guard.narrowsWindows() {
 						continue
 					}
-					candidates.marked[ruleIndex] = true
 					if rule.span != nil && rule.searchAnchors == nil {
-						candidates.windows[ruleIndex].Add(currentRaw, start, end, rule.span)
+						candidates.addWindow(ruleIndex, currentRaw, start, end, rule.span)
 					}
 				}
 				// Additional anchors locate matches but never admit a rule.
 				for _, ruleIndex := range s.anchorRuleIndexes[patternID] {
-					candidates.windows[ruleIndex].Add(currentRaw, start, end, s.rulesBySpecificity[ruleIndex].span)
+					candidates.addWindow(ruleIndex, currentRaw, start, end, s.rulesBySpecificity[ruleIndex].span)
 				}
 				return true
 			})
 			// Always include rules that have no keywords.
 			for _, ruleIndex := range s.noKeywordIndexes {
-				candidates.marked[ruleIndex] = true
+				candidates.mark(ruleIndex)
 			}
 
 		RulesLoop:
-			for ruleIndex := range s.rulesBySpecificity {
-				if !candidates.marked[ruleIndex] {
-					continue
-				}
+			for ruleIndex := range candidates.indexes {
 				rule := &s.rulesBySpecificity[ruleIndex]
 				select {
 				case <-ctx.Done():
-					clear(candidates.marked)
-					for i := range candidates.windows {
-						candidates.windows[i].Reset()
-					}
+					candidates.reset()
 					s.candidatePool.Put(candidates)
 					break ScanLoop
 				default:
@@ -587,10 +622,7 @@ ScanLoop:
 				}
 			}
 			// Pool entries must be blank because later scans may run on any goroutine.
-			clear(candidates.marked)
-			for i := range candidates.windows {
-				candidates.windows[i].Reset()
-			}
+			candidates.reset()
 			s.candidatePool.Put(candidates)
 			if detectionErr != nil {
 				break ScanLoop
@@ -702,10 +734,17 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			if err != nil {
 				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
 			}
-			compiled.guard = inferAssignmentGuard(parsed, rule.Keywords)
+			if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
+				compiled.guard = guard
+			} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
+				compiled.guard = guard
+			}
 			compiled.span = regexspan.Compile(parsed, rule.Keywords)
 			if compiled.span == nil {
 				compiled.span, compiled.searchAnchors = compilePrefixWindows(parsed, rule.Keywords)
+			}
+			if compiled.span == nil {
+				compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
 			}
 			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
 			if err != nil {
@@ -871,6 +910,12 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 
 		loc := location(state.lineOffsets, fragment.Raw, matchIndex)
+		if loc.startLine == 1 {
+			loc.startColumn += fragment.StartColumnOffset
+		}
+		if loc.endLine == 1 {
+			loc.endColumn += fragment.StartColumnOffset
+		}
 
 		tags := append([]string{}, r.rule.Tags...)
 
@@ -893,6 +938,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				StartColumn: loc.startColumn,
 				EndColumn:   loc.endColumn,
 			},
+		}
+		if loc.startLine == 1 {
+			finding.Match.LineColumnOffset = fragment.StartColumnOffset
 		}
 		finding.SetAttributes(fragment.Attributes)
 		if r.rule.Confidence != "" {
@@ -958,8 +1006,6 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			continue
 		}
 
-		entropy := shannonEntropy(finding.Match.Value)
-
 		hasGlobalFilter := s.globalFilter != nil
 		hasRuleFilter := r.filter != nil
 		// Context is opt-in. Filters can slice fragment_raw using match offsets
@@ -978,7 +1024,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				findingMap[key] = value
 			}
 			findingMap["captures"] = finding.Match.Captures
-			findingMap["entropy"] = strconv.FormatFloat(entropy, 'g', -1, 64)
+			findingMap["entropy"] = strconv.FormatFloat(shannonEntropy(finding.Match.Value), 'g', -1, 64)
 			findingMap["fragment_raw"] = currentRaw
 			findingMap["match_start_idx"] = filterMatchStartIdx
 			findingMap["match_end_idx"] = filterMatchEndIdx
@@ -1021,6 +1067,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			}
 		}
 
+		if finding.Match.Value != "" {
+			finding.Match.Entropy = json.Number(fmt.Sprintf("%#.3g", exprruntime.ShannonEntropy(finding.Match.Value)))
+		}
 		findings = append(findings, finding)
 	}
 
@@ -1065,7 +1114,7 @@ nextPrimary:
 		for i, component := range r.components {
 			before := len(componentFindings)
 			for _, found := range allComponentFindings[i] {
-				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, primaryFinding, found, component.window) {
+				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding, found, component.window) {
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						continue
@@ -1095,22 +1144,22 @@ nextPrimary:
 	return finalFindings, nil
 }
 
-func withinProximity(raw string, lineOffsets []int, fragmentStartLine int, primary, component report.Finding, window contextwindow.Spec) bool {
+func withinProximity(raw string, lineOffsets []int, fragmentStartLine, fragmentColumnOffset int, primary, component report.Finding, window contextwindow.Spec) bool {
 	if window.IsZero() {
 		return true
 	}
 
 	switch window.Mode {
 	case contextwindow.ModeCols:
-		primaryStart, ok := findingStartOffset(lineOffsets, fragmentStartLine, primary)
+		primaryStart, ok := findingStartOffset(lineOffsets, fragmentStartLine, fragmentColumnOffset, primary)
 		if !ok {
 			return false
 		}
-		primaryEnd, ok := findingEndOffset(lineOffsets, fragmentStartLine, primary)
+		primaryEnd, ok := findingEndOffset(lineOffsets, fragmentStartLine, fragmentColumnOffset, primary)
 		if !ok {
 			return false
 		}
-		componentStart, ok := findingStartOffset(lineOffsets, fragmentStartLine, component)
+		componentStart, ok := findingStartOffset(lineOffsets, fragmentStartLine, fragmentColumnOffset, component)
 		if !ok {
 			return false
 		}
@@ -1135,20 +1184,28 @@ func withinProximity(raw string, lineOffsets []int, fragmentStartLine int, prima
 	}
 }
 
-func findingStartOffset(lineOffsets []int, fragmentStartLine int, finding report.Finding) (int, bool) {
+func findingStartOffset(lineOffsets []int, fragmentStartLine, fragmentColumnOffset int, finding report.Finding) (int, bool) {
 	line := finding.Location.StartLine - fragmentStartLine
 	if line < 0 || line >= len(lineOffsets) || finding.Location.StartColumn < 1 {
 		return 0, false
 	}
-	return lineOffsets[line] + finding.Location.StartColumn - 1, true
+	column := finding.Location.StartColumn - 1
+	if line == 0 {
+		column -= fragmentColumnOffset
+	}
+	return lineOffsets[line] + column, column >= 0
 }
 
-func findingEndOffset(lineOffsets []int, fragmentStartLine int, finding report.Finding) (int, bool) {
+func findingEndOffset(lineOffsets []int, fragmentStartLine, fragmentColumnOffset int, finding report.Finding) (int, bool) {
 	line := finding.Location.EndLine - fragmentStartLine
 	if line < 0 || line >= len(lineOffsets) || finding.Location.EndColumn < 0 {
 		return 0, false
 	}
-	return lineOffsets[line] + finding.Location.EndColumn, true
+	column := finding.Location.EndColumn
+	if line == 0 {
+		column -= fragmentColumnOffset
+	}
+	return lineOffsets[line] + column, column >= 0
 }
 
 // Path findings have metadata but no content match. They still obey local
