@@ -1,6 +1,6 @@
 # Betterleaks
 
-<img src="docs/assets/betterleaks-logo.png" alt="Betterleaks logo" width="64" height="64" />
+<img src="docs/assets/betterleaks-cube.gif" alt="Rotating Betterleaks cube" width="64" height="64" />
 
 Betterleaks is a configurable, fast, and thorough secrets scanner. It is maintained by the folks who made Gitleaks, including the original author.
 Check out this series of blog posts to learn how the detection engine works: 1. [Regex is all you need](https://lookingatcomputer.substack.com/p/regex-is-almost-all-you-need), 2. [Rare Not Random](https://lookingatcomputer.substack.com/p/rare-not-random), 3. [Express YourCELf](https://lookingatcomputer.substack.com/p/express-yourcelf-filtering-and-validating), 4. [Better generic secrets detection](https://www.aikido.dev/blog/better-generic-secrets-detection-non-secrets).
@@ -12,7 +12,7 @@ Development is supported by
 
 | Feature | Description |
 | :--- | :--- |
-| **Fast scans** | **30x faster than Gitleaks.** |
+| **Fast scans** | About **30× the filesystem throughput of Gitleaks** on the full benchmark directory, using scanner-reported MB/s. [See benchmarks](#benchmarks). |
 | **Secrets Validation** | Validate if a detected secret is active by making asynchronous HTTP requests directly from within the rule definition using Expr. |
 | **Secrets Analysis** | Enrich valid credentials with provider-neutral identity, account, capability, and severity information. |
 | **Secrets Revocation** | Optionally revoke secrets. |
@@ -24,9 +24,11 @@ Development is supported by
 
 ### Benchmarks
 
-![File Scan Speed by release on two directories. Betterleaks main reached 1,152 MB/s on the full benchmark directory and 1,450 MB/s on the GitLab checkout.](docs/assets/fs-throughput-2026-11-18.svg)
+The charts compare Gitleaks v8.30.1 with five Betterleaks releases on an Apple M5 using RE2. The v2 measurements use Betterleaks v2.0.0-rc.16 (`feb20f2a`).
 
-Betterleaks is fast. GB/s speeds achieved.
+![Filesystem throughput by release. Betterleaks v2 reached 1,460.26 MB/s on the GitLab checkout and 1,158.00 MB/s on the full benchmark directory.](docs/assets/fs-throughput-v2-milestones.svg)
+
+![Git history scan time by release. Gitleaks took 315.94 seconds on GitLab and 14.42 seconds on Rails. Betterleaks v2 took 41.42 and 2.38 seconds, respectively.](docs/assets/git-scan-time-v2-milestones.svg)
 
 ### Installation
 
