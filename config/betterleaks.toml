@@ -11204,6 +11204,25 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# tuist-api-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "tuist-api-token"
+description = "Detected a Tuist API token, which may allow access to Tuist Cloud projects, builds, and preview updates."
+regex = '''\b(tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["tuist_"]
+validate = '''
+let r = http.get("https://tuist.dev/api/projects/betterleaks-probe/betterleaks-probe/previews/tracks", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [404] && (string(r.json?.message ?? "") contains "was not found")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.8
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # twilio-api-key
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
