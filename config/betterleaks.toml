@@ -3331,6 +3331,25 @@ entropy(finding["secret"]) <= 4.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# e2b-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "e2b-api-key"
+description = "Detected an E2B API key, which may allow unauthorized provisioning and management of E2B sandboxes."
+regex = '''\b(e2b_[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["e2b_"]
+validate = '''
+let r = http.get("https://api.e2b.app/v2/templates?" + "limit=1", {"X-API-Key": finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # easypost-api-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
