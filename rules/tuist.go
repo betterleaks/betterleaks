@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.Token(`tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28}`),
 	Keywords:    []string{"tuist_"},
 	ValidateExpr: `let r = http.get("https://tuist.dev/api/projects/betterleaks-probe/betterleaks-probe/previews/tracks", {"Authorization": "Bearer " + finding["secret"]});
-(r.status in [404] && (string(r.json?.message ?? "") contains "was not found")) ? {"result": "valid"} :
+(r.status in [404]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
 	FilterExpr: `entropy(finding["secret"]) <= 3.8`,
