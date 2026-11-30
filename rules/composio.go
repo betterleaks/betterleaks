@@ -13,8 +13,8 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:    []string{"composio"},
 	ValidateExpr: `let r = http.get("https://backend.composio.dev/api/v3.1/toolkits/categories", {"x-api-key": finding["secret"]});
 (r.status in [200]) ? {"result": "valid"} :
-(r.status in [403] && (r.json?.error?.slug == "APIKey_InsufficientPermissions")) ? {"result": "valid"} :
-(r.status in [401] && (r.json?.error?.slug == "APIKey_InvalidAPIKey")) ? {"result": "invalid"} :
+(r.status in [403]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
 	FilterExpr: `entropy(finding["secret"]) <= 3.5`,
 	Tests: []config.RuleTest{
