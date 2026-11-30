@@ -13,8 +13,8 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:    []string{"infura"},
 	ValidateExpr: `let r = http.get("https://mainnet.infura.io/v3/" + finding["secret"], {});
 (r.status in [200]) ? {"result": "valid"} :
-(r.status in [403] && r.body contains "Project ID settings") ? {"result": "valid"} :
-(r.status in [401] && r.body contains "invalid project id") ? {"result": "invalid"} :
+(r.status in [403]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
 	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
