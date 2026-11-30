@@ -73,6 +73,7 @@ url contains "/workflows/c4ed9335bc864140a11f4508d19acea3" ||
 url contains "aaaabbbb0000cccc1111dddd2222ee.ee.environment.api.powerplatform.com" ||
 url contains "aaaa0000bb11222233cc444444dddd.dd.environment.api.powerplatform.com"`,
 	Tests: []config.RuleTest{
+		// Secrets starting with "m7Qp2Vx9" are synthetic for testing.
 		{
 			Name:  "Power Automate",
 			Input: "https://default8f9a2c6d4e7b1035a8c9d2e6f4b70123.12.environment.api.powerplatform.com:443/powerautomate/automations/direct/cu/06/workflows/3d8a7c1f9b2e4056a8d4c7e1f903b625/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=m7Qp2Vx9_Kr4Ts8Wn1Yb6Hc3Fd0Je5LgAuZiSoR-UvE",
