@@ -11214,7 +11214,7 @@ confidence = "high"
 keywords = ["tuist_"]
 validate = '''
 let r = http.get("https://tuist.dev/api/projects/betterleaks-probe/betterleaks-probe/previews/tracks", {"Authorization": "Bearer " + finding["secret"]});
-(r.status in [404] && (string(r.json?.message ?? "") contains "was not found")) ? {"result": "valid"} :
+(r.status in [404]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)
 '''
