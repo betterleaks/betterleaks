@@ -8,19 +8,22 @@ import (
 var _ = rulebuilder.Add(genericPassword())
 
 func genericPassword() config.Rule {
-	// ODBC connection strings name the password "PWD". Alone, "pwd" is usually
-	// the shell command or variable, so require a preceding ";" delimiter.
-	passwordKey := `(?:passw(?:or)?d|psw|[_.-]pw|;[ \t]{0,5}pwd)`
 	quotedPassword := `"((?:\\.|[^"\\\r\n]){5,250})"`
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
-	// ODBC braces a value so it can contain ";", and doubles "}" inside it.
-	// Without a ";", braces usually mark string interpolation, so leave those
-	// values to the unquoted literal and its placeholder filter. ODBC assigns
-	// with "=" only, so typed object literals such as "password: {...}" stay out.
-	bracedPassword := `=[ \t]{0,5}\{((?:\}\}|[^}\r\n;]){0,249};(?:\}\}|[^}\r\n]){0,249})\}`
 	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
-	passwordAssignmentRegex := passwordKey + `\b[ \t'"\\]{0,3}(?:` + bracedPassword + `|(?:=>|:=|=|:)(?:` + passwordLiteral + `)|,` + jsonRecordValue + quotedPassword + `)(?:[ \t]*[,;)}\]\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])`
+	// ODBC connection strings name the password PWD and may brace a value so it
+	// can contain ";" (a literal "}" is doubled). Both forms only count after a
+	// ";" delimiter: alone, "pwd" is usually the shell command or variable, and
+	// braces elsewhere usually mark string interpolation or object literals.
+	// An unquoted PWD value cannot start like a variable, path or placeholder.
+	odbcBraced := `\{((?:\}\}|[^}\r\n;]){0,249};(?:\}\}|[^}\r\n]){0,249})\}`
+	// Two separate alternatives: the regexp parser would factor "pwd|passw" into
+	// "p(?:wd|assw)", splitting the keyword that bounds the search window.
+	odbcEnd := `(?:[ \t]*[;'"\x60\r\n]|[ \t]*$)`
+	odbcPwdRegex := `;[ \t]{0,5}pwd[ \t]{0,5}=[ \t]{0,5}(?:` + odbcBraced + `|([^\s'"\x60,;{}$/~.][^\s'"\x60,;]{4,249}))` + odbcEnd
+	odbcBracedPasswordRegex := `;[ \t]{0,5}passw(?:or)?d[ \t]{0,5}=[ \t]{0,5}` + odbcBraced + odbcEnd
+	passwordAssignmentRegex := `(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:` + passwordLiteral + `)|,` + jsonRecordValue + quotedPassword + `)(?:[ \t]*[,;)}\]\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])`
 	// Require an opening tag as well as a closing tag, so URLs ending in
 	// "password>" cannot lend context to HTML link text.
 	// Allow one padding line break on each side of CDATA. Without a line break,
@@ -30,7 +33,7 @@ func genericPassword() config.Rule {
 	authArgumentRegex := `\b(?:login|log_in|authenticate)\b[ \t]*\([ \t]*[^,()\r\n]{1,250}[ \t]*,[ \t]*(?:"((?:\\.|[^"\\\r\n]){4,250})"|'((?:\\.|[^'\\\r\n]){4,250})'|\x60((?:\\.|[^\x60\\\r\n]){4,250})\x60)[ \t]*\)`
 	metadataField := structuredFieldPattern(`type|returnType|asyncCallableType|shape|c2jName|name|description|documentation|title|ref|reference|id|guid|version|format|pattern|allowedPattern`)
 	// Start at the assignment, so JSON-like password text and CDATA remain literals.
-	metadataPrefix := `(?i)^(?:` + passwordKey + `\b[ \t'"\\]{0,3}(?:=>|:=|=|:)|<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b` + xmlOpeningTagEnd + `)` + structuredValuePrefix
+	metadataPrefix := `(?i)^(?:(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)|<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b` + xmlOpeningTagEnd + `)` + structuredValuePrefix
 	metadataAssignment := metadataPrefix + metadataField
 	timingAssignment := metadataPrefix + structuredFieldPattern(`elapsed|duration|average`)
 	const phpType = `\??(?:bool|false|true|int|float|string|non-empty-string|array|resource|object|mixed|void|null|never|[A-Z][\w\\]*)(?:\[\])?`
@@ -38,7 +41,7 @@ func genericPassword() config.Rule {
 		ID:          "generic-password",
 		Confidence:  "low",
 		Description: "Detected a potential hardcoded password literal, which may expose account credentials.",
-		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + authArgumentRegex + `|` + xmlPasswordRegex + `)`,
+		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + odbcPwdRegex + `|` + authArgumentRegex + `|` + odbcBracedPasswordRegex + `|` + xmlPasswordRegex + `)`,
 		Keywords: []string{
 			"passw", "psw", "_pw", "-pw", ".pw", "pwd",
 			"login(", "login (",
@@ -111,9 +114,9 @@ let isCodeFile = matchesAny(attributes["path"], [
   ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
 ]);
 let isUnquotedAssignment = matchesAny(finding["match"], [
-  ` + "`^(?i:" + passwordKey + ")\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
+  ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
 ]) && !matchesAny(finding["match"], [
-  ` + "`" + `^(?i:` + passwordKey + `)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)` + structuredValuePrefix + `[\x22\x27\x60]` + "`" + `
+  ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)` + structuredValuePrefix + `[\x22\x27\x60]` + "`" + `
 ]);
 let isUnquotedCodeValue = isCodeFile && isUnquotedAssignment;
 let isUnquotedExpression = isUnquotedAssignment && matchesAny(finding["secret"], [
@@ -125,7 +128,7 @@ let hasNonPlaintextPasswordContext = matchesAny(linePrefix + finding["match"], [
   ` + "`(?i)(?:^|[^a-z0-9])password[_.-]?(?:cipher(?:text)?|hash|digest|algorithm|scheme|encoding|format)\\b`" + `
 ]);
 let hasNestedUnquotedAssignment = matchesAny(finding["match"], [
-  ` + "`^(?i:" + passwordKey + ")\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]{0,5}[^\"'\\x60\\r\\n]*[.,][A-Za-z_][A-Za-z0-9_-]*=`" + `
+  ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]{0,5}[^\"'\\x60\\r\\n]*[.,][A-Za-z_][A-Za-z0-9_-]*=`" + `
 ]);
 let isEncryptedValue = matchesAny(finding["secret"], [
   // Serialized encryption envelopes and armored ciphertext.
@@ -225,10 +228,8 @@ matchesAny(finding["secret"], [
 || isUnquotedExpression
 || hasNestedUnquotedAssignment
 || matchesAny(finding["match"], [
-  // A shell PWD assignment holds a directory, not an ODBC password.
-  ` + "`" + `^;[ \t]{0,5}(?i:pwd)\b[ \t'"\\]{0,3}=[ \t]*["']?(?:/|~/|\.\.?/|\$[A-Za-z_{(])` + "`" + `,
-  ` + "`^(?i:" + passwordKey + ")\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `,
-  ` + "`^(?i:" + passwordKey + ")\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*\\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\\]]*\\\\?(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `
+  ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `,
+  ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*\\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\\]]*\\\\?(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `
 ])
 )`,
 	}
@@ -303,6 +304,13 @@ matchesAny(finding["secret"], [
 				{Secret: "Xk9mQ2;vL7}}pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "app"}}},
 			},
 		},
+		{
+			Name:  "true positive 34",
+			Input: `{"ConnectionString":"Server=db;Uid=app;Pwd=Xk9mQ2vL7pR4wZ8q"}`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Xk9mQ2vL7pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "app"}}},
+			},
+		},
 		rulebuilder.NoMatch("false positive 1", "password: four"),
 		rulebuilder.NoMatch("false positive 2", "username: alice\npassword = process.env.PASSWORD"),
 		rulebuilder.NoMatch("false positive 3", "database.host = db.internal\ndatabase_pw = undefined"),
@@ -339,9 +347,10 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 34", "PWD=/home/alice/projects/app"),
 		rulebuilder.NoMatch("false positive 35", "Server={host};Uid={user};Pwd={password};"),
 		rulebuilder.NoMatch("false positive 36", "password: {type: String; required: true}"),
-		rulebuilder.NoMatch("false positive 37", "interface User { name: string; password: { hash: string; salt: string } }"),
+		rulebuilder.NoMatch("false positive 37", "password = {type: String; required: true}"),
 		rulebuilder.NoMatch("false positive 38", "make; PWD=/srv/www/site"),
 		rulebuilder.NoMatch("false positive 39", `cd "$DIR"; PWD="$DIR/sub"`),
+		rulebuilder.NoMatch("false positive 40", "export PATH=$PATH; PWD=$HOME/app"),
 	}
 	return r
 }
