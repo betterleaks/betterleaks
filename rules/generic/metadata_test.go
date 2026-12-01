@@ -85,6 +85,7 @@ func TestGenericMetadata(t *testing.T) {
 				{"replace-me credential", "settings.yml", "credentials: {\nusername: alice\npassword: replace_me\n}", 1},
 				{"ODBC password in Python string", "settings.py", `conn = "Server=db;Uid=app;Pwd=Xk9mQ2vL7pR4wZ8q;"`, 1},
 				{"ODBC password in C# string", "Db.cs", `var cs = "Server=db;Uid=app;Pwd=Xk9mQ2vL7pR4wZ8q";`, 1},
+				{"ODBC password from environment", "db.js", `const cs = "Server=db;Uid=app;Pwd=process.env.PASSWORD;"`, 0},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					summary, err := s.Scan(t.Context(), genericFragment{
