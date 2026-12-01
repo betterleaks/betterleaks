@@ -198,10 +198,11 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 func githubClientSecretValidateExpr(clientIDRule string) string {
-	return fmt.Sprintf(`let client_id = components[%q]?.secret ?? "";
-let r = http.post("https://api.github.com/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
-(r.status in [404]) ? {"result": "valid"} :
-(r.status in [401]) ? {"result": "invalid"} :
+	return fmt.Sprintf(`let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let client_id = components[%q]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
+(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
 validate.unknown(r)`, clientIDRule)
 }
 
@@ -240,12 +241,13 @@ const (
 	githubQualifiedID       = githubFieldPrefix + githubIDRoles + `[a-z0-9_.-]*`
 	githubQualifiedSecret   = githubFieldPrefix + githubSecretRoles + `[a-z0-9_.-]*`
 	githubOAuthContext      = `(?i)(?:\bgithub\.com/login/oauth/|(?:^|[^\w.-])(?:` + githubProvider + `|` + githubQualifiedID + `|` + githubQualifiedSecret + `)(?:$|[^\w.-]))`
+	githubOAuthAssignmentOp = `(?:\?=|:{1,3}=|=>|\|\||[=:>,])`
 )
 
 // Generic fields need provider context within 300 bytes of their assignment.
 // Qualified fields already carry that context in their name.
 func githubOAuthContextFilter(genericField string) string {
-	return `matchesAny(finding["match"], [` + "`(?i)^[^\\w]?" + genericField + `["'\x60]?[ \t]*(?::=|=>|[:=])` + "`" + `]) && (
+	return `matchesAny(finding["match"], [` + "`(?i)^[^\\w]?" + genericField + `["'\x60]?[ \t]*` + githubOAuthAssignmentOp + "`" + `]) && (
   let raw = finding["fragment_raw"];
   let nearby = raw[max(finding["match_start_idx"] - 300, 0):min(finding["match_end_idx"] + 300, len(raw))];
   !matchesAny(nearby, [` + "`" + githubOAuthContext + "`" + `])
@@ -257,7 +259,7 @@ func githubOAuthContextFilter(genericField string) string {
 // first participating value capture.
 func githubLegacyOAuthAssignment(fields, value string) string {
 	value = `(` + value + `)`
-	return `(?im)(?:^|[^\w.\-\r\n])(?:` + fields + `)["'\x60]?[ \t]*(?::=|=>|[:=])[ \t]*` +
+	return `(?im)(?:^|[^\w.\-\r\n])(?:` + fields + `)["'\x60]?[ \t]*` + githubOAuthAssignmentOp + `[ \t]*` +
 		`(?:"` + value + `"|'` + value + `'|\x60` + value + `\x60|` + value + `(?:[\s,;)}\]]|$))`
 }
 
@@ -318,6 +320,8 @@ func githubLegacyOAuthTests() []config.RuleTest {
 		pair("generic fields under GitHub provider", "github:\n  client_id: "+id+"\n  client_secret: "+secret, id),
 		pair("generic fields in GitHub JSON block", `{"github":{"client_id":"`+id+`","client_secret":"`+secret+`"}}`, id),
 		pair("generic fields before GitHub OAuth URL", "client_secret = "+secret+"\nclient_id = "+id+"\nurl = https://github.com/login/oauth/authorize", id),
+		pair("Makefile conditional assignment", "GITHUB_CLIENT_ID = "+id+"\nGITHUB_CLIENT_SECRET ?= "+secret, id),
+		pair("Makefile generic fields with provider context", "# GitHub\nclient_id ::= "+id+"\nclient_secret ?= "+secret, id),
 	}
 	for _, example := range []struct{ name, input string }{
 		{"id alone", idLine},
@@ -336,6 +340,7 @@ client_secret = "` + secret + ` extra"`},
 		// GitHub mention or a github.com/login/oauth/ URL does count as context.
 		{"generic fields without provider marker", "# See https://github.com/example/project\nclient_id = " + id + "\nclient_secret = " + secret},
 		{"embedded gh is not a provider marker", "# search history\nclient_id = " + id + "\nclient_secret = " + secret},
+		{"Makefile generic secret outside provider context", idLine + "\n# " + strings.Repeat("x", 301) + "\nclient_secret ?= " + secret},
 		{"short provider names do not trigger scanning", "GH_ID = " + id + "\nGH_TOKEN = " + secret},
 		{"short provider hint does not trigger scanning", "# gh\nclient-id = " + id + "\nclient.secret = " + secret},
 		{"generic id too far from provider", "github:\n# " + strings.Repeat("x", 301) + "\nclient_id = " + id + "\nclient_secret = " + secret},
