@@ -160,15 +160,16 @@ var testAndPublicAPIFilters = []testAndPublicAPIFilter{
 	{`pk_test_[0-9a-zA-Z]{20,70}`, []string{"clerk"}},                    // Clerk Test Publishable Key
 	{`pk_live_[0-9a-zA-Z]{20,70}`, []string{"clerk"}},                    // Clerk Live Publishable Key
 	// {`sk_test_[0-9a-zA-Z]{20,70}`, []string{"clerk"}}, // Clerk Test Secret Key (not including b/c PII could be in test)
-	{`[0-9a-zA-Z]{40}`, []string{"smartlook"}},          // Smartlook Project Key
-	{`[0-9A-Z]{5,6}`, []string{"fullstory"}},            // FullStory Org ID
-	{uuidHex, []string{"zendesk", "zdassets.com"}},      // Zendesk Web Widget API Key
-	{`[0-9a-zA-Z]{27}`, []string{"rudderstack"}},        // Rudderstack Write Key
-	{uuidHex, []string{"web3forms"}},                    // Web3Forms Access Key
-	{`[0-9]{12}`, []string{"2checkout", "twocheckout"}}, // 2Checkout Merchant Code
-	{`test_[a-zA-Z0-9]{27}`, []string{"paddle"}},        // Paddle Client-Side Test Token
-	{`live_[a-zA-Z0-9]{27}`, []string{"paddle"}},        // Paddle Client-Side Live Token
-	{`pk_live_[0-9A-F]{16}`, []string{"magic"}},         // Magic Publishable Key
+	{`[0-9a-zA-Z]{40}`, []string{"smartlook"}},                                                            // Smartlook Project Key
+	{`[0-9A-Z]{5,6}`, []string{"fullstory"}},                                                              // FullStory Org ID
+	{uuidHex, []string{"zendesk", "zdassets.com"}},                                                        // Zendesk Web Widget API Key
+	{`[0-9a-zA-Z]{27}`, []string{"rudderstack"}},                                                          // Rudderstack Write Key
+	{uuidHex, []string{"web3forms"}},                                                                      // Web3Forms Access Key
+	{`[0-9]{12}`, []string{"2checkout", "twocheckout"}},                                                   // 2Checkout Merchant Code
+	{`test_[a-zA-Z0-9]{27}`, []string{"paddle"}},                                                          // Paddle Client-Side Test Token
+	{`live_[a-zA-Z0-9]{27}`, []string{"paddle"}},                                                          // Paddle Client-Side Live Token
+	{`pk_live_[0-9A-F]{16}`, []string{"magic"}},                                                           // Magic Publishable Key
+	{`pk_(?:test|live)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`, []string{"revert"}}, // Revert Publishable Key
 }
 
 // Length bounds let the generated Expr reject impossible secret lengths before
