@@ -31,30 +31,30 @@ func init() {
 	}
 }
 
-// decodeHex decodes hex data
-func decodeHex(encodedValue string) string {
+func decodeHexInto(dst []byte, encodedValue string) int {
 	size := len(encodedValue)
 	// hex should have two characters per byte
 	if size%2 != 0 {
-		return ""
+		return 0
 	}
 	if !hasByte(encodedValue, likelyHexChars) {
-		return ""
+		return 0
 	}
 
-	decodedValue := make([]byte, size/2)
 	for i := 0; i < size; i += 2 {
 		n1 := hexMap[encodedValue[i]]
 		n2 := hexMap[encodedValue[i+1]]
 		if n1|n2 == '\xff' {
-			return ""
+			return 0
 		}
 		b := n1<<4 | n2
 		if !printableASCII[b] {
-			return ""
+			return 0
 		}
-		decodedValue[i/2] = b
+		if dst != nil {
+			dst[i/2] = b
+		}
 	}
 
-	return string(decodedValue)
+	return size / 2
 }

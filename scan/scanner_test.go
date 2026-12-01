@@ -25,7 +25,6 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
-	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/contextwindow"
 	"github.com/betterleaks/betterleaks/v2/internal/ruletiming"
 	"github.com/betterleaks/betterleaks/v2/regexp"
@@ -3666,7 +3665,7 @@ func TestWindowsFileSeparator_RulePath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rules, _, err := snapshotRules(&config.Config{Rules: []config.Rule{test.rule}}, nil)
 			require.NoError(t, err)
-			actual, err := d.detectFragmentWithRule(nil, test.fragment, test.fragment.Raw, &rules[0], []*codec.EncodedSegment{}, nil, &detectionState{})
+			actual, err := d.detectFragmentWithRule(nil, test.fragment, test.fragment.Raw, &rules[0], nil, nil, &detectionState{})
 			require.NoError(t, err)
 			compare(t, actual, test.expected)
 		})
@@ -4311,5 +4310,62 @@ func TestComponentColumnOffsetProximity(t *testing.T) {
 			}
 		}
 		assert.ElementsMatch(t, want, got)
+	}
+}
+
+func TestBorrowedFragmentUsesWorkspaceAndMatchesOwnedScan(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{{
+		ID: "synthetic-credential", Regex: `credential=(fixture-proof)`, ValueGroup: 1,
+	}}}
+	scanner, err := New(cfg, WithMaxDecodeDepth(3))
+	require.NoError(t, err)
+	raw := "%41" + strings.Repeat("ordinary fixture data. ", 20000) + "%2542\n" +
+		"credential=%2566%2569%2578ture-proof"
+	want := scanner.ScanString(raw)
+	require.Len(t, want, 1)
+	require.Equal(t, 2, want[0].DecodeDepth)
+	var allocated, released int
+	allocate := func(size int) ([]byte, func() error, error) {
+		allocated++
+		return make([]byte, size), func() error { released++; return nil }, nil
+	}
+	var got []report.Finding
+	err = scanner.ScanBorrowedFragment(t.Context(), sources.Fragment{Raw: raw}, allocate, func(finding report.Finding) error {
+		// Copy the report portions checked after the scan.
+		finding.Match.Line = strings.Clone(finding.Match.Line)
+		finding.Match.Value = strings.Clone(finding.Match.Value)
+		finding.Match.Full = strings.Clone(finding.Match.Full)
+		got = append(got, finding)
+		return nil
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, want, got)
+	require.Positive(t, allocated)
+	require.Equal(t, allocated, released)
+}
+
+func TestBorrowedFragmentReleasesWorkspaceOnError(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{{
+		ID: "synthetic-credential", Regex: `credential=(fixture-proof)`, ValueGroup: 1,
+	}}}
+	scanner, err := New(cfg, WithMaxDecodeDepth(1))
+	require.NoError(t, err)
+	const raw = "credential=%66%69%78ture-proof"
+	failure := errors.New("fixture failure")
+	for _, where := range []string{"allocation", "handler"} {
+		t.Run(where, func(t *testing.T) {
+			allocated, released := 0, 0
+			allocate := func(size int) ([]byte, func() error, error) {
+				if allocated == 1 && where == "allocation" {
+					return nil, nil, failure
+				}
+				allocated++
+				return make([]byte, size), func() error { released++; return nil }, nil
+			}
+			err := scanner.ScanBorrowedFragment(t.Context(), sources.Fragment{Raw: raw}, allocate, func(report.Finding) error { return failure })
+			require.ErrorIs(t, err, failure)
+			require.Positive(t, allocated)
+			require.Equal(t, allocated, released)
+		})
 	}
 }

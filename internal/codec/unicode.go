@@ -27,34 +27,35 @@ func parseHex4(s string, offset int) (rune, bool) {
 
 // decodeUnicode decodes Unicode escape sequences in the given string.
 // Handles both U+XXXX code point notation and \uXXXX / \\uXXXX escape sequences.
-func decodeUnicode(encodedValue string) string {
+func decodeUnicodeInto(dst []byte, encodedValue string) int {
 	// Determine which format we're dealing with
 	if strings.Contains(encodedValue, "U+") {
-		return decodeUnicodeCodePoints(encodedValue)
+		return decodeUnicodeCodePoints(dst, encodedValue)
 	}
 	if strings.Contains(encodedValue, `\u`) || strings.Contains(encodedValue, `\U`) {
-		return decodeUnicodeEscapes(encodedValue)
+		return decodeUnicodeEscapes(dst, encodedValue)
 	}
-	return encodedValue
+	copy(dst, encodedValue)
+	return len(encodedValue)
 }
 
 // decodeUnicodeCodePoints decodes U+XXXX sequences with byte scanning.
-func decodeUnicodeCodePoints(s string) string {
+func decodeUnicodeCodePoints(dst []byte, s string) int {
 	n := len(s)
-	var buf strings.Builder
-	buf.Grow(n)
-	utf8Bytes := make([]byte, maxBytesPerRune)
+	var utf8Bytes [maxBytesPerRune]byte
+	written := 0
 
 	i := 0
-	changed := false
 	for i < n {
 		// Look for U+XXXX
 		if i+5 < n && s[i] == 'U' && s[i+1] == '+' {
 			r, ok := parseHex4(s, i+2)
 			if ok {
-				changed = true
-				utf8Len := utf8.EncodeRune(utf8Bytes, r)
-				buf.Write(utf8Bytes[:utf8Len])
+				utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
+				if dst != nil {
+					copy(dst[written:], utf8Bytes[:utf8Len])
+				}
+				written += utf8Len
 				i += 6
 				// Skip trailing whitespace/separator between code points
 				// The regex matched `U+XXXX.?` where .? consumed a trailing char,
@@ -69,25 +70,23 @@ func decodeUnicodeCodePoints(s string) string {
 				continue
 			}
 		}
-		buf.WriteByte(s[i])
+		if dst != nil {
+			dst[written] = s[i]
+		}
+		written++
 		i++
 	}
 
-	if !changed {
-		return s
-	}
-	return buf.String()
+	return written
 }
 
 // decodeUnicodeEscapes decodes \uXXXX and \\uXXXX sequences with byte scanning.
-func decodeUnicodeEscapes(s string) string {
+func decodeUnicodeEscapes(dst []byte, s string) int {
 	n := len(s)
-	var buf strings.Builder
-	buf.Grow(n)
-	utf8Bytes := make([]byte, maxBytesPerRune)
+	var utf8Bytes [maxBytesPerRune]byte
+	written := 0
 
 	i := 0
-	changed := false
 	for i < n {
 		if s[i] == '\\' {
 			// Check for \\uXXXX (double backslash + u + 4 hex)
@@ -96,9 +95,11 @@ func decodeUnicodeEscapes(s string) string {
 				if uc == 'u' || uc == 'U' {
 					r, ok := parseHex4(s, i+3)
 					if ok {
-						changed = true
-						utf8Len := utf8.EncodeRune(utf8Bytes, r)
-						buf.Write(utf8Bytes[:utf8Len])
+						utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
+						if dst != nil {
+							copy(dst[written:], utf8Bytes[:utf8Len])
+						}
+						written += utf8Len
 						i += 7
 						continue
 					}
@@ -110,21 +111,23 @@ func decodeUnicodeEscapes(s string) string {
 				if uc == 'u' || uc == 'U' {
 					r, ok := parseHex4(s, i+2)
 					if ok {
-						changed = true
-						utf8Len := utf8.EncodeRune(utf8Bytes, r)
-						buf.Write(utf8Bytes[:utf8Len])
+						utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
+						if dst != nil {
+							copy(dst[written:], utf8Bytes[:utf8Len])
+						}
+						written += utf8Len
 						i += 6
 						continue
 					}
 				}
 			}
 		}
-		buf.WriteByte(s[i])
+		if dst != nil {
+			dst[written] = s[i]
+		}
+		written++
 		i++
 	}
 
-	if !changed {
-		return s
-	}
-	return buf.String()
+	return written
 }

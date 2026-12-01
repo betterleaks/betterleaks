@@ -126,10 +126,10 @@ func TestDecode(t *testing.T) {
 	}
 
 	fullDecode := func(data string) string {
-		segments := []*EncodedSegment{}
+		var segments *Segments
 		for {
 			data, segments = Decode(data, segments)
-			if len(segments) == 0 {
+			if segments.Len() == 0 {
 				return data
 			}
 		}
@@ -250,7 +250,7 @@ func TestBase64PrefixKeepsEncodingPrecedence(t *testing.T) {
 	// A failed higher-precedence candidate still suppresses adjacent Base64.
 	for _, value := range []string{"%00YWJjZGVmZ2hpamts", "YWJjZGVmZ2hpamts%00"} {
 		decoded, segments := Decode(value, nil)
-		if decoded != value || len(segments) != 0 {
+		if decoded != value || segments.Len() != 0 {
 			t.Fatal("changed failed-candidate precedence")
 		}
 	}
@@ -327,7 +327,7 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 				want, count = value, 2
 			}
 			decoded, segments := Decode(raw, nil)
-			if decoded != prefix+want+"!"+neighbor || len(segments) != count {
+			if decoded != prefix+want+"!"+neighbor || segments.Len() != count {
 				t.Fatalf("padding/alphabet %q, body %x: incorrect decoded text or segment count", enc.EncodeToString([]byte("~~~!")), body)
 			}
 			if accept {

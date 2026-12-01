@@ -1,8 +1,13 @@
 package scan
 
 import (
+	"errors"
+	"math"
 	"slices"
 	"strings"
+	"unsafe"
+
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 )
 
 // matchLocation is the scanner's internal position data for a regex match.
@@ -18,9 +23,32 @@ type matchLocation struct {
 // computeLineOffsets returns a list of offsets for the beginning of
 // each line in a file. It should always return at least []int{0}.
 func computeLineOffsets(s string) []int {
+	offsets, _ := computeLineOffsetsIn(s, nil)
+	return offsets
+}
+
+func computeLineOffsetsIn(s string, allocate codec.Allocate) ([]int, error) {
 	n := len(s)
-	// init size to 1 so offsets[0] == 0
-	offsets := make([]int, 1, max(1, n/128))
+	var offsets []int
+	if allocate == nil {
+		offsets = make([]int, 1, max(1, n/128))
+	} else {
+		count := 1 + strings.Count(strings.TrimSuffix(s, "\n"), "\n")
+		const size = int(unsafe.Sizeof(int(0)))
+		if count > math.MaxInt/size {
+			return nil, errors.New("line index too large")
+		}
+		data, err := allocate(count * size)
+		if err != nil {
+			return nil, err
+		}
+		ptr := unsafe.SliceData(data)
+		if uintptr(unsafe.Pointer(ptr))%unsafe.Alignof(int(0)) != 0 {
+			return nil, errors.New("unaligned line index workspace")
+		}
+		offsets = unsafe.Slice((*int)(unsafe.Pointer(ptr)), count)[:1]
+		offsets[0] = 0
+	}
 	offset := 0
 
 	for offset < n {
@@ -32,7 +60,7 @@ func computeLineOffsets(s string) []int {
 		offsets = append(offsets, offset)
 	}
 
-	return offsets
+	return offsets, nil
 }
 
 // offsetToLineNumber returns the line number of an offset
