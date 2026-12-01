@@ -4870,10 +4870,7 @@ id = "github-legacy-oauth-client-id"
 description = "Detected a legacy GitHub OAuth app client ID."
 regex = '''(?im)(?:^|[^\w.\-\r\n])(?:(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:client|id|app|key)[a-z0-9_.-]*|client[_.-]*id)["'\x60]?[ \t]*(?::=|=>|[:=])[ \t]*(?:"([0-9a-f]{20})"|'([0-9a-f]{20})'|\x60([0-9a-f]{20})\x60|([0-9a-f]{20})(?:[\s,;)}\]]|$))'''
 confidence = "medium"
-keywords = [
-    "github",
-    "gh",
-]
+keywords = ["github"]
 skipReport = true
 filter = '''
 matchesAny(finding["match"], [`(?i)^[^\w]?client[_.-]*id["'\x60]?[ \t]*(?::=|=>|[:=])`]) && (
@@ -4891,10 +4888,7 @@ id = "github-legacy-oauth-client-secret"
 description = "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID."
 regex = '''(?im)(?:^|[^\w.\-\r\n])(?:(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:secret|token)[a-z0-9_.-]*|client[_.-]*(?:secret|token))["'\x60]?[ \t]*(?::=|=>|[:=])[ \t]*(?:"([0-9a-f]{40})"|'([0-9a-f]{40})'|\x60([0-9a-f]{40})\x60|([0-9a-f]{40})(?:[\s,;)}\]]|$))'''
 confidence = "medium"
-keywords = [
-    "github",
-    "gh",
-]
+keywords = ["github"]
 validate = '''
 let client_id = components["github-legacy-oauth-client-id"]?.secret ?? "";
 let r = http.post("https://api.github.com/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
