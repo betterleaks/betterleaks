@@ -11204,6 +11204,25 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# tumblr-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "tumblr-api-key"
+description = "Detected a Tumblr API key, which may allow unauthorized access to read and query Tumblr blog and API data."
+regex = '''(?i:(?:tumblr)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([A-Za-z0-9]{50})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = ["tumblr"]
+validate = '''
+let r = http.get("https://api.tumblr.com/v2/blog/staff.tumblr.com/info?" + "api_key=" + strings.urlQueryEscape(finding["secret"]), {});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # twilio-api-key
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
