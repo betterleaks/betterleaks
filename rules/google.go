@@ -46,7 +46,7 @@ validate.unknown(r)
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "google-client-secret-legacy",
-	Confidence:  "high",
+	Confidence:  "medium",
 	Description: "Detected a Google OAuth client secret, which may allow unauthorized API requests and token acquisition when paired with an OAuth client ID.",
 	Regex:       rulebuilder.Assignment([]string{"client[_.-]?(?:token|key|secret|password)"}, `(?i)[A-Za-z0-9_/+-]{24}`),
 	Keywords:    []string{".apps.googleusercontent.com"},
