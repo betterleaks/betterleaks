@@ -4702,6 +4702,52 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# github-app-client-id
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-app-client-id"
+description = "Detected a GitHub Client ID, used to identify New GitHub OAuth or New/Legacy GitHub App integrations."
+regex = '''(?i)\b((?:Iv1\.[0-9a-f]{16}|[IO]v23[A-Za-z0-9]{16}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = [
+    "iv1.",
+    "iv23",
+    "ov23",
+]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# github-app-client-secret
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-app-client-secret"
+description = "Detected a GitHub Client Secret, which may compromise GitHub New OAuth or New/Legacy GitHub App integrations."
+regex = '''(?i:(?:(?:client)?[_.-]?(?:token|key|secret|password))(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = [
+    "iv1.",
+    "iv23",
+    "ov23",
+]
+validate = '''
+let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let client_id = components["github-app-client-id"]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
+(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+components = [
+    { id = "github-app-client-id", within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
 # github-app-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
@@ -4729,48 +4775,6 @@ filter = '''
 entropy(finding["secret"]) <= 3.0
 || matchesAny(attributes["path"], [`(?:^|/)@octokit/auth-token/README\.md$`])
 '''
-
-# ──────────────────────────────────────────────────────────────────────────────
-# github-client-id
-# ──────────────────────────────────────────────────────────────────────────────
-[[rules]]
-id = "github-client-id"
-description = "Detected a GitHub Client ID, used to identify GitHub OAuth or App integrations."
-regex = '''(?i:(?:github)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:Iv1\.[0-9a-fA-F]{16}|[A-Za-z0-9]{20}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
-confidence = "medium"
-keywords = ["github"]
-skipReport = true
-filter = '''
-entropy(finding["secret"]) <= 3.0
-'''
-
-# ──────────────────────────────────────────────────────────────────────────────
-# github-client-secret
-# ──────────────────────────────────────────────────────────────────────────────
-[[rules]]
-id = "github-client-secret"
-description = "Detected a GitHub Client Secret, which may compromise GitHub OAuth or App integrations."
-regex = '''(?i:(?:github|git_hub|git\-hub)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
-confidence = "medium"
-keywords = [
-    "github",
-    "git_hub",
-    "git-hub",
-]
-validate = '''
-(components["github-client-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the github-client-id value set beside the key"} : (
-let r = http.post("https://api.github.com/applications/" + (components["github-client-id"]?.secret ?? "") + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes((components["github-client-id"]?.secret ?? "") + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
-(r.status in [404] && (r.json?.message == "Not Found") && (string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token")) ? {"result": "valid"} :
-(r.status in [401] && (r.json?.message == "Bad credentials")) ? {"result": "invalid"} :
-validate.unknown(r)
-)
-'''
-filter = '''
-entropy(finding["secret"]) <= 3.0
-'''
-components = [
-    { id = "github-client-id", optional = true, within = "5L" },
-]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # github-fine-grained-pat
@@ -4858,6 +4862,52 @@ r.status == 202 ? {
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# github-legacy-oauth-client-id
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-legacy-oauth-client-id"
+description = "Detected a legacy GitHub OAuth app client ID."
+regex = '''(?im)(?:^|[^\w.\-\r\n])(?:(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:client|id|app|key)[a-z0-9_.-]*|client[_.-]*id)["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])[ \t]*(?:"([0-9a-f]{20})"|'([0-9a-f]{20})'|\x60([0-9a-f]{20})\x60|([0-9a-f]{20})(?:[\s,;)}\]]|$))'''
+confidence = "medium"
+keywords = ["github"]
+skipReport = true
+filter = '''
+matchesAny(finding["match"], [`(?i)^[^\w]?client[_.-]*id["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])`]) && (
+  let raw = finding["fragment_raw"];
+  let nearby = raw[max(finding["match_start_idx"] - 300, 0):min(finding["match_end_idx"] + 300, len(raw))];
+  !matchesAny(nearby, [`(?i)(?:\bgithub\.com/login/oauth/|(?:^|[^\w.-])(?:(?:github|gh)|(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:client|id|app|key)[a-z0-9_.-]*|(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:secret|token)[a-z0-9_.-]*)(?:$|[^\w.-]))`])
+)
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# github-legacy-oauth-client-secret
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-legacy-oauth-client-secret"
+description = "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID."
+regex = '''(?im)(?:^|[^\w.\-\r\n])(?:(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:secret|token)[a-z0-9_.-]*|client[_.-]*(?:secret|token))["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])[ \t]*(?:"([0-9a-f]{40})"|'([0-9a-f]{40})'|\x60([0-9a-f]{40})\x60|([0-9a-f]{40})(?:[\s,;)}\]]|$))'''
+confidence = "medium"
+keywords = ["github"]
+validate = '''
+let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let client_id = components["github-legacy-oauth-client-id"]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
+(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+matchesAny(finding["match"], [`(?i)^[^\w]?client[_.-]*(?:secret|token)["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])`]) && (
+  let raw = finding["fragment_raw"];
+  let nearby = raw[max(finding["match_start_idx"] - 300, 0):min(finding["match_end_idx"] + 300, len(raw))];
+  !matchesAny(nearby, [`(?i)(?:\bgithub\.com/login/oauth/|(?:^|[^\w.-])(?:(?:github|gh)|(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:client|id|app|key)[a-z0-9_.-]*|(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:secret|token)[a-z0-9_.-]*)(?:$|[^\w.-]))`])
+)
+'''
+components = [
+    { id = "github-legacy-oauth-client-id", within = "5L" },
+]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # github-oauth
