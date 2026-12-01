@@ -4327,7 +4327,7 @@ func TestBorrowedFragmentUsesWorkspaceAndMatchesOwnedScan(t *testing.T) {
 	var allocated, released int
 	allocate := func(size int) ([]byte, func() error, error) {
 		allocated++
-		return make([]byte, size), func() error { released++; return nil }, nil
+		return make([]byte, size+1)[1:], func() error { released++; return nil }, nil
 	}
 	var got []report.Finding
 	err = scanner.ScanBorrowedFragment(t.Context(), sources.Fragment{Raw: raw}, allocate, func(finding report.Finding) error {

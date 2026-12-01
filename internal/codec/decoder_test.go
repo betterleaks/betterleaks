@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"math/rand/v2"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -339,4 +340,25 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 			assert.Equal(t, []int{len(prefix) + len(token) + 1, len(raw)}, AdjustMatchIndex(segments, []int{start, start + len(neighbor)}))
 		}
 	})
+}
+
+func TestDecodeBase64IntoChunkBoundary(t *testing.T) {
+	for _, size := range []int{3070, 3071, 3072, 3073, 6143} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			const fixture = "ordinary fixture data. ~"
+			data := strings.Repeat(fixture, (size+len(fixture)-1)/len(fixture))[:size]
+			for _, encoding := range base64Encodings {
+				encoded := encoding.EncodeToString([]byte(data))
+				assert.Equal(t, len(data), decodeBase64Into(nil, encoded))
+				dst := make([]byte, len(encoded))
+				n := decodeBase64Into(dst, encoded)
+				assert.Equal(t, data, string(dst[:n]))
+
+				binary := data[:len(data)-1] + "\x00"
+				encoded = encoding.EncodeToString([]byte(binary))
+				assert.Zero(t, decodeBase64Into(nil, encoded))
+				assert.Zero(t, decodeBase64Into(dst, encoded))
+			}
+		})
+	}
 }

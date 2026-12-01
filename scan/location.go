@@ -1,11 +1,8 @@
 package scan
 
 import (
-	"errors"
-	"math"
 	"slices"
 	"strings"
-	"unsafe"
 
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
 )
@@ -34,19 +31,11 @@ func computeLineOffsetsIn(s string, allocate codec.Allocate) ([]int, error) {
 		offsets = make([]int, 1, max(1, n/128))
 	} else {
 		count := 1 + strings.Count(strings.TrimSuffix(s, "\n"), "\n")
-		const size = int(unsafe.Sizeof(int(0)))
-		if count > math.MaxInt/size {
-			return nil, errors.New("line index too large")
-		}
-		data, err := allocate(count * size)
+		data, err := codec.AllocateRecords[int](allocate, count)
 		if err != nil {
 			return nil, err
 		}
-		ptr := unsafe.SliceData(data)
-		if uintptr(unsafe.Pointer(ptr))%unsafe.Alignof(int(0)) != 0 {
-			return nil, errors.New("unaligned line index workspace")
-		}
-		offsets = unsafe.Slice((*int)(unsafe.Pointer(ptr)), count)[:1]
+		offsets = data[:1]
 		offsets[0] = 0
 	}
 	offset := 0

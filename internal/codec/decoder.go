@@ -33,7 +33,7 @@ func DecodeIn(data string, predecessors *Segments, allocate Allocate) (string, *
 		return data, nil, nil
 	}
 
-	records, err := allocateRecords(allocate, count)
+	records, err := AllocateRecords[EncodedSegment](allocate, count)
 	if err != nil {
 		return "", nil, err
 	}
@@ -74,22 +74,27 @@ func DecodeIn(data string, predecessors *Segments, allocate Allocate) (string, *
 	return unsafe.String(unsafe.SliceData(result), len(result)), segments, nil
 }
 
-func allocateRecords(allocate Allocate, count int) ([]EncodedSegment, error) {
+// AllocateRecords packs pointer-free records into byte-addressable scratch.
+func AllocateRecords[T int | EncodedSegment](allocate Allocate, count int) ([]T, error) {
+	if count == 0 {
+		return nil, nil
+	}
 	if allocate == nil {
-		return make([]EncodedSegment, count), nil
+		return make([]T, count), nil
 	}
-	const size = int(unsafe.Sizeof(EncodedSegment{}))
-	if count > math.MaxInt/size {
-		return nil, errors.New("decoded segment table is too large")
+	var record T
+	size := int(unsafe.Sizeof(record))
+	alignment := int(unsafe.Alignof(record))
+	padding := alignment - 1
+	if count > (math.MaxInt-padding)/size {
+		return nil, errors.New("scan workspace records exceed addressable size")
 	}
-	data, err := allocate(count * size)
+	data, err := allocate(count*size + padding)
 	if err != nil {
 		return nil, err
 	}
-	ptr := unsafe.SliceData(data)
-	if uintptr(unsafe.Pointer(ptr))%unsafe.Alignof(EncodedSegment{}) != 0 {
-		return nil, errors.New("unaligned decoder workspace")
-	}
-	// The records are pointer-free and have the same lifetime as the workspace.
-	return unsafe.Slice((*EncodedSegment)(unsafe.Pointer(ptr)), count), nil
+	address := uintptr(unsafe.Pointer(unsafe.SliceData(data)))
+	misalignment := int(address % uintptr(alignment))
+	start := (alignment - misalignment) % alignment
+	return unsafe.Slice((*T)(unsafe.Pointer(&data[start])), count), nil
 }

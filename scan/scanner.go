@@ -331,7 +331,8 @@ func (s *Scanner) Scan(ctx context.Context, source sources.Source, handler Handl
 
 // Workspace allocates scratch bytes for a borrowed scan. A successful call must
 // return a writable slice of the requested length and a release function.
-// Each slice must remain valid and independent until its release function runs.
+// Each slice must remain valid and independent of the input and other slices
+// until its release function runs.
 type Workspace func(size int) (data []byte, release func() error, err error)
 
 // ScanBorrowedFragment inspects one complete fragment using caller-supplied
