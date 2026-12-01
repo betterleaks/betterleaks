@@ -130,6 +130,14 @@ let hasNonPlaintextPasswordContext = matchesAny(linePrefix + finding["match"], [
 let hasNestedUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]{0,5}[^\"'\\x60\\r\\n]*[.,][A-Za-z_][A-Za-z0-9_-]*=`" + `
 ]);
+// ODBC matches start at the ";" before the key. Rewrite them as a plain
+// assignment so the primitive and reference checks below also apply.
+let isOdbcField = startsWithAny(finding["match"], [";"]);
+let assignment = isOdbcField ? "password=" + finding["secret"] : finding["match"];
+// A braced value made only of "key: value;" fields is an object or type literal.
+let isOdbcObjectLiteral = isOdbcField && matchesAny(finding["secret"], [
+  ` + "`^[ \\t]*[A-Za-z_][A-Za-z0-9_]*[ \\t]*:[^;]*;(?:[ \\t]*[A-Za-z_][A-Za-z0-9_]*[ \\t]*:[^;]*;?)*[ \\t]*$`" + `
+]);
 let isEncryptedValue = matchesAny(finding["secret"], [
   // Serialized encryption envelopes and armored ciphertext.
   ` + "`(?i)^ENC\\[[A-Z0-9][A-Z0-9_.+/-]*(?:,|\\]|$)`" + `,
@@ -227,7 +235,8 @@ matchesAny(finding["secret"], [
 || isUnquotedCodeValue
 || isUnquotedExpression
 || hasNestedUnquotedAssignment
-|| matchesAny(finding["match"], [
+|| isOdbcObjectLiteral
+|| matchesAny(assignment, [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `,
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*\\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\\]]*\\\\?(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `
 ])
@@ -351,6 +360,10 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 38", "make; PWD=/srv/www/site"),
 		rulebuilder.NoMatch("false positive 39", `cd "$DIR"; PWD="$DIR/sub"`),
 		rulebuilder.NoMatch("false positive 40", "export PATH=$PATH; PWD=$HOME/app"),
+		rulebuilder.NoMatch("false positive 41", "Server=db;Uid=app;Pwd=undefined;"),
+		rulebuilder.NoMatch("false positive 42", "Server=db;Uid=app;Pwd=process.env.PASSWORD;"),
+		rulebuilder.NoMatch("false positive 43", "Server=db;Uid=app;Pwd=config.password;"),
+		rulebuilder.NoMatch("false positive 44", "x = 1; password = {type: String; required: true}"),
 	}
 	return r
 }
