@@ -175,3 +175,45 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", "ghr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
 	},
 })
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "github-client-id",
+	Confidence:  "medium",
+	Description: "Detected a GitHub Client ID, used to identify GitHub OAuth or App integrations.",
+	Regex:       rulebuilder.Assignment([]string{"github"}, `(?:Iv1\.[0-9a-fA-F]{16}|[A-Za-z0-9]{20})`),
+	Keywords:    []string{"github"},
+	SkipReport:  true,
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("shape 1", `github = "Iv1.CBA68C7Eaa57cFE2"`, `Iv1.CBA68C7Eaa57cFE2`),
+		rulebuilder.MatchComponent("shape 2", `github = "8jXbi3lLyr39YxfGXalD"`, `8jXbi3lLyr39YxfGXalD`),
+		rulebuilder.NoMatchComponent("near miss 1", `github = "Iv1.1E911dc2BF4EdCe"`),
+		rulebuilder.NoMatchComponent("near miss 2", `github = "GUgVKSRtd0eySpO7nZs"`),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "github-client-secret",
+	Confidence:  "medium",
+	Description: "Detected a GitHub Client Secret, which may compromise GitHub OAuth or App integrations.",
+	Regex:       rulebuilder.Assignment([]string{"github", "git_hub", "git\\-hub"}, `[0-9a-fA-F]{40}`),
+	Keywords:    []string{"github", "git_hub", "git-hub"},
+	Components:  []config.Component{{RuleID: "github-client-id", Optional: true, Within: "5L"}},
+	ValidateExpr: `(components["github-client-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the github-client-id value set beside the key"} : (
+let r = http.post("https://api.github.com/applications/" + (components["github-client-id"]?.secret ?? "") + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes((components["github-client-id"]?.secret ?? "") + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status in [404] && (r.json?.message == "Not Found") && (string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token")) ? {"result": "valid"} :
+(r.status in [401] && (r.json?.message == "Bad credentials")) ? {"result": "invalid"} :
+validate.unknown(r)
+)`,
+	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
+	Tests: []config.RuleTest{
+		{
+			Name:   "shape 1",
+			Input:  "github = \"4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9\"\ngithub = \"Iv1.CBA68C7Eaa57cFE2\"",
+			Expect: []config.ExpectedFinding{{Secret: "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9", ComponentSets: []map[string]string{{"github-client-id": "Iv1.CBA68C7Eaa57cFE2"}}}},
+		},
+		rulebuilder.Match("shape 1 alone", `github = "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9"`, `4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9`),
+		rulebuilder.NoMatch("near miss 1", `github = "c5F1B7B7bae04aE33FcE180debE87a8d7A9Ac07"`),
+		rulebuilder.NoMatch("near miss 2", `github = "F4ed3B9D478fBd069Fd7b5242cd9A0a4ADdEa4b3B"`),
+	},
+})

@@ -4731,6 +4731,48 @@ entropy(finding["secret"]) <= 3.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# github-client-id
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-client-id"
+description = "Detected a GitHub Client ID, used to identify GitHub OAuth or App integrations."
+regex = '''(?i:(?:github)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:Iv1\.[0-9a-fA-F]{16}|[A-Za-z0-9]{20}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = ["github"]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# github-client-secret
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "github-client-secret"
+description = "Detected a GitHub Client Secret, which may compromise GitHub OAuth or App integrations."
+regex = '''(?i:(?:github|git_hub|git\-hub)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = [
+    "github",
+    "git_hub",
+    "git-hub",
+]
+validate = '''
+(components["github-client-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the github-client-id value set beside the key"} : (
+let r = http.post("https://api.github.com/applications/" + (components["github-client-id"]?.secret ?? "") + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes((components["github-client-id"]?.secret ?? "") + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status in [404] && (r.json?.message == "Not Found") && (string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token")) ? {"result": "valid"} :
+(r.status in [401] && (r.json?.message == "Bad credentials")) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+components = [
+    { id = "github-client-id", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
 # github-fine-grained-pat
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
