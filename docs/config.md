@@ -398,6 +398,29 @@ let genericMatchContext =
 Filters are the configuration mechanism for suppressing false positives. If a
 filter expression evaluates to `true`, the item is skipped.
 
+### Match a literal backtick
+
+In an Expr filter, use a double-quoted string with a literal backtick
+(`` "`" ``) or the Unicode escape `"\u0060"`. A backtick-delimited Expr
+string preserves `\x60` as text.
+
+Use a TOML multiline literal string (`'''`) to pass the expression to Expr.
+This filter skips a finding whose value is `` `example` `` and keeps a
+finding whose value is `example`.
+
+```toml
+filter = '''
+len(finding.secret) > 2
+&& finding.secret startsWith "\u0060"
+&& finding.secret endsWith "\u0060"
+'''
+```
+
+If a shell script writes the TOML, use a quoted here-document delimiter
+such as `<<'TOML'` to preserve backslashes and backticks. For a shell script
+embedded in a YAML workflow, use a literal block such as `run: |` and keep
+the here-document delimiter quoted.
+
 ### Filter functions
 
 | Function | Description |
