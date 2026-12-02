@@ -2449,6 +2449,26 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# composio-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "composio-api-key"
+description = "Detected a Composio API key, which may allow unauthorized access to AI agent integrations and external connected services."
+regex = '''(?i:(?:composio)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}(ak_[A-Za-z0-9]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["composio"]
+validate = '''
+let r = http.get("https://backend.composio.dev/api/v3.1/toolkits/categories", {"x-api-key": finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [403]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # configcat-sdk-key
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
@@ -3331,6 +3351,25 @@ entropy(finding["secret"]) <= 4.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# e2b-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "e2b-api-key"
+description = "Detected an E2B API key, which may allow unauthorized provisioning and management of E2B sandboxes."
+regex = '''\b(e2b_[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["e2b_"]
+validate = '''
+let r = http.get("https://api.e2b.app/v2/templates?" + "limit=1", {"X-API-Key": finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # easypost-api-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
@@ -3819,6 +3858,25 @@ confidence = "high"
 keywords = ["finnhub"]
 filter = '''
 entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# firecrawl-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "firecrawl-api-key"
+description = "Detected a Firecrawl API key, which may allow unauthorized web scraping, crawling, and account credit usage."
+regex = '''\b(fc-[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["fc-"]
+validate = '''
+let r = http.get("https://api.firecrawl.dev/v2/team/credit-usage", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -6175,6 +6233,26 @@ description = "Detected an Infracost API Token, risking unauthorized access to c
 regex = '''\b(ico-[a-zA-Z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["ico-"]
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# infura-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "infura-api-key"
+description = "Detected an Infura API key, which may allow access to Infura RPC services and consume project quota."
+regex = '''(?i:(?:infura)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = ["infura"]
+validate = '''
+let r = http.get("https://mainnet.infura.io/v3/" + finding["secret"], {});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [403]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -11220,6 +11298,25 @@ validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) <= 3.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# tuist-api-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "tuist-api-token"
+description = "Detected a Tuist API token, which may allow access to Tuist Cloud projects, builds, and preview updates."
+regex = '''\b(tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["tuist_"]
+validate = '''
+let r = http.get("https://tuist.dev/api/projects/betterleaks-probe/betterleaks-probe/previews/tracks", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [404]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.8
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
