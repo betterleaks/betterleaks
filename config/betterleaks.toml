@@ -3822,6 +3822,25 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# firecrawl-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "firecrawl-api-key"
+description = "Detected a Firecrawl API key, which may allow unauthorized web scraping, crawling, and account credit usage."
+regex = '''\b(fc-[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["fc-"]
+validate = '''
+let r = http.get("https://api.firecrawl.dev/v2/team/credit-usage", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # flickr-access-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
