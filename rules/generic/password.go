@@ -12,6 +12,17 @@ func genericPassword() config.Rule {
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
 	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
+	// ODBC connection strings name the password PWD and may brace a value so it
+	// can contain ";" (a literal "}" is doubled). Both forms only count after a
+	// ";" delimiter: alone, "pwd" is usually the shell command or variable, and
+	// braces elsewhere usually mark string interpolation or object literals.
+	// An unquoted PWD value cannot start like a variable, path or placeholder.
+	odbcBraced := `\{((?:\}\}|[^}\r\n;]){0,249};(?:\}\}|[^}\r\n]){0,249})\}`
+	// Two separate alternatives: the regexp parser would factor "pwd|passw" into
+	// "p(?:wd|assw)", splitting the keyword that bounds the search window.
+	odbcEnd := `(?:[ \t]*[;'"\x60\r\n]|[ \t]*$)`
+	odbcPwdRegex := `;[ \t]{0,5}pwd[ \t]{0,5}=[ \t]{0,5}(?:` + odbcBraced + `|([^\s'"\x60,;{}$/~.][^\s'"\x60,;]{4,249}))` + odbcEnd
+	odbcBracedPasswordRegex := `;[ \t]{0,5}passw(?:or)?d[ \t]{0,5}=[ \t]{0,5}` + odbcBraced + odbcEnd
 	passwordAssignmentRegex := `(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:` + passwordLiteral + `)|,` + jsonRecordValue + quotedPassword + `)(?:[ \t]*[,;)}\]\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])`
 	// Require an opening tag as well as a closing tag, so URLs ending in
 	// "password>" cannot lend context to HTML link text.
@@ -30,9 +41,9 @@ func genericPassword() config.Rule {
 		ID:          "generic-password",
 		Confidence:  "low",
 		Description: "Detected a potential hardcoded password literal, which may expose account credentials.",
-		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + authArgumentRegex + `|` + xmlPasswordRegex + `)`,
+		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + odbcPwdRegex + `|` + authArgumentRegex + `|` + odbcBracedPasswordRegex + `|` + xmlPasswordRegex + `)`,
 		Keywords: []string{
-			"passw", "psw", "_pw", "-pw", ".pw",
+			"passw", "psw", "_pw", "-pw", ".pw", "pwd",
 			"login(", "login (",
 			"log_in(", "log_in (",
 			"authenticate(", "authenticate (",
@@ -118,6 +129,14 @@ let hasNonPlaintextPasswordContext = matchesAny(linePrefix + finding["match"], [
 ]);
 let hasNestedUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]{0,5}[^\"'\\x60\\r\\n]*[.,][A-Za-z_][A-Za-z0-9_-]*=`" + `
+]);
+// ODBC matches start at the ";" before the key. Rewrite them as a plain
+// assignment so the primitive and reference checks below also apply.
+let isOdbcField = startsWithAny(finding["match"], [";"]);
+let assignment = isOdbcField ? "password=" + finding["secret"] : finding["match"];
+// A braced value made only of "key: value;" fields is an object or type literal.
+let isOdbcObjectLiteral = isOdbcField && matchesAny(finding["secret"], [
+  ` + "`^[ \\t]*[A-Za-z_][A-Za-z0-9_]*[ \\t]*:[^;]*;(?:[ \\t]*[A-Za-z_][A-Za-z0-9_]*[ \\t]*:[^;]*;?)*[ \\t]*$`" + `
 ]);
 let isEncryptedValue = matchesAny(finding["secret"], [
   // Serialized encryption envelopes and armored ciphertext.
@@ -216,7 +235,8 @@ matchesAny(finding["secret"], [
 || isUnquotedCodeValue
 || isUnquotedExpression
 || hasNestedUnquotedAssignment
-|| matchesAny(finding["match"], [
+|| isOdbcObjectLiteral
+|| matchesAny(assignment, [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `,
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*|\\[[^]\\r\\n]+\\]|\\([^,\\r\\n)]*\\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\\.|::)[A-Za-z_][A-Za-z0-9_]*)*\\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\\]]*\\\\?(?:[ \\t]*[,;)}\\]\\r\\n]|[ \\t]*$|\\\\[nr])`" + `
 ])
@@ -264,6 +284,42 @@ matchesAny(finding["secret"], [
 		rulebuilder.Match("true positive 27", `client.authenticate(user, "password1")`, "password1"),
 		rulebuilder.Match("true positive 28", `client.authenticate(request, "basic")`, "basic"),
 		rulebuilder.Match("true positive 29", "service.log_in(account, 'correct horse battery staple')", "correct horse battery staple"),
+		{
+			Name:  "true positive 30",
+			Input: `Driver={ODBC Driver 18 for SQL Server};Server=tcp:acme.database.windows.net,1433;Uid=sqladmin;Pwd=Xk9mQ2vL7pR4wZ8q;`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Xk9mQ2vL7pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "sqladmin"}}},
+			},
+		},
+		{
+			Name:  "true positive 31",
+			Input: `Server=db1.acme.io; UID=app; PWD = Zq8vN3kL0pW2xR7t`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Zq8vN3kL0pW2xR7t", ComponentSets: []map[string]string{{"generic-username": "app"}}},
+			},
+		},
+		{
+			Name:  "true positive 32",
+			Input: `Server=db1.acme.io;Uid=app;Password={Xk9mQ2;vL7pR4wZ8q};Encrypt=yes;`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Xk9mQ2;vL7pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "app"}}},
+			},
+		},
+		{
+			// The doubled "}" escape is reported as written.
+			Name:  "true positive 33",
+			Input: `Server=db1.acme.io;Uid=app;Pwd={Xk9mQ2;vL7}}pR4wZ8q};`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Xk9mQ2;vL7}}pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "app"}}},
+			},
+		},
+		{
+			Name:  "true positive 34",
+			Input: `{"ConnectionString":"Server=db;Uid=app;Pwd=Xk9mQ2vL7pR4wZ8q"}`,
+			Expect: []config.ExpectedFinding{
+				{Secret: "Xk9mQ2vL7pR4wZ8q", ComponentSets: []map[string]string{{"generic-username": "app"}}},
+			},
+		},
 		rulebuilder.NoMatch("false positive 1", "password: four"),
 		rulebuilder.NoMatch("false positive 2", "username: alice\npassword = process.env.PASSWORD"),
 		rulebuilder.NoMatch("false positive 3", "database.host = db.internal\ndatabase_pw = undefined"),
@@ -293,6 +349,21 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 27", `password: "vault:v1:AbCdEfGhIjKlMnOpQrStUvWxYz012345"`),
 		rulebuilder.NoMatch("false positive 28", `password: "$argon2id$v=19$m=65536,t=3,p=4$YWJj$ZGVm"`),
 		rulebuilder.NoMatch("false positive 29", `password: "SCRAM-SHA-512$4096:c2FsdA==$c3RvcmVkOnNlcnZlcg=="`),
+		rulebuilder.NoMatch("false positive 30", `echo $PWD`),
+		rulebuilder.NoMatch("false positive 31", `cd $(pwd)/build; make`),
+		rulebuilder.NoMatch("false positive 32", "cwd = os.getcwd() # pwd"),
+		rulebuilder.NoMatch("false positive 33", "run pwd to see the current directory"),
+		rulebuilder.NoMatch("false positive 34", "PWD=/home/alice/projects/app"),
+		rulebuilder.NoMatch("false positive 35", "Server={host};Uid={user};Pwd={password};"),
+		rulebuilder.NoMatch("false positive 36", "password: {type: String; required: true}"),
+		rulebuilder.NoMatch("false positive 37", "password = {type: String; required: true}"),
+		rulebuilder.NoMatch("false positive 38", "make; PWD=/srv/www/site"),
+		rulebuilder.NoMatch("false positive 39", `cd "$DIR"; PWD="$DIR/sub"`),
+		rulebuilder.NoMatch("false positive 40", "export PATH=$PATH; PWD=$HOME/app"),
+		rulebuilder.NoMatch("false positive 41", "Server=db;Uid=app;Pwd=undefined;"),
+		rulebuilder.NoMatch("false positive 42", "Server=db;Uid=app;Pwd=process.env.PASSWORD;"),
+		rulebuilder.NoMatch("false positive 43", "Server=db;Uid=app;Pwd=config.password;"),
+		rulebuilder.NoMatch("false positive 44", "x = 1; password = {type: String; required: true}"),
 	}
 	return r
 }
