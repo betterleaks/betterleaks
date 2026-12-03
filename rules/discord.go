@@ -50,10 +50,11 @@ var _ = rulebuilder.Add(config.Rule{
 	// Discord documents the route as /webhooks/{webhook.id}/{webhook.token}. The id is a snowflake of
 	// 17 to 19 digits and the token is 68 characters of URL-safe base64, so it can contain _ and -.
 	// The final group cannot be \b because a token may end in -. The host must directly follow
-	// http://, https://, or a protocol-relative // that starts the input or follows whitespace, a quote,
-	// a backtick, (, <, or >. That keeps it from matching inside another host, path, or scheme, such as
-	// evil-discord.com, example.com//discord.com, or ftp://discord.com.
-	Regex:      `(?i)(?:https?:|(?:^|[\s"'(<>\x60]))//(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
+	// http://, https://, or a protocol-relative // that follows whitespace, a quote, a backtick, (, <, or >.
+	// That keeps it from matching inside another host, path, or scheme, such as evil-discord.com,
+	// example.com//discord.com, or ftp://discord.com. Start of input is not accepted as a boundary,
+	// because a scanned fragment can begin in the middle of a line.
+	Regex:      `(?i)(?:https?:|[\s"'(<>\x60])//(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
 	ValueGroup: 2,
 	Keywords:   []string{"discord.com", "discordapp.com"},
 	ValidateExpr: `let r = http.get("https://discord.com/api/webhooks/" + finding["captures"].discord_webhook_id + "/" + finding["secret"], {});
@@ -86,6 +87,7 @@ validate.unknown(r)`,
 		rulebuilder.NoMatch("oauth token endpoint", `https://discord.com/api/oauth2/token`),
 		rulebuilder.NoMatch("no scheme", `curl discord.com/api/webhooks/5551794740424459198/FwwDD1yOBHr0MRBr-_oFAVwp9B8syz0xNGSgoR5I47ZeLi3uAQp9Weju-1IFSRmk8isk`),
 		rulebuilder.NoMatch("protocol-relative lookalike host", `//evil-discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
+		rulebuilder.NoMatch("protocol-relative at start of input", `//discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("protocol-relative inside another URL path", `https://example.com//discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("protocol-relative inside another URL query", `https://example.com/?next=//discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("protocol-relative unquoted attribute", `<a href=//discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP>`),
