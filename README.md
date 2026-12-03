@@ -167,6 +167,48 @@ Use `betterleaks config show ids --revocation` to find configured support and
 `betterleaks revoke --rule <id>` to execute it. Scans never run revocation.
 See the [revocation guide](docs/config.md#explicit-credential-revocation).
 
+### Redacting text
+
+`betterleaks redact [file]` reads a file or stdin and writes sanitized text to stdout.
+It uses the scanner's configured rules, RE2 by default, and replaces each detected
+value with `[REDACTED]`. Use `-c` for a Betterleaks configuration.
+
+```sh
+betterleaks redact session.txt > safe.txt
+producer | betterleaks redact --whole
+git -C ../benchmarks/gitlab grep -Ih --no-color -e '^' -- | betterleaks redact > /dev/null
+```
+
+`redact` uses the same fragments as `betterleaks stdin`, processes them in
+parallel, and writes them in input order. A boundary can split a credential
+and leave it visible. Use `--whole` to buffer the complete input until EOF and
+match across all read boundaries. The default bounds read-ahead and memory
+by the number of in-flight fragments. An error can leave a previously
+sanitized prefix in stdout. Successful redaction exits with status 0, including
+when values were masked. Processing and configuration errors exit with status 2.
+
+```go
+r, err := redact.New()
+if err != nil {
+    return err
+}
+safe, err := r.String(message)
+```
+
+Import `github.com/betterleaks/betterleaks/v2/redact` and reuse the redactor
+across goroutines. Call `r.Redact(ctx, dst, src)` with an `io.Writer` and
+an `io.Reader` for the same streaming behavior as the CLI. Use
+`NewWithConfig(cfg, nil)` for your own config, `Fragment` for a message with
+source attributes, and `RedactSource` for application-defined record boundaries.
+
+The redactor applies source prefilters, rule paths, finding filters, and multipart
+requirements. An excluded source passes through unchanged. Path-restricted rules need path metadata, which the
+CLI supplies for named files. RE2 can miss matches that would have to consume
+invalid UTF-8 bytes. Input-controlled
+`betterleaks:allow` and `gitleaks:allow` comments have no effect on redaction.
+An unchanged string can share its input storage. Go does not guarantee erasure
+of the original bytes from process memory.
+
 ### Go SDK
 
 Betterleaks can also be embedded as a Go library. Scanners and analyzers are silent by
