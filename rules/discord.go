@@ -49,11 +49,12 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Discord webhook URL. Anyone who holds it can post messages to the channel it belongs to.",
 	// Discord documents the route as /webhooks/{webhook.id}/{webhook.token}. The id is a snowflake of
 	// 17 to 19 digits and the token is 68 characters of URL-safe base64, so it can contain _ and -.
-	// The final group cannot be \b because a token may end in -.
-	Regex:      `(?i)(?:https?://)?(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
+	// The final group cannot be \b because a token may end in -. The first group keeps the host from
+	// matching inside another host or path, such as evil-discord.com or example.com/discord.com.
+	Regex:      `(?i)(?:https?://|^|[^a-z0-9.\-/])(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
 	ValueGroup: 2,
 	Keywords:   []string{"discord.com", "discordapp.com"},
-	ValidateExpr: `let r = http.get("https://discord.com/api/webhooks/" + (finding["captures"]?.discord_webhook_id ?? "") + "/" + finding["secret"], {});
+	ValidateExpr: `let r = http.get("https://discord.com/api/webhooks/" + finding["captures"].discord_webhook_id + "/" + finding["secret"], {});
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [401, 404]) ? {"result": "invalid"} :
 validate.unknown(r)`,
@@ -79,6 +80,10 @@ validate.unknown(r)`,
 		rulebuilder.NoMatch("missing token", `https://discord.com/api/webhooks/7754821787592703753`),
 		rulebuilder.NoMatch("channel messages endpoint", `https://discord.com/api/v10/channels/7754821787592703753/messages`),
 		rulebuilder.NoMatch("oauth token endpoint", `https://discord.com/api/oauth2/token`),
+		rulebuilder.NoMatch("hyphenated lookalike host", `https://evil-discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
+		rulebuilder.NoMatch("prefixed lookalike host", `https://notdiscordapp.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
+		rulebuilder.NoMatch("unknown subdomain", `https://evil.discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
+		rulebuilder.NoMatch("path on another host", `https://example.com/discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 	},
 })
 

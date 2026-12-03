@@ -3190,7 +3190,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "discord-webhook-url"
 description = "Detected a Discord webhook URL. Anyone who holds it can post messages to the channel it belongs to."
-regex = '''(?i)(?:https?://)?(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)'''
+regex = '''(?i)(?:https?://|^|[^a-z0-9.\-/])(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)'''
 valueGroup = 2
 confidence = "high"
 keywords = [
@@ -3198,7 +3198,7 @@ keywords = [
     "discordapp.com",
 ]
 validate = '''
-let r = http.get("https://discord.com/api/webhooks/" + (finding["captures"]?.discord_webhook_id ?? "") + "/" + finding["secret"], {});
+let r = http.get("https://discord.com/api/webhooks/" + finding["captures"].discord_webhook_id + "/" + finding["secret"], {});
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [401, 404]) ? {"result": "invalid"} :
 validate.unknown(r)
