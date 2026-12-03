@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Upstash Redis REST token, which may grant read-only or full access to an Upstash database.",
 	Regex: rulebuilder.Assignment(
 		[]string{"upstash"},
-		`(?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})`,
+		`(?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})|[A-Za-z0-9_\-]{58,100}`,
 	),
 	Keywords: []string{"upstash"},
 	Components: []config.Component{
@@ -62,5 +62,6 @@ let r = http.get(endpoint + "/ping", {
 		rulebuilder.NoMatch("false positive 1", "REDIS_REST_TOKEN=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),
 		rulebuilder.NoMatch("false positive 2", "UPSTASH_REDIS_REST_TOKEN=short"),
 		rulebuilder.NoMatch("false positive 3", "UPSTASH_REDIS_REST_TOKEN=0000000000000000000000000000000000000000"),
+		config.RuleTest{Name: "upstash-redis-rest-token.2 shape 1", Input: "upstash = \"PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-\"\nendpoint = \"https://MlgBT5EeN2V4ZEDpa8.upstash.io\"", Expect: []config.ExpectedFinding{{Secret: "PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "https://MlgBT5EeN2V4ZEDpa8.upstash.io"}}}}},
 	},
 })
