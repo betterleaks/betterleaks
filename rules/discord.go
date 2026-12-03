@@ -49,9 +49,10 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Discord webhook URL. Anyone who holds it can post messages to the channel it belongs to.",
 	// Discord documents the route as /webhooks/{webhook.id}/{webhook.token}. The id is a snowflake of
 	// 17 to 19 digits and the token is 68 characters of URL-safe base64, so it can contain _ and -.
-	// The final group cannot be \b because a token may end in -. The scheme is required so the host
-	// cannot match inside another host or path, such as evil-discord.com or example.com/discord.com.
-	Regex:      `(?i)https?://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
+	// The final group cannot be \b because a token may end in -. The host must directly follow //,
+	// with or without http: or https:, so it cannot match inside another host or a path segment, such
+	// as evil-discord.com or example.com/discord.com.
+	Regex:      `(?i)(?:https?:)?//(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v[0-9]{1,2})?/webhooks/(?P<discord_webhook_id>[0-9]{17,19})/([a-z0-9_\-]{68})(?:[^a-z0-9_\-]|$)`,
 	ValueGroup: 2,
 	Keywords:   []string{"discord.com", "discordapp.com"},
 	ValidateExpr: `let r = http.get("https://discord.com/api/webhooks/" + finding["captures"].discord_webhook_id + "/" + finding["secret"], {});
@@ -71,6 +72,7 @@ validate.unknown(r)`,
 		discordWebhookMatch("slack-compatible suffix", `webhook_url = "https://discord.com/api/webhooks/7754821787592703753/2HPiWA8Wo62at9ftfOU8iwWwvBOZ9_yjP4ZdsDyOdZ4MZItZTujrjf7-Ji7b4Qg_WxKY/slack"`, "7754821787592703753", "2HPiWA8Wo62at9ftfOU8iwWwvBOZ9_yjP4ZdsDyOdZ4MZItZTujrjf7-Ji7b4Qg_WxKY"),
 		discordWebhookMatch("wait query", `webhook_url = "https://discord.com/api/v9/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP?wait=true"`, "7754821787592703753", "3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP"),
 		discordWebhookMatch("http scheme", `webhook_url = "http://discord.com/api/webhooks/5551794740424459198/FwwDD1yOBHr0MRBr-_oFAVwp9B8syz0xNGSgoR5I47ZeLi3uAQp9Weju-1IFSRmk8isk"`, "5551794740424459198", "FwwDD1yOBHr0MRBr-_oFAVwp9B8syz0xNGSgoR5I47ZeLi3uAQp9Weju-1IFSRmk8isk"),
+		discordWebhookMatch("protocol-relative", `<a href="//discord.com/api/webhooks/3447863450034276563/ClAWPOMhyFkkisL0F2f_B-9ieAluBbH_6Td1hDyR-Ppzqeqdha4-XOVXhwacqWpg2Mj-">`, "3447863450034276563", "ClAWPOMhyFkkisL0F2f_B-9ieAluBbH_6Td1hDyR-Ppzqeqdha4-XOVXhwacqWpg2Mj-"),
 		rulebuilder.NoMatch("placeholder token", `https://discord.com/api/webhooks/123456789012345678/YOUR_WEBHOOK_TOKEN`),
 		rulebuilder.NoMatch("angle bracket placeholder", `https://discord.com/api/webhooks/123456789012345678/<webhook_token>`),
 		rulebuilder.NoMatch("template placeholder", `https://discord.com/api/webhooks/${id}/${token}`),
@@ -81,6 +83,7 @@ validate.unknown(r)`,
 		rulebuilder.NoMatch("channel messages endpoint", `https://discord.com/api/v10/channels/7754821787592703753/messages`),
 		rulebuilder.NoMatch("oauth token endpoint", `https://discord.com/api/oauth2/token`),
 		rulebuilder.NoMatch("no scheme", `curl discord.com/api/webhooks/5551794740424459198/FwwDD1yOBHr0MRBr-_oFAVwp9B8syz0xNGSgoR5I47ZeLi3uAQp9Weju-1IFSRmk8isk`),
+		rulebuilder.NoMatch("protocol-relative lookalike host", `//evil-discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("hyphenated lookalike host", `https://evil-discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("prefixed lookalike host", `https://notdiscordapp.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
 		rulebuilder.NoMatch("unknown subdomain", `https://evil.discord.com/api/webhooks/7754821787592703753/3SWhJgiJagHWFUYexNFJaxyX7AqyaXBF0w_r958YCsgU0ViWvqSXGNsPhep9_0HH0jDP`),
