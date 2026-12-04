@@ -622,7 +622,7 @@ func TestApplyRuleSelection(t *testing.T) {
 			}
 			cfg := &config.Config{Rules: originalRules}
 
-			err := applyRuleSelection(nil, flags, cfg)
+			err := applyRuleSelection(nil, flags.IsolateRule, flags.DisableRule, cfg)
 			if tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
 				return

@@ -2120,6 +2120,57 @@ by `prefilter` and `filter` expressions like a file path; other keys appear unde
 
 ---
 
+## `redact`
+
+`betterleaks redact [file]` acts as a Unix filter: it reads a file or stdin
+(use `-` for explicit stdin) and writes redacted text to stdout.
+
+```sh
+# Redact a file using the default config
+betterleaks redact session.txt > safe.txt
+
+# Stream live line-oriented logs without waiting for a full chunk
+tail -f app.log | betterleaks redact --line-buffered
+
+# Buffer the full input to match multiline secrets across chunk boundaries
+producer | betterleaks redact --whole
+
+# Customize replacement text, confidence threshold, rules, and attributes
+producer | betterleaks redact \
+  --confidence=medium \
+  --replacement='***' \
+  --disable-rule generic-password \
+  --set-attr path=app.log
+```
+
+### Streaming modes
+
+- **Default (chunked):** reads the same fragments as `betterleaks stdin`, scans
+  them in parallel (`-j` / `--jobs`, defaulting to `GOMAXPROCS`), and writes
+  them in input order. A secret split across a fragment boundary can be missed,
+  and a streaming error can leave an already sanitized prefix on stdout.
+- **`--line-buffered`:** redacts and writes one line at a time so interactive
+  pipes like `tail -f` flush immediately. Multiline secrets cannot match across
+  line boundaries in this mode.
+- **`--whole`:** buffers the complete input until EOF before redacting, matching
+  multiline secrets across all read boundaries. Cannot be combined with
+  `--line-buffered`.
+
+### Semantics and exit codes
+
+- Source prefilters (`prefilter`) pass excluded inputs through unchanged rather
+  than dropping them. Named files set `attributes["path"]` automatically; use
+  `--set-attr path=...` to supply or override attributes on stdin or files.
+- Rule `path` patterns, finding `filter` expressions, `--confidence`,
+  `-dr`/`--disable-rule`, `-ir`/`--isolate-rule`, and multipart `components`
+  all apply. Both primary and matched component values are replaced.
+- Input-controlled `betterleaks:allow` and `gitleaks:allow` markers never
+  suppress redaction.
+- Successful redaction exits `0` (even when secrets were redacted). CLI,
+  configuration, filter evaluation, and I/O errors write to stderr and exit `2`.
+
+---
+
 ## Handy shared patterns
 
 ```sh

@@ -1,23 +1,46 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/betterleaks/betterleaks/v2/internal/confidence"
 	"github.com/betterleaks/betterleaks/v2/redact"
-	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
 
 type RedactCmd struct {
-	PendingBytes int    `name:"pending-bytes" help:"Protect raw regex matches across reads. Maximum pending bytes per input (0 = ordinary fragments)."`
-	File         string `arg:"" optional:"" help:"Input file (defaults to stdin)."`
-	Whole        bool   `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
-	Jobs         int    `short:"j" help:"Concurrent scanner fragments (default 4 * GOMAXPROCS)."`
+	File         string   `arg:"" optional:"" help:"Input file (defaults to stdin; use '-' for stdin)."`
+	Whole        bool     `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
+	LineBuffered bool     `name:"line-buffered" help:"Redact and write one line at a time for low-latency streams."`
+	Jobs         int      `short:"j" help:"Concurrent scanner workers (0 = GOMAXPROCS)."`
+	Replacement  string   `default:"[REDACTED]" help:"Replacement text for detected secret values."`
+	Confidence   string   `help:"Minimum confidence to redact (low, medium, high)."`
+	DisableRule  []string `name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
+	IsolateRule  []string `name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
+	SetAttr      []string `name:"set-attr" sep:"none" help:"Set a source attribute as key=value (repeatable)."`
+}
+
+func (c *RedactCmd) Validate() error {
+	if c.Whole && c.LineBuffered {
+		return errors.New("--whole and --line-buffered cannot be combined")
+	}
+	if c.Jobs < 0 {
+		return errors.New("--jobs must be non-negative")
+	}
+	if _, err := confidence.Parse(c.Confidence); err != nil {
+		return err
+	}
+	if _, err := parseSetAttrValues(c.SetAttr); err != nil {
+		return fmt.Errorf("invalid --set-attr value: %w", err)
+	}
+	return nil
 }
 
 func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
@@ -25,47 +48,95 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 	if err != nil {
 		return err
 	}
-	if c.Whole && c.PendingBytes != 0 {
-		return errors.New("--whole and --pending-bytes cannot be combined")
+	if err := applyRuleSelection(nil, c.IsolateRule, c.DisableRule, resolved.cfg); err != nil {
+		return err
 	}
-	boundary, err := scan.NewChunkReader(resolved.cfg, c.PendingBytes)
+	attrs, err := parseSetAttrValues(c.SetAttr)
 	if err != nil {
 		return err
 	}
-	r, err := redact.NewWithConfig(resolved.cfg, rt.regexEngine())
+	fromFile := c.File != "" && c.File != "-"
+	if fromFile {
+		if attrs == nil {
+			attrs = make(map[string]string, 1)
+		}
+		if _, exists := attrs[sources.AttrPath]; !exists {
+			attrs[sources.AttrPath] = filepath.ToSlash(c.File)
+		}
+	}
+	r, err := redact.New(
+		redact.WithConfig(resolved.cfg),
+		redact.WithRegexEngine(rt.regexEngine()),
+		redact.WithWorkers(c.Jobs),
+		redact.WithReplacement(c.Replacement),
+		redact.WithMinimumConfidence(c.Confidence),
+		redact.WithLogger(rt.Logger()),
+	)
 	if err != nil {
 		return err
 	}
-	return r.RedactSource(rt.Context, rt.stdout, &redactInput{RedactCmd: c, stdin: rt.stdin, boundary: boundary}, c.Jobs)
-}
 
-type redactInput struct {
-	*RedactCmd
-	stdin    io.Reader
-	boundary sources.ReadChunksFunc
-}
-
-func (in *redactInput) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
-	src := sources.Reader{ReadChunks: in.boundary}
-	if in.File == "" || in.File == "-" {
-		input, closeInput := cancellableStdin(ctx, in.stdin)
-		defer closeInput()
-		src.Content = input
-	} else {
-		f, err := os.Open(in.File)
+	var content io.Reader
+	if fromFile {
+		f, err := os.Open(c.File)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		src.Content = f
-		src.Attributes = map[string]string{sources.AttrPath: filepath.ToSlash(in.File)}
+		content = f
 	}
-	if !in.Whole {
-		return src.Fragments(ctx, yield)
+	if !c.Whole && !c.LineBuffered {
+		if fromFile {
+			return r.RedactSource(rt.Context, rt.stdout, &sources.Reader{Content: content, Attributes: attrs})
+		}
+		return r.RedactSource(rt.Context, rt.stdout, sourceFunc(func(ctx context.Context, yield sources.FragmentsFunc) error {
+			input, closeInput := cancellableStdin(ctx, rt.stdin)
+			defer closeInput()
+			return (&sources.Reader{Content: input, Attributes: attrs}).Fragments(ctx, yield)
+		}))
 	}
-	var input strings.Builder
-	if _, err := io.Copy(&input, src.Content); err != nil {
+	if !fromFile {
+		input, closeInput := cancellableStdin(rt.Context, rt.stdin)
+		defer closeInput()
+		content = input
+	}
+
+	if c.Whole {
+		var input strings.Builder
+		if _, err := io.Copy(&input, content); err != nil {
+			return err
+		}
+		out, err := r.Fragment(rt.Context, sources.Fragment{Raw: input.String(), Attributes: attrs})
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(rt.stdout, out)
 		return err
 	}
-	return yield(sources.Fragment{Raw: input.String(), Attributes: src.Attributes}, nil)
+
+	br := bufio.NewReader(content)
+	for {
+		line, readErr := br.ReadString('\n')
+		if len(line) > 0 {
+			out, err := r.Fragment(rt.Context, sources.Fragment{Raw: line, Attributes: attrs})
+			if err != nil {
+				return err
+			}
+			if _, err := io.WriteString(rt.stdout, out); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil
+			}
+			return readErr
+		}
+	}
+}
+
+type sourceFunc func(context.Context, sources.FragmentsFunc) error
+
+func (f sourceFunc) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	return f(ctx, yield)
 }

@@ -169,62 +169,18 @@ See the [revocation guide](docs/config.md#explicit-credential-revocation).
 
 ### Redacting text
 
-`betterleaks redact [file]` reads a file or stdin and writes sanitized text to stdout.
-It uses the scanner's configured rules, RE2 by default, and replaces each detected
-value with `[REDACTED]`. Use `-c` for a Betterleaks configuration.
+`betterleaks redact [file]` reads a file or stdin (`-`) and writes sanitized
+text to stdout, replacing detected secret values with `[REDACTED]`.
 
 ```sh
 betterleaks redact session.txt > safe.txt
-producer | betterleaks redact --pending-bytes=16777216
+tail -f app.log | betterleaks redact
 producer | betterleaks redact --whole
-git -C ../benchmarks/gitlab grep -Ih --no-color -e '^' -- | betterleaks redact > /dev/null
 ```
 
-`redact` uses the same fragments as `betterleaks stdin`, processes them in
-parallel, and writes them in input order. The default boundary can split a
-credential and leave it visible.
-
-For large inputs, `--pending-bytes=N` opts into regex-aware chunking in
-`redact`, `stdin`, and `filesystem` (`fs`). An open multiline match can delay
-output. If the reader cannot establish a safe cut within the limit, it returns
-an error and withholds the pending bytes. Each file or archive member has its
-own limit. The scanner uses its configured regex engine for detection. The
-boundary check uses Go regexp reader probes to tell when a match is settled.
-Workers may also hold previously submitted fragments. Long matches
-and malformed UTF-8 can require a larger budget.
-
-Keywords, filters, components, scanner allow markers, and recursive decoding
-keep their existing fragment scope. A rule that requires a keyword elsewhere
-in the file can still depend on the chosen fragment. For complete message
-semantics, `redact --whole` buffers the input until EOF. A streaming error can
-leave an already sanitized prefix on stdout. Successful redaction exits with
-status 0. Processing and configuration errors exit with status 2.
-
-```go
-r, err := redact.New()
-if err != nil {
-    return err
-}
-safe, err := r.String(message)
-```
-
-For regex-aware SDK streaming, call `scan.NewChunkReader(cfg, maxPending)`
-and set `ReadChunks` on a `sources.Reader` or `filesystem.Files`. Pass that
-source to `Scanner.Scan` or `Redactor.RedactSource` using the same configuration.
-
-Import `github.com/betterleaks/betterleaks/v2/redact` and reuse the redactor
-across goroutines. Call `r.Redact(ctx, dst, src)` with an `io.Writer` and
-an `io.Reader` for the same streaming behavior as the CLI. Use
-`NewWithConfig(cfg, nil)` for your own config, `Fragment` for a message with
-source attributes, and `RedactSource` for application-defined record boundaries.
-
-The redactor applies source prefilters, rule paths, finding filters, and multipart
-requirements. An excluded source passes through unchanged. Path-restricted rules need path metadata, which the
-CLI supplies for named files. RE2 can miss matches that would have to consume
-invalid UTF-8 bytes. Input-controlled
-`betterleaks:allow` and `gitleaks:allow` comments have no effect on redaction.
-An unchanged string can share its input storage. Go does not guarantee erasure
-of the original bytes from process memory.
+See the [redaction guide](docs/scanning.md#redact) for flags, streaming modes,
+and exit codes, or use the [`redact` Go package](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/redact)
+([examples/redact.go](examples/redact.go), [examples/redact_custom.go](examples/redact_custom.go)).
 
 ### Go SDK
 
@@ -262,7 +218,7 @@ func main() {
 }
 ```
 
-See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
+See the [examples directory](examples/) for runnable SDK examples covering redaction, custom configuration, analysis, regex engines, and concurrent scanning.
 
 See the [`scan` package documentation](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/scan)
 for complete default-config and custom-config examples.

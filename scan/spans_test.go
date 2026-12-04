@@ -1,8 +1,10 @@
 package scan_test
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	_ "github.com/betterleaks/betterleaks/v2/rules"
@@ -17,7 +19,7 @@ import (
 func TestDefaultCaptureSpans(t *testing.T) {
 	cfg, err := rulebuilder.Config()
 	require.NoError(t, err)
-	s, err := scan.New(cfg, scan.WithRegexEngine(re2.RE2{}))
+	s, err := scan.New(cfg, scan.WithRegexEngine(re2.RE2{}), scan.WithAllowSignatures())
 	require.NoError(t, err)
 	count := 0
 	for _, rule := range cfg.Rules {
@@ -27,17 +29,21 @@ func TestDefaultCaptureSpans(t *testing.T) {
 			}
 			spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: tc.Input, Attributes: tc.Attributes})
 			require.NoError(t, err, "%s/%s", rule.ID, tc.Name)
-			values := make(map[string]bool)
-			for _, span := range spans {
-				values[tc.Input[span.Start:span.End]] = true
+			covered := func(secret string) bool {
+				for _, span := range spans {
+					if strings.Contains(tc.Input[span.Start:span.End], secret) {
+						return true
+					}
+				}
+				return false
 			}
 			for _, want := range tc.Expect {
-				if want.Secret != "" && !values[want.Secret] {
+				if want.Secret != "" && !covered(want.Secret) {
 					t.Errorf("%s/%s: missing primary span", rule.ID, tc.Name)
 				}
 				for _, set := range want.ComponentSets {
 					for id, value := range set {
-						if value != "" && !values[value] {
+						if value != "" && !covered(value) {
 							t.Errorf("%s/%s: missing %s span", rule.ID, tc.Name, id)
 						}
 					}
@@ -47,4 +53,30 @@ func TestDefaultCaptureSpans(t *testing.T) {
 		}
 	}
 	t.Logf("checked %d positive content fixtures", count)
+}
+
+func TestScanSpansOptionsAndGuards(t *testing.T) {
+	var zero scan.Scanner
+	_, err := zero.ScanSpans(t.Context(), sources.Fragment{Raw: "x"})
+	require.Error(t, err)
+
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "high", Regex: `HIGH`, Confidence: scan.ConfidenceHigh, Specificity: 10},
+		// Covered by "high": its failing filter must be skipped rather than returning an error.
+		{ID: "low-covered", Regex: `HIGH`, Confidence: scan.ConfidenceLow, Specificity: 0, FilterExpr: `int(finding.secret) > 0`},
+		{ID: "low", Regex: `LOW`, Confidence: scan.ConfidenceLow},
+		{ID: "promoted", Regex: `PROMO`, Confidence: scan.ConfidenceLow, FilterExpr: `let _ = setConfidence("high"); false`},
+	}}
+
+	s, err := scan.New(cfg, scan.WithMinimumConfidence(scan.ConfidenceHigh))
+	require.NoError(t, err)
+	spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: "HIGH LOW PROMO\nHIGH gitleaks:allow"})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{{0, 4}, {9, 14}}, spans)
+
+	sNoAllow, err := scan.New(cfg, scan.WithMinimumConfidence(scan.ConfidenceHigh), scan.WithAllowSignatures())
+	require.NoError(t, err)
+	spans, err = sNoAllow.ScanSpans(t.Context(), sources.Fragment{Raw: "HIGH gitleaks:allow"})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{{0, 4}}, spans)
 }

@@ -9267,7 +9267,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "private-key"
 description = "Identified a Private Key, which may compromise cryptographic security and sensitive data encryption."
-regex = '''(?i:-----BEGIN )(?i:(?:[A-Z0-9_ ]-?){0,99}PRIVATE KEY(?: BLOCK)?)-----(?:[ \t]*(?:\r\n?|\n|\\+r\\+n|\\+[rn])(?:[+# \t-]*[A-Za-z][A-Za-z0-9-]*:[ \t]+(?:-{0,4}[^-\r\n])*?-{0,4}(?:\r\n?|\n|\\+r\\+n|\\+[rn]))+)?(?:(?:[\s"'#*]|\\+[rn]|\\\r?\n|\n-)*(?:[A-Za-z0-9+/=]|\\+/)){64,}(?:[\s"'#*]|\\+[rn]|\\\r?\n|\n-)*(?i:-----END )(?i:(?:[A-Z0-9_ ]-?){0,99}PRIVATE KEY(?: BLOCK)?)-----'''
+regex = '''(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----'''
 confidence = "high"
 keywords = ["-----begin"]
 

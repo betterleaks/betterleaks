@@ -574,6 +574,9 @@ ScanLoop:
 				candidates.mark(ruleIndex)
 			}
 
+			lastSpecificity := 0
+			haveSpecificity := false
+			mergedCount := 0
 		RulesLoop:
 			for ruleIndex := range candidates.indexes {
 				rule := &s.rulesBySpecificity[ruleIndex]
@@ -583,10 +586,18 @@ ScanLoop:
 					s.candidatePool.Put(candidates)
 					break ScanLoop
 				default:
+					if detection.values != nil {
+						if haveSpecificity && rule.rule.Specificity < lastSpecificity && len(*detection.values) > mergedCount {
+							detection.higherSpans = mergeSpans(detection.higherSpans, (*detection.values)[mergedCount:])
+							mergedCount = len(*detection.values)
+						}
+						lastSpecificity = rule.rule.Specificity
+						haveSpecificity = true
+					}
 					// A path-only rule cannot produce a new result after decoding content
 					// or for later chunks of the same file. Keep missing attributes eligible
 					// so fragments from sources other than File retain their existing behavior.
-					if rule.regex == nil && (currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
+					if rule.regex == nil && (detection.values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
 						continue
 					}
 					if len(rule.searchAnchors) > 0 && len(candidates.windows[ruleIndex].Spans) == 0 {
@@ -642,6 +653,9 @@ ScanLoop:
 			}
 		}
 	}
+	if values != nil {
+		return nil, detectionErr
+	}
 	findings = s.filterIndexed(findings, priorFindings)
 	detachFindingText(findings)
 	return findings, detectionErr
@@ -693,6 +707,7 @@ func detachFindingText(findings []report.Finding) {
 // The zero value describes a normal top-level match.
 type detectionState struct {
 	values      *[]Span
+	higherSpans []Span
 	spans       []regexspan.Span
 	component   bool
 	lineOffsets []int
@@ -882,9 +897,16 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		valueStart := matchIndex[0] + len(full) - len(trimmed)
 		secret := strings.TrimRight(trimmed, "\n")
 		value := captureSpan(indexes, r.rule.ValueGroup, Span{valueStart, valueStart + len(secret)})
-		if spansOnly && r.filter == nil && s.globalFilter == nil {
-			value.appendTo(state.values)
-			continue
+		if spansOnly {
+			if spanCovered(state.higherSpans, value) {
+				continue
+			}
+			if r.filter == nil && s.globalFilter == nil && len(s.allowSignatures) == 0 {
+				if confidence.Meets(r.rule.Confidence, s.minimumConfidence) {
+					value.appendTo(state.values)
+				}
+				continue
+			}
 		}
 		filterMatchStartIdx, filterMatchEndIdx := matchIndex[0], matchIndex[1]
 
@@ -964,7 +986,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 
 		// move to filter?
-		if state.values == nil && s.containsAllowSignature(finding.Match.Line) {
+		if s.containsAllowSignature(finding.Match.Line) {
 			logTrace(logger, "skipping finding: allow signature found", "rule_id", finding.RuleID)
 			continue
 		}
@@ -1035,6 +1057,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			promoteConfidence(&finding, findingMap, filterAttributes)
 			if err != nil {
 				if state.values != nil {
+					// Omit err deliberately: Expr errors may embed raw candidate secret text.
 					return nil, fmt.Errorf("evaluate global filter for rule %q", r.rule.ID)
 				}
 				logger.Warn("global filter eval error", "error", err)
@@ -1050,6 +1073,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			promoteConfidence(&finding, findingMap, filterAttributes)
 			if err != nil {
 				if state.values != nil {
+					// Omit err deliberately: Expr errors may embed raw candidate secret text.
 					return nil, fmt.Errorf("evaluate rule filter for rule %q", r.rule.ID)
 				}
 				logger.Warn("rule filter eval error", "error", err)
@@ -1060,7 +1084,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 
 		if spansOnly {
-			value.appendTo(state.values)
+			if confidence.Meets(finding.Confidence, s.minimumConfidence) {
+				value.appendTo(state.values)
+			}
 			continue
 		}
 		if state.values == nil && finding.Match.Value != "" {
@@ -1142,8 +1168,10 @@ nextPrimary:
 		}
 
 		if state.values != nil {
-			primaryFinding.value.appendTo(state.values)
-			*state.values = append(*state.values, spans...)
+			if confidence.Meets(primaryFinding.Confidence, s.minimumConfidence) {
+				primaryFinding.value.appendTo(state.values)
+				*state.values = append(*state.values, spans...)
+			}
 			continue
 		}
 		primaryFinding.ComponentSets, primaryFinding.ComponentSetsTruncated = buildComponentSets(componentFindings, maxComponentSets)
