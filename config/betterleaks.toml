@@ -15,7 +15,7 @@ title = "betterleaks config"
 
 # minVersion indicates the minimum betterleaks version required.
 # Older versioned builds reject this configuration.
-minVersion = "v2.0.0-rc.1"
+minVersion = "v2.0.0-rc.8"
 
 
 prefilter = '''
