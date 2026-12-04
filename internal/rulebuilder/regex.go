@@ -18,9 +18,18 @@ func Token(pattern string) string {
 // Assignment matches a credential assigned to a name containing one of names,
 // such as ACME_SECRET = "...". Names are case-insensitive regex fragments. A
 // leading (?i) makes the value pattern case-insensitive too.
-func Assignment(names []string, pattern string) string {
+// distance increases the number of identifier characters allowed after a name
+// from the default of 20, up to the regexp repeat limit of 1000.
+func Assignment(names []string, pattern string, distance ...int) string {
+	within := defaultAssignmentDistance
+	if len(distance) > 0 {
+		within = max(defaultAssignmentDistance, slices.Max(distance))
+	}
+	if within > 1000 {
+		panic("rulebuilder.Assignment: distance must not exceed 1000")
+	}
 	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
-	return semiGenericRegex(names, pattern, insensitive)
+	return semiGenericRegex(names, pattern, insensitive, within)
 }
 
 // Domain matches a credential passed as a URL query parameter on one of
@@ -41,6 +50,8 @@ func Domain(domains, params []string, pattern string, within int) string {
 }
 
 const (
+	defaultAssignmentDistance = 20
+
 	// case insensitive prefix
 	caseInsensitive = `(?i)`
 
@@ -48,7 +59,8 @@ const (
 	identifierCaseInsensitivePrefix = `(?i:`
 	identifierCaseInsensitiveSuffix = `)`
 	identifierPrefix                = `(?:`
-	identifierSuffix                = `)(?:[ \t\w.-]{0,20})[\s'"]{0,3}`
+	identifierGapPrefix             = `)(?:[ \t\w.-]{0,`
+	identifierGapSuffix             = `})[\s'"]{0,3}`
 
 	// commonly used assignment operators or function call
 	//language=regexp
@@ -58,13 +70,13 @@ const (
 	secretPrefixUnique = `\b(`
 	secretPrefix       = `[\x60'"\s=]{0,5}(`
 
-    // A secret ends at a quote, whitespace, a closer, an escaped newline, or
+	// A secret ends at a quote, whitespace, a closer, an escaped newline, or
 	// the end of the text.
 	secretTerminator = `\\?['"\x60]|[\s;)]|\\[nr]|$`
 	secretSuffix     = `)(?:` + secretTerminator + `)`
-    // A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
-	// trailing punctuation, or a closing bracket. 
-	// Assume that secrets in query values contain no "\", "&", ";", or "%", 
+	// A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
+	// trailing punctuation, or a closing bracket.
+	// Assume that secrets in query values contain no "\", "&", ";", or "%",
 	// so a single "\", "&", or "%" also covers "&amp;", "\u0026", and "%26".
 	domainSecretSuffix = `)(?:` + secretTerminator + `|[&#\\%.,/<>\]}])`
 
@@ -73,25 +85,25 @@ const (
 	// The host is case-insensitive.
 	domainPrefix = `(?:^|[^A-Za-z0-9-])(?i:`
 	// The character after the domain is "?", or ":", "/", "?", "\" (a JSON
-	// escape) starting a port or path, so google.com.example.io does not match. 
+	// escape) starting a port or path, so google.com.example.io does not match.
 	// The gap never crosses whitespace, quotes, or into the fragment.
 	domainGapPrefix = `)(?:\?|[:/?\\][^\s"'<>#]{0,`
 	// The parameter follows "?" or "&", including "&amp;" (HTML) and
-	// "\u0026" (JSON written by Go's encoding/json). 
+	// "\u0026" (JSON written by Go's encoding/json).
 	domainGapSuffix   = `}(?:\?|&(?:amp;)?|\\u0026))(?:`
 	domainParamSuffix = `)=(`
 )
 
-func semiGenericRegex(identifiers []string, secretRegex string, isCaseInsensitive bool) string {
+func semiGenericRegex(identifiers []string, secretRegex string, isCaseInsensitive bool, within int) string {
 	var sb strings.Builder
 	// The identifiers should always be case-insensitive.
 	// This is inelegant but prevents an extraneous `(?i:)` from being added to the pattern; it could be removed.
 	if isCaseInsensitive {
 		sb.WriteString(caseInsensitive)
-		writeIdentifiers(&sb, identifiers)
+		writeIdentifiers(&sb, identifiers, within)
 	} else {
 		sb.WriteString(identifierCaseInsensitivePrefix)
-		writeIdentifiers(&sb, identifiers)
+		writeIdentifiers(&sb, identifiers, within)
 		sb.WriteString(identifierCaseInsensitiveSuffix)
 	}
 	sb.WriteString(operator)
@@ -101,10 +113,12 @@ func semiGenericRegex(identifiers []string, secretRegex string, isCaseInsensitiv
 	return sb.String()
 }
 
-func writeIdentifiers(sb *strings.Builder, identifiers []string) {
+func writeIdentifiers(sb *strings.Builder, identifiers []string, within int) {
 	sb.WriteString(identifierPrefix)
 	sb.WriteString(strings.Join(identifiers, "|"))
-	sb.WriteString(identifierSuffix)
+	sb.WriteString(identifierGapPrefix)
+	sb.WriteString(strconv.Itoa(within))
+	sb.WriteString(identifierGapSuffix)
 }
 
 func uniqueTokenRegex(secretRegex string, isCaseInsensitive bool) string {

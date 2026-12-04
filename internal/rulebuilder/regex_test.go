@@ -7,6 +7,28 @@ import (
 	"github.com/betterleaks/betterleaks/v2/regexp"
 )
 
+func TestAssignmentDistance(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		distance []int
+		want     int
+	}{
+		{name: "omitted", want: 20},
+		{name: "below default", distance: []int{5}, want: 20},
+		{name: "above default", distance: []int{30}, want: 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pattern := regexp.MustCompile(Assignment([]string{"acme"}, `tok_[a-z]+`, tc.distance...))
+			if !pattern.MatchString("ACME" + strings.Repeat("x", tc.want) + "=tok_example") {
+				t.Errorf("expected a match with %d identifier characters", tc.want)
+			}
+			if pattern.MatchString("ACME" + strings.Repeat("x", tc.want+1) + "=tok_example") {
+				t.Errorf("unexpected match with %d identifier characters", tc.want+1)
+			}
+		})
+	}
+}
+
 func TestSemiGenericRegex(t *testing.T) {
 	tests := []struct {
 		name              string
@@ -147,7 +169,7 @@ func TestSemiGenericRegex(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, isCaseInsensitive := range tt.isCaseInsensitive {
-				regex := regexp.MustCompile(semiGenericRegex(tt.identifiers, tt.secretRegex, isCaseInsensitive))
+				regex := regexp.MustCompile(semiGenericRegex(tt.identifiers, tt.secretRegex, isCaseInsensitive, defaultAssignmentDistance))
 				for _, validString := range tt.validStrings {
 					if !regex.MatchString(validString) {
 						t.Errorf("Expected match, but got none, \nfor semiGenericRegex(%v, /%v/, caseInsensitive=%v).MatchString(`%v`)\n%v",
