@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
+	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/redact"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
@@ -18,8 +19,8 @@ import (
 type RedactCmd struct {
 	File         string   `arg:"" optional:"" help:"Input file (defaults to stdin; use '-' for stdin)."`
 	Whole        bool     `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
-	LineBuffered bool     `name:"line-buffered" help:"Redact and write one line at a time for low-latency streams."`
-	Jobs         int      `short:"j" help:"Concurrent scanner workers (0 = GOMAXPROCS)."`
+	LineBuffered bool     `name:"line-buffered" help:"Scan each line independently and write completed lines in input order."`
+	Jobs         int      `short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
 	Replacement  string   `default:"[REDACTED]" help:"Replacement text for detected secret values."`
 	Confidence   string   `help:"Minimum confidence to redact (low, medium, high)."`
 	DisableRule  []string `name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
@@ -64,10 +65,11 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 			attrs[sources.AttrPath] = filepath.ToSlash(c.File)
 		}
 	}
+	workers := limits.DetectionWorkers(c.Jobs)
 	r, err := redact.New(
 		redact.WithConfig(resolved.cfg),
 		redact.WithRegexEngine(rt.regexEngine()),
-		redact.WithWorkers(c.Jobs),
+		redact.WithWorkers(workers),
 		redact.WithReplacement(c.Replacement),
 		redact.WithMinimumConfidence(c.Confidence),
 		redact.WithLogger(rt.Logger()),
@@ -85,52 +87,66 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 		defer f.Close()
 		content = f
 	}
-	if !c.Whole && !c.LineBuffered {
-		if fromFile {
-			return r.RedactSource(rt.Context, rt.stdout, &sources.Reader{Content: content, Attributes: attrs})
-		}
-		return r.RedactSource(rt.Context, rt.stdout, sourceFunc(func(ctx context.Context, yield sources.FragmentsFunc) error {
-			input, closeInput := cancellableStdin(ctx, rt.stdin)
+	if c.Whole || (c.LineBuffered && workers == 1) {
+		if !fromFile {
+			input, closeInput := cancellableStdin(rt.Context, rt.stdin)
 			defer closeInput()
-			return (&sources.Reader{Content: input, Attributes: attrs}).Fragments(ctx, yield)
-		}))
-	}
-	if !fromFile {
-		input, closeInput := cancellableStdin(rt.Context, rt.stdin)
-		defer closeInput()
-		content = input
-	}
-
-	if c.Whole {
-		var input strings.Builder
-		if _, err := io.Copy(&input, content); err != nil {
-			return err
+			content = input
 		}
-		out, err := r.Fragment(rt.Context, sources.Fragment{Raw: input.String(), Attributes: attrs})
-		if err != nil {
-			return err
-		}
-		n, err := io.WriteString(rt.stdout, out)
-		if err == nil && n != len(out) {
-			err = io.ErrShortWrite
-		}
-		return err
-	}
-
-	br := bufio.NewReader(content)
-	for {
-		line, readErr := br.ReadString('\n')
-		if len(line) > 0 {
-			out, err := r.Fragment(rt.Context, sources.Fragment{Raw: line, Attributes: attrs})
+		writeMessage := func(raw string) error {
+			out, err := r.Fragment(rt.Context, sources.Fragment{Raw: raw, Attributes: attrs})
 			if err != nil {
 				return err
 			}
 			n, err := io.WriteString(rt.stdout, out)
-			if err != nil {
-				return err
-			}
-			if n != len(out) {
+			if err == nil && n != len(out) {
 				return io.ErrShortWrite
+			}
+			return err
+		}
+		if c.LineBuffered {
+			return readRedactLines(rt.Context, content, writeMessage)
+		}
+		var input strings.Builder
+		if _, err := io.Copy(&input, content); err != nil {
+			return err
+		}
+		return writeMessage(input.String())
+	}
+
+	var lineErr error
+	err = r.RedactSource(rt.Context, rt.stdout, sourceFunc(func(ctx context.Context, yield sources.FragmentsFunc) error {
+		input := content
+		if !fromFile {
+			stdin, closeInput := cancellableStdin(ctx, rt.stdin)
+			defer closeInput()
+			input = stdin
+		}
+		if c.LineBuffered {
+			// Drain submitted lines before reporting a terminal input error.
+			lineErr = readRedactLines(ctx, input, func(line string) error {
+				return yield(sources.Fragment{Raw: line, Attributes: attrs}, nil)
+			})
+			return nil
+		}
+		return (&sources.Reader{Content: input, Attributes: attrs}).Fragments(ctx, yield)
+	}))
+	if err != nil {
+		return err
+	}
+	return lineErr
+}
+
+func readRedactLines(ctx context.Context, input io.Reader, emit func(string) error) error {
+	reader := bufio.NewReader(input)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			if err := emit(line); err != nil {
+				return err
 			}
 		}
 		if readErr != nil {

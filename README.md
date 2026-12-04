@@ -174,7 +174,7 @@ text to stdout, replacing detected secret values with `[REDACTED]`.
 
 ```sh
 betterleaks redact session.txt > safe.txt
-tail -f app.log | betterleaks redact
+tail -f app.log | betterleaks redact --line-buffered
 producer | betterleaks redact --whole
 ```
 

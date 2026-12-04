@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"math/bits"
 	"regexp/syntax"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -162,10 +161,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 			return nil, errors.New("SHA-256 ignore fingerprints cannot be used with a fingerprint key; regenerate them using the key")
 		}
 	}
-	if settings.workers == 0 {
-		// Allow detection and result handoffs to overlap without increasing source read-ahead.
-		settings.workers = 4 * max(runtime.GOMAXPROCS(0), 1)
-	}
+	settings.workers = limits.DetectionWorkers(settings.workers)
 	rulesBySpecificity, ruleIndexByID, snapshotErr := snapshotRules(cfg, settings.regexEngine)
 	if snapshotErr != nil {
 		return nil, fmt.Errorf("invalid config: %w", snapshotErr)

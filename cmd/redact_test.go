@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,6 +43,10 @@ regex = 'LOWSECRET'`)
 		{"", "BEGINvalueEND LOWSECRET", "BEGIN[REDACTED]END LOWSECRET", []string{"-ir", "multi"}},
 		{"", "BEGINvalueEND", "BEGINvalueEND", []string{"--set-attr", "path=ignored.skip"}},
 		{"", "line1 BEGINaEND\nline2 BEGINbEND", "line1 BEGIN[REDACTED]END\nline2 BEGIN[REDACTED]END", []string{"--line-buffered"}},
+		{"", "BEGINa\r\nbEND\r\n\r\nBEGINcEND", "BEGINa\r\nbEND\r\n\r\nBEGIN[REDACTED]END", []string{"--line-buffered", "-j", "3"}},
+		{"", "", "", []string{"--line-buffered"}},
+		{"long.jsonl", "BEGIN" + strings.Repeat("a", 150000) + "END\nshort\n", "BEGIN[REDACTED]END\nshort\n", []string{"--line-buffered"}},
+		{"ignored.skip", "BEGINaEND\n", "BEGINaEND\n", []string{"--line-buffered"}},
 		{"split.log", "before BEGIN" + inside + "END after", "before BEGIN" + inside + "END after", nil},
 		{"allowed.log", "BEGINvalueEND", "BEGIN[REDACTED]END", nil},
 		{"ignored.skip", "BEGINvalueEND", "BEGINvalueEND", nil},
@@ -63,6 +68,39 @@ regex = 'LOWSECRET'`)
 		require.Equal(t, tc.want, out.String())
 		require.Empty(t, stderr.String())
 	}
+}
+
+func TestRedactWorkerDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"redact"}, 0},
+		{[]string{"redact", "--line-buffered"}, 0},
+		{[]string{"redact", "--line-buffered", "-j", "1"}, 1},
+		{[]string{"redact", "--line-buffered", "--jobs=0"}, 0},
+		{[]string{"redact", "-j", "3"}, 3},
+	} {
+		cli, err := parseCLIForTest(t, tc.args...)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cli.Redact.Jobs, "args: %v", tc.args)
+	}
+}
+
+func TestRedactLineBufferedDrainsOnReadError(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN'")
+	cli, output := newTestCLI(t)
+	readErr := errors.New("stream interrupted")
+	var input strings.Builder
+	for i := range 32 {
+		fmt.Fprintf(&input, "%d TOKEN\r\n", i)
+	}
+	input.WriteString("last TOKEN")
+	cli.SetIn(io.MultiReader(strings.NewReader(input.String()), iotest.ErrReader(readErr)))
+	cli.SetArgs([]string{"redact", "--line-buffered"})
+	require.ErrorIs(t, cli.Execute(), readErr)
+	require.Equal(t, strings.ReplaceAll(input.String(), "TOKEN", "[REDACTED]"), output.String())
 }
 
 func TestRedactLineBufferedFlushesImmediately(t *testing.T) {
@@ -131,21 +169,25 @@ func TestRedactErrorOutput(t *testing.T) {
 func TestRedactWriteErrorInterruptsStdin(t *testing.T) {
 	t.Setenv("BETTERLEAKS_CONFIG", "")
 	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN'")
-	cli, _ := newTestCLI(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	cli.runtime.Context = ctx
-	input, feed := io.Pipe()
-	defer feed.Close()
-	cli.SetIn(input)
-	output, writer := io.Pipe()
-	writeErr := errors.New("destination closed")
-	require.NoError(t, output.CloseWithError(writeErr))
-	cli.runtime.stdout = writer
-	cli.SetArgs([]string{"redact"})
-	go func() { _, _ = io.WriteString(feed, "TOKEN\n\n") }()
-	require.ErrorIs(t, cli.Execute(), writeErr)
-	require.NoError(t, ctx.Err())
+	for _, flags := range [][]string{nil, {"--line-buffered"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			cli, _ := newTestCLI(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			cli.runtime.Context = ctx
+			input, feed := io.Pipe()
+			defer feed.Close()
+			cli.SetIn(input)
+			output, writer := io.Pipe()
+			writeErr := errors.New("destination closed")
+			require.NoError(t, output.CloseWithError(writeErr))
+			cli.runtime.stdout = writer
+			cli.SetArgs(append([]string{"redact"}, flags...))
+			go func() { _, _ = io.WriteString(feed, "TOKEN\n\n") }()
+			require.ErrorIs(t, cli.Execute(), writeErr)
+			require.NoError(t, ctx.Err())
+		})
+	}
 }
 
 type shortWriteDestination struct{}
@@ -159,6 +201,7 @@ func TestRedactShortWriteFailsAllModes(t *testing.T) {
 		{"redact"},
 		{"redact", "--whole"},
 		{"redact", "--line-buffered"},
+		{"redact", "--line-buffered", "-j", "1"},
 	} {
 		cli, _ := newTestCLI(t)
 		cli.SetIn(strings.NewReader("TOKEN\n"))

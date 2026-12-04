@@ -2132,6 +2132,9 @@ betterleaks redact session.txt > safe.txt
 # Stream live line-oriented logs without waiting for a full chunk
 tail -f app.log | betterleaks redact --line-buffered
 
+# Limit line-buffered redaction to four concurrent workers
+betterleaks redact --line-buffered -j 4 session.jsonl > safe.jsonl
+
 # Buffer the full input to match multiline secrets across chunk boundaries
 producer | betterleaks redact --whole
 
@@ -2145,14 +2148,18 @@ producer | betterleaks redact \
 
 ### Streaming modes
 
+`-j N` or `--jobs N` sets detection concurrency. Omitting the flag or passing
+`-j 0` uses the scanner default of `4 * GOMAXPROCS`. Use `-j 1` to scan serially.
+
 - **Default (chunked):** reads the same fragments as `betterleaks stdin`, scans
-  them in parallel (`-j` / `--jobs`, defaulting to `GOMAXPROCS`), and writes
-  them in input order. A secret split across a fragment boundary can be missed,
+  them in parallel, and writes them in input order.
+  A secret split across a fragment boundary can be missed,
   and a streaming error can leave an already sanitized prefix on stdout.
-- **`--line-buffered`:** redacts and writes one line at a time so interactive
-  pipes like `tail -f` flush immediately. Multiline secrets cannot match across
-  line boundaries in this mode.
-- **`--whole`:** buffers the complete input until EOF before redacting, matching
+- **`--line-buffered`** scans each line independently, one line per worker.
+  It writes each redacted line as soon as preceding lines have been written,
+  even while stdin is open. EOF flushes a final line without a newline.
+  Secrets that span line boundaries can be missed in this mode.
+- **`--whole`** buffers the complete input until EOF before redacting, matching
   multiline secrets across all read boundaries. Cannot be combined with
   `--line-buffered`.
 
