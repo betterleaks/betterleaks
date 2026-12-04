@@ -32,7 +32,7 @@ Betterleaks is a better secrets scanner. Development supported by
 ```
 
 > [!TIP]
-> Looking for more detail? Check out the [guides](docs/guides.md).
+> Learn how to [run scans](docs/scanning.md), [write rules](docs/config.md), [migrate to v2](docs/v2_migration.md), or [design API keys that scanners can detect](docs/provider_guide.md).
 
 ### Installation
 
