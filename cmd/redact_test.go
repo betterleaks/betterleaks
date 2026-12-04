@@ -147,3 +147,23 @@ func TestRedactWriteErrorInterruptsStdin(t *testing.T) {
 	require.ErrorIs(t, cli.Execute(), writeErr)
 	require.NoError(t, ctx.Err())
 }
+
+type shortWriteDestination struct{}
+
+func (shortWriteDestination) Write([]byte) (int, error) { return 0, nil }
+
+func TestRedactShortWriteFailsAllModes(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN'")
+	for _, args := range [][]string{
+		{"redact"},
+		{"redact", "--whole"},
+		{"redact", "--line-buffered"},
+	} {
+		cli, _ := newTestCLI(t)
+		cli.SetIn(strings.NewReader("TOKEN\n"))
+		cli.runtime.stdout = shortWriteDestination{}
+		cli.SetArgs(args)
+		require.ErrorIs(t, cli.Execute(), io.ErrShortWrite, "args: %v", args)
+	}
+}

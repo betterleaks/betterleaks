@@ -110,7 +110,10 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 		if err != nil {
 			return err
 		}
-		_, err = io.WriteString(rt.stdout, out)
+		n, err := io.WriteString(rt.stdout, out)
+		if err == nil && n != len(out) {
+			err = io.ErrShortWrite
+		}
 		return err
 	}
 
@@ -122,8 +125,12 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.WriteString(rt.stdout, out); err != nil {
+			n, err := io.WriteString(rt.stdout, out)
+			if err != nil {
 				return err
+			}
+			if n != len(out) {
+				return io.ErrShortWrite
 			}
 		}
 		if readErr != nil {

@@ -131,6 +131,8 @@ func TestStream(t *testing.T) {
 	broken := errors.New("reader failed")
 	err = r.Redact(t.Context(), io.Discard, io.MultiReader(strings.NewReader("TOKEN\n\n"), iotest.ErrReader(broken)))
 	require.ErrorIs(t, err, broken)
+	err = r.Redact(t.Context(), shortWriter{}, strings.NewReader(input.String()))
+	require.ErrorIs(t, err, io.ErrShortWrite)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -139,6 +141,10 @@ func TestStream(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, dst.String())
 }
+
+type shortWriter struct{}
+
+func (shortWriter) Write([]byte) (int, error) { return 0, nil }
 
 type twoFragmentFailSource struct {
 	proceed <-chan struct{}

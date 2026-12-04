@@ -70,8 +70,12 @@ func (r *Redactor) RedactSource(ctx context.Context, dst io.Writer, src sources.
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			if _, err := io.WriteString(dst, text); err != nil {
+			n, err := io.WriteString(dst, text)
+			if err != nil {
 				return err
+			}
+			if n != len(text) {
+				return io.ErrShortWrite
 			}
 			close(done)
 			return nil

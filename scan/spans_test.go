@@ -80,3 +80,41 @@ func TestScanSpansOptionsAndGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []scan.Span{{0, 4}}, spans)
 }
+
+func TestScanSpansComponentDeduplication(t *testing.T) {
+	// Fragment-wide component: N primaries x N components must yield 2*N spans, not N + N^2.
+	wideCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	s, err := scan.New(wideCfg)
+	require.NoError(t, err)
+	const n = 500
+	input := strings.Repeat("key=12 part=34\n", n)
+	spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: input})
+	require.NoError(t, err)
+	require.Len(t, spans, 2*n)
+
+	// Windowed component shared by multiple primaries must be emitted once, and
+	// a rejected primary must not emit its matched components.
+	winCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{
+			{RuleID: "part", Within: "3L"},
+			{RuleID: "req", Within: "1L"},
+		}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+		{ID: "req", Regex: `req=(\d+)`, SkipReport: true},
+	}}
+	sw, err := scan.New(winCfg)
+	require.NoError(t, err)
+	// First two primaries share part=11 and both have req; third has part=22 without req.
+	winInput := "key=1 req=1\npart=11\nkey=2 req=2\n\n\n\nkey=3\npart=22\n"
+	spans, err = sw.ScanSpans(t.Context(), sources.Fragment{Raw: winInput})
+	require.NoError(t, err)
+	// Expected unique spans: key=1, req=1, part=11 (once!), key=2, req=2 -> 5 spans total.
+	require.Len(t, spans, 5)
+	for _, sp := range spans {
+		require.NotEqual(t, "22", winInput[sp.Start:sp.End])
+		require.NotEqual(t, "3", winInput[sp.Start:sp.End])
+	}
+}

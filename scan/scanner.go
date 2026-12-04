@@ -1129,20 +1129,68 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 		}
 	}
 
+	if state.values != nil {
+		type compRef struct{ comp, idx int }
+		emitted := make([][]bool, len(r.components))
+		emittedAll := make([]bool, len(r.components))
+		var pending []compRef
+	nextSpanPrimary:
+		for _, primary := range primaryFindings {
+			if !confidence.Meets(primary.Confidence, s.minimumConfidence) {
+				continue
+			}
+			pending = pending[:0]
+			for i, component := range r.components {
+				comps := allComponentFindings[i]
+				if component.window.IsZero() {
+					if !component.optional && len(comps) == 0 {
+						continue nextSpanPrimary
+					}
+					continue
+				}
+				matched := false
+				for j, found := range comps {
+					if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primary.Finding, found.Finding, component.window) {
+						matched = true
+						if emitted[i] == nil || !emitted[i][j] {
+							pending = append(pending, compRef{i, j})
+						}
+					}
+				}
+				if !component.optional && !matched {
+					continue nextSpanPrimary
+				}
+			}
+			primary.value.appendTo(state.values)
+			for i, component := range r.components {
+				if component.window.IsZero() && !emittedAll[i] {
+					emittedAll[i] = true
+					for _, found := range allComponentFindings[i] {
+						found.value.appendTo(state.values)
+					}
+				}
+			}
+			for _, ref := range pending {
+				if emitted[ref.comp] == nil {
+					emitted[ref.comp] = make([]bool, len(allComponentFindings[ref.comp]))
+				}
+				if !emitted[ref.comp][ref.idx] {
+					emitted[ref.comp][ref.idx] = true
+					allComponentFindings[ref.comp][ref.idx].value.appendTo(state.values)
+				}
+			}
+		}
+		return nil, nil
+	}
+
 	var finalFindings []ruleMatch
 nextPrimary:
 	for _, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
-		var spans []Span // component values pending acceptance of all required parts
 		for i, component := range r.components {
-			matched := false
+			before := len(componentFindings)
 			for _, found := range allComponentFindings[i] {
 				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding.Finding, found.Finding, component.window) {
-					if state.values != nil {
-						matched = true
-						found.value.appendTo(&spans)
-						continue
-					}
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						continue
@@ -1150,7 +1198,6 @@ nextPrimary:
 					if found.Match.Value != "" {
 						found.Match.Fingerprint = fingerprint.Format(hash)
 					}
-					matched = true
 					componentFindings = append(componentFindings, report.ComponentFinding{
 						RuleID:      found.RuleID,
 						RuleHash:    found.RuleHash,
@@ -1162,18 +1209,11 @@ nextPrimary:
 					})
 				}
 			}
-			if !component.optional && !matched {
+			if !component.optional && len(componentFindings) == before {
 				continue nextPrimary
 			}
 		}
 
-		if state.values != nil {
-			if confidence.Meets(primaryFinding.Confidence, s.minimumConfidence) {
-				primaryFinding.value.appendTo(state.values)
-				*state.values = append(*state.values, spans...)
-			}
-			continue
-		}
 		primaryFinding.ComponentSets, primaryFinding.ComponentSetsTruncated = buildComponentSets(componentFindings, maxComponentSets)
 		finalFindings = append(finalFindings, primaryFinding)
 	}
