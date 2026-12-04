@@ -222,8 +222,14 @@ func repositoryRoot() (string, error) {
 }
 
 func resolveEngineVersion(root string) string {
-	tag, err := commandOutput(root, "git", "describe", "--tags", "--exact-match", "--match", "v2.*")
-	if err != nil || tag == "" {
+	// Release builds can have both an RC and a stable tag at HEAD.
+	releaseTag := os.Getenv("BETTERLEAKS_RELEASE_TAG")
+	pattern := "v2.*"
+	if releaseTag != "" {
+		pattern = releaseTag
+	}
+	tag, err := commandOutput(root, "git", "describe", "--tags", "--exact-match", "--match", pattern)
+	if err != nil || !strings.HasPrefix(tag, "v2.") || (releaseTag != "" && tag != releaseTag) {
 		return "dev"
 	}
 	status, err := commandOutput(root, "git", "status", "--porcelain", "--untracked-files=no")
