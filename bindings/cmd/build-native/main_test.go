@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,5 +86,75 @@ func TestCopyFileCannotTruncateItsSource(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "keep this" {
 		t.Fatalf("source was changed: %q: %v", data, err)
+	}
+}
+
+func TestResolveEngineVersion(t *testing.T) {
+	if got := resolveEngineVersion(t.TempDir()); got != "dev" {
+		t.Fatalf("non-git dir: got %q, want %q", got, "dev")
+	}
+
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "--quiet")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.com")
+	tracked := filepath.Join(repo, "file.txt")
+	if err := os.WriteFile(tracked, []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "file.txt")
+	git("commit", "--quiet", "-m", "initial")
+
+	if got := resolveEngineVersion(repo); got != "dev" {
+		t.Fatalf("untagged repo: got %q, want %q", got, "dev")
+	}
+
+	git("tag", "v1.9.0")
+	if got := resolveEngineVersion(repo); got != "dev" {
+		t.Fatalf("non-v2 tag: got %q, want %q", got, "dev")
+	}
+
+	git("tag", "v2.0.0-rc.17")
+	if got := resolveEngineVersion(repo); got != "2.0.0-rc.17" {
+		t.Fatalf("exact rc tag: got %q, want %q", got, "2.0.0-rc.17")
+	}
+
+	// Untracked files do not taint a clean release checkout.
+	if err := os.WriteFile(filepath.Join(repo, "untracked.tmp"), []byte("scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveEngineVersion(repo); got != "2.0.0-rc.17" {
+		t.Fatalf("exact tag with untracked file: got %q, want %q", got, "2.0.0-rc.17")
+	}
+
+	// Modifying a tracked file makes it a dev build.
+	if err := os.WriteFile(tracked, []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveEngineVersion(repo); got != "dev" {
+		t.Fatalf("dirty tracked file on tag: got %q, want %q", got, "dev")
+	}
+
+	// Commit after a clean v2.0.0 tag must report dev, never v2.0.0-1-g<sha>.
+	git("checkout", "--", "file.txt")
+	git("tag", "-d", "v2.0.0-rc.17")
+	git("tag", "v2.0.0")
+	if got := resolveEngineVersion(repo); got != "2.0.0" {
+		t.Fatalf("exact v2.0.0 tag: got %q, want %q", got, "2.0.0")
+	}
+	if err := os.WriteFile(tracked, []byte("v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "file.txt")
+	git("commit", "--quiet", "-m", "post-release")
+	if got := resolveEngineVersion(repo); got != "dev" {
+		t.Fatalf("commit after v2.0.0 tag: got %q, want %q", got, "dev")
 	}
 }
