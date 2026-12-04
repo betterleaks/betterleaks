@@ -85,6 +85,7 @@ type CLI struct {
 	HuggingFace HuggingFaceCmd `cmd:"" name:"huggingface" aliases:"hf" help:"Scan Hugging Face repositories and community resources for secrets."`
 	S3          S3Cmd          `cmd:"" name:"s3" help:"Scan an S3 or S3-compatible bucket for secrets."`
 	Container   ContainerCmd   `cmd:"" name:"container" aliases:"docker" help:"Scan container images, every platform, historical layers, and metadata."`
+	Redact      RedactCmd      `cmd:"" help:"Redact detected secrets from a file or stdin."`
 	Stdin       StdinCmd       `cmd:"" help:"Detect secrets from stdin."`
 	Fingerprint FingerprintCmd `cmd:"" help:"Generate a value fingerprint from stdin (SHA-256, or HMAC-SHA-256 with a key)."`
 	Validate    ValidateCmd    `cmd:"" help:"Validate a known secret without running detection."`
@@ -212,7 +213,7 @@ func initConfig(runtime *commandRuntime, globals *GlobalFlags, flags *ScanFlags)
 	}
 	runtime.Logger().Debug("using config", "source", resolved.source)
 	// Apply rule selection once, before any target constructs its engines.
-	if err := applyRuleSelection(runtime.Logger(), flags, resolved.cfg); err != nil {
+	if err := applyRuleSelection(runtime.Logger(), flags.IsolateRule, flags.DisableRule, resolved.cfg); err != nil {
 		runtime.fatal("unable to apply rule selection", "error", err)
 	}
 	return resolved.cfg
@@ -275,8 +276,22 @@ func runCLIWithErrorHandling(args []string, runtime *commandRuntime) error {
 		return nil
 	}
 
+	// Redact is a Unix filter. Keep errors off stdout (Kong's UsageOnError
+	// writes help to stdout) and exit 2 on CLI, config, or runtime errors.
 	var parseErr *kong.ParseError
-	if !errors.As(err, &parseErr) {
+	isRedact := errors.As(err, &parseErr) && parseErr.Context != nil &&
+		parseErr.Context.Selected() != nil && parseErr.Context.Selected().Name == "redact"
+	if !isRedact {
+		routed := parser.commandFirstArgs(parser.Model.Node, args)
+		isRedact = len(routed) > 0 && routed[0] == "redact"
+	}
+	if isRedact {
+		fmt.Fprintln(runtime.stderr, "redact:", err)
+		runtime.exit(2)
+		return nil
+	}
+
+	if parseErr == nil {
 		return err
 	}
 	if strings.Contains(err.Error(), "unknown flag") {

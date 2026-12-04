@@ -1,0 +1,242 @@
+package redact_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/redact"
+	"github.com/betterleaks/betterleaks/v2/regexp"
+	"github.com/betterleaks/betterleaks/v2/regexp/re2"
+	"github.com/betterleaks/betterleaks/v2/scan"
+	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCaptureSpans(t *testing.T) {
+	cfg := &config.Config{
+		PrefilterExpr: `attributes["path"] == "ignored.log"`,
+		FilterExpr:    `finding.secret == "public"`,
+		Rules: []config.Rule{
+			{ID: "assignment", Regex: `(key)=(\w+)`, ValueGroup: 2, Keywords: []string{"key="}, FilterExpr: `finding.secret == "example"`},
+			{ID: "left", Regex: `a(bcd)`, Specificity: 10},
+			{ID: "right", Regex: `cdef`},
+			{ID: "newline", Regex: "\nBEGIN[^!]*!\n"},
+			{ID: "optional", Regex: `(absent)?optional`, ValueGroup: 1},
+			{ID: "scoped", Path: `\.log$`, Regex: "SCOPED"},
+		},
+	}
+	for _, engine := range []regexp.Engine{re2.RE2{}, regexp.Stdlib{}} {
+		t.Run(engine.Version(), func(t *testing.T) {
+			r, err := redact.New(redact.WithConfig(cfg), redact.WithRegexEngine(engine))
+			require.NoError(t, err)
+			input := "\xffkey key=key key=example key=public abcdef\nBEGIN🦖\x00\nend!\noptional key=value gitleaks:allow SCOPED"
+			want := "\xffkey key=[REDACTED] key=example key=public a[REDACTED]\n[REDACTED]\noptional key=[REDACTED] gitleaks:allow "
+			got, err := r.String(input)
+			require.NoError(t, err)
+			require.Equal(t, want+"SCOPED", got)
+			gotBytes, err := r.Bytes([]byte(input))
+			require.NoError(t, err)
+			require.Equal(t, want+"SCOPED", string(gotBytes))
+			for path, expected := range map[string]string{"ignored.log": input, "application.log": want + "[REDACTED]"} {
+				got, err = r.Fragment(t.Context(), sources.Fragment{Raw: input, Attributes: map[string]string{"path": path}})
+				require.NoError(t, err)
+				require.Equal(t, expected, got)
+			}
+		})
+	}
+}
+
+func TestOptionsAndGuards(t *testing.T) {
+	var zero redact.Redactor
+	_, err := zero.String("x")
+	require.Error(t, err)
+	_, err = zero.Bytes([]byte("x"))
+	require.Error(t, err)
+	require.Error(t, zero.Redact(t.Context(), io.Discard, strings.NewReader("x")))
+
+	_, err = redact.New(redact.Option{})
+	require.Error(t, err)
+	_, err = redact.New(redact.WithConfig(nil))
+	require.Error(t, err)
+	_, err = redact.New(redact.WithRegexEngine(nil))
+	require.Error(t, err)
+	_, err = redact.New(redact.WithWorkers(-1))
+	require.Error(t, err)
+	_, err = redact.New(redact.WithMinimumConfidence("bogus"))
+	require.Error(t, err)
+
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "high", Regex: `HIGH`, Confidence: scan.ConfidenceHigh},
+		{ID: "low", Regex: `LOW`, Confidence: scan.ConfidenceLow},
+	}}
+	r, err := redact.New(
+		redact.WithConfig(cfg),
+		redact.WithReplacement("***"),
+		redact.WithMinimumConfidence(scan.ConfidenceHigh),
+		redact.WithPrecompile(),
+	)
+	require.NoError(t, err)
+
+	got, err := r.String("HIGH LOW")
+	require.NoError(t, err)
+	require.Equal(t, "*** LOW", got)
+
+	clean := []byte("clean text")
+	out, err := r.Bytes(clean)
+	require.NoError(t, err)
+	require.Equal(t, &clean[0], &out[0])
+
+	require.Error(t, r.RedactSource(t.Context(), nil, &sources.Reader{Content: strings.NewReader("x")}))
+	require.Error(t, r.RedactSource(t.Context(), io.Discard, nil))
+}
+
+func TestRequiredComponents(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	r, err := redact.New(redact.WithConfig(cfg))
+	require.NoError(t, err)
+	for input, want := range map[string]string{
+		"key=12": "key=12", "part=12": "part=12",
+		"key=12" + strings.Repeat(" part=34", 120): "key=[REDACTED]" + strings.Repeat(" part=[REDACTED]", 120),
+	} {
+		got, err := r.String(input)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+}
+
+func TestStream(t *testing.T) {
+	r, err := redact.New(
+		redact.WithConfig(&config.Config{Rules: []config.Rule{{ID: "token", Regex: "TOKEN"}}}),
+		redact.WithWorkers(4),
+	)
+	require.NoError(t, err)
+	var input strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&input, "%03d TOKEN%s\n\n", i, strings.Repeat(".", 4200))
+	}
+	var dst strings.Builder
+	err = r.Redact(t.Context(), &dst, strings.NewReader(input.String()))
+	require.NoError(t, err)
+	require.Equal(t, strings.ReplaceAll(input.String(), "TOKEN", "[REDACTED]"), dst.String())
+
+	broken := errors.New("reader failed")
+	err = r.Redact(t.Context(), io.Discard, io.MultiReader(strings.NewReader("TOKEN\n\n"), iotest.ErrReader(broken)))
+	require.ErrorIs(t, err, broken)
+	err = r.Redact(t.Context(), shortWriter{}, strings.NewReader(input.String()))
+	require.ErrorIs(t, err, io.ErrShortWrite)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dst.Reset()
+	err = r.Redact(ctx, &dst, strings.NewReader(input.String()))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, dst.String())
+}
+
+type shortWriter struct{}
+
+func (shortWriter) Write([]byte) (int, error) { return 0, nil }
+
+type twoFragmentFailSource struct {
+	proceed <-chan struct{}
+	ctxDone chan<- <-chan struct{}
+	err     error
+}
+
+func (s twoFragmentFailSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	s.ctxDone <- ctx.Done()
+	if err := yield(sources.Fragment{Raw: "first"}, nil); err != nil {
+		return err
+	}
+	<-s.proceed
+	if err := yield(sources.Fragment{Raw: "second"}, nil); err != nil {
+		return err
+	}
+	return s.err
+}
+
+type gatedWriter struct {
+	firstStarted chan struct{}
+	releaseFirst chan struct{}
+	writes       []string
+}
+
+func (w *gatedWriter) Write(p []byte) (int, error) {
+	if len(w.writes) == 0 {
+		close(w.firstStarted)
+		<-w.releaseFirst
+	}
+	w.writes = append(w.writes, string(p))
+	return len(p), nil
+}
+
+func TestStreamReadErrorCancelsInFlightWork(t *testing.T) {
+	r, err := redact.New(
+		redact.WithConfig(&config.Config{Rules: []config.Rule{{ID: "token", Regex: "TOKEN"}}}),
+		redact.WithWorkers(2),
+	)
+	require.NoError(t, err)
+	broken := errors.New("boom")
+
+	w := &gatedWriter{
+		firstStarted: make(chan struct{}),
+		releaseFirst: make(chan struct{}),
+	}
+	proceed := make(chan struct{})
+	ctxDoneCh := make(chan (<-chan struct{}), 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- r.RedactSource(t.Context(), w, twoFragmentFailSource{proceed: proceed, ctxDone: ctxDoneCh, err: broken})
+	}()
+	gctxDone := <-ctxDoneCh
+	// First fragment is now inside Write; let source yield "second" and fail.
+	<-w.firstStarted
+	close(proceed)
+	// RedactSource must cancel the errgroup context immediately on readErr.
+	<-gctxDone
+	close(w.releaseFirst)
+	require.ErrorIs(t, <-done, broken)
+	require.Equal(t, []string{"first"}, w.writes)
+}
+
+func TestFilterError(t *testing.T) {
+	r, err := redact.New(redact.WithConfig(&config.Config{Rules: []config.Rule{{ID: "token", Regex: "secret=([a-z]+)", FilterExpr: "int(finding.secret) > 1"}}}))
+	require.NoError(t, err)
+	got, err := r.String("secret=sensitive")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "sensitive")
+	require.Empty(t, got)
+}
+
+func BenchmarkString(b *testing.B) {
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		b.Run(engine.Version(), func(b *testing.B) {
+			r, err := redact.New(redact.WithRegexEngine(engine))
+			require.NoError(b, err)
+			for _, tc := range []struct{ name, input string }{
+				{"Small", "INFO served request in 3ms"},
+				{"Clean", strings.Repeat("INFO served request in 3ms\n", 4096)},
+				{"Tokens", strings.Repeat("GITHUB_TOKEN=ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5\n", 32)}, // betterleaks:allow (synthetic benchmark token)
+			} {
+				b.Run(tc.name, func(b *testing.B) {
+					b.SetBytes(int64(len(tc.input)))
+					b.ReportAllocs()
+					for b.Loop() {
+						if _, err := r.String(tc.input); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
+	}
+}

@@ -167,6 +167,21 @@ Use `betterleaks config show ids --revocation` to find configured support and
 `betterleaks revoke --rule <id>` to execute it. Scans never run revocation.
 See the [revocation guide](docs/config.md#explicit-credential-revocation).
 
+### Redacting text
+
+`betterleaks redact [file]` reads a file or stdin (`-`) and writes sanitized
+text to stdout, replacing detected secret values with `[REDACTED]`.
+
+```sh
+betterleaks redact session.txt > safe.txt
+tail -f app.log | betterleaks redact
+producer | betterleaks redact --whole
+```
+
+See the [redaction guide](docs/scanning.md#redact) for flags, streaming modes,
+and exit codes, or use the [`redact` Go package](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/redact)
+([examples/redact.go](examples/redact.go), [examples/redact_custom.go](examples/redact_custom.go)).
+
 ### Go SDK
 
 Betterleaks can also be embedded as a Go library. Scanners and analyzers are silent by
@@ -203,7 +218,7 @@ func main() {
 }
 ```
 
-See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
+See the [examples directory](examples/) for runnable SDK examples covering redaction, custom configuration, analysis, regex engines, and concurrent scanning.
 
 See the [`scan` package documentation](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/scan)
 for complete default-config and custom-config examples.

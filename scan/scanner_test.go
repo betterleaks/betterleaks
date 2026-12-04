@@ -311,7 +311,7 @@ func TestDiscardLoggerDoesNotAllocatePerRule(t *testing.T) {
 	fragment := sources.Fragment{Raw: "ordinary input"}
 	rule := &compiledRule{rule: config.Rule{ID: "test-secret", SkipReport: true}}
 
-	var findings []report.Finding
+	var findings []ruleMatch
 	var scanErr error
 	allocations := testing.AllocsPerRun(1_000, func() {
 		findings, scanErr = scanner.detectFragmentWithRule(nil, fragment, fragment.Raw, rule, nil, nil, &detectionState{})
@@ -583,7 +583,7 @@ func TestCandidateBitmap(t *testing.T) {
 	require.Empty(t, d.ScanString("stale HIGHSECRET"))
 
 	// Cancellation after candidates are marked must not leak them into the next scan.
-	findings, err := d.detectFragmentWithState(newCancelOnSecondCheck(), sources.Fragment{Raw: "cancel ALWAYSSECRET"}, nil)
+	findings, err := d.detect(newCancelOnSecondCheck(), sources.Fragment{Raw: "cancel ALWAYSSECRET"}, nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, findings)
 	require.Equal(t, []string{"always"}, findingRuleIDs(d.ScanString("ALWAYSSECRET")))
@@ -3668,7 +3668,11 @@ func TestWindowsFileSeparator_RulePath(t *testing.T) {
 			require.NoError(t, err)
 			actual, err := d.detectFragmentWithRule(nil, test.fragment, test.fragment.Raw, &rules[0], []*codec.EncodedSegment{}, nil, &detectionState{})
 			require.NoError(t, err)
-			compare(t, actual, test.expected)
+			var findings []report.Finding
+			for _, m := range actual {
+				findings = append(findings, m.Finding)
+			}
+			compare(t, findings, test.expected)
 		})
 	}
 }
