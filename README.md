@@ -3,7 +3,7 @@
 <img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
 
 Betterleaks is a better secrets scanner. Development supported by
-<a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="" height="18" align="middle" /> Aikido Security</a>.
+<a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
 
 
 ```
