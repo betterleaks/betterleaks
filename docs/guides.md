@@ -1,0 +1,4 @@
+- [Configuration](config.md)
+- [Scanning](scanning.md)
+- [Migrating to v2](v2_migration.md)
+- [Designing API keys for secret scanning](provider_guide.md)

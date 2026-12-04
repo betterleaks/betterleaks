@@ -14,7 +14,7 @@ Betterleaks is a better secrets scanner. Development supported by
 │ 1 │ phx_Pu3fGbTlyxJXfQGHEZ9xi4yUFAc5EVYu7K2wC6RzKoMRBbKz
 │   │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 │
-│   path ............ safe.txt
+│   path ............ ohmygodddddd.txt
 │   confidence ...... HIGH
 │ attributes:
 │   resource ...... fs.content
@@ -32,7 +32,7 @@ Betterleaks is a better secrets scanner. Development supported by
 ```
 
 > [!TIP]
-> Looking for more detail? Check out the guides on [configuration](docs/config.md), [scanning](docs/scanning.md), [migrating to v2](docs/v2_migration.md), and [designing API keys for secret scanning](docs/provider_guide.md).
+> Looking for more detail? Check out the [guides](docs/guides.md).
 
 ### Installation
 
@@ -73,8 +73,8 @@ betterleaks git /path/to/repo
 # Validate it and resolve identity and permissions
 printf '%s\n' "$GITHUB_TOKEN" | betterleaks analyze --rule github-pat
 
-# Revoke a credential
-# TODO
+# Revoke a Buildkite user access token
+printf '%s\n' "$BUILDKITE_TOKEN" | betterleaks revoke --rule buildkite-user-access-token
 ```
 
 
@@ -123,7 +123,7 @@ Go installed when using a matching prebuilt archive.
 ### Configuration
 
 Betterleaks' strength comes from its expressive configuration. Filtering,
-validation, and analysis logic are defined as [Expr](https://expr-lang.org).
+validation, analysis, and revocation logic are defined as [Expr](https://expr-lang.org).
 `prefilter`s run before any regex matching occurs and only have access to the
 `attributes` map. `attributes` describe a resource like a git patch. Use
 `prefilter`s to quickly bail out before more expensive scanning happens.
@@ -213,6 +213,21 @@ let scopes = input["scopes"] ?? [];
     ])
   })
 }
+'''
+
+# Submit the token to GitHub when running `betterleaks revoke --rule github-pat`
+revoke = '''
+let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let r = http.post(base_url + "/credentials/revoke", {
+  "Accept": "application/vnd.github+json",
+  "Content-Type": "application/json",
+  "X-GitHub-Api-Version": "2026-03-10"
+}, toJSON({"credentials": [finding["secret"]]}));
+r.status == 202 ? {
+  "result": "unknown",
+  "reason": "GitHub accepted the revocation request; completion is unconfirmed",
+  "metadata": {"submitted": true}
+} : revoke.unknown(r)
 '''
 ```
 
