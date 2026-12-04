@@ -83,7 +83,7 @@ if (process.platform === "win32") {
   assert.equal(file.summary.findings, file.findings.length);
   assert.ok(file.config_hash);
   const { version } = require(`${packageName}/package.json`);
-  if (!version.includes("-SNAPSHOT-")) assert.equal(file.engine_version, `v${version}`);
+  if (!version.includes("-SNAPSHOT-")) assert.equal(file.engine_version, version);
   await assert.rejects(scanText(null), TypeError);
   await assert.rejects(scanText("é".repeat((4 << 20) + 1)), /exceeds/);
   await assert.rejects(scanFile("missing.env"), /missing\.env/);
