@@ -329,6 +329,72 @@ func (s *Scanner) Scan(ctx context.Context, source sources.Source, handler Handl
 	return summary, scanErr
 }
 
+// Workspace allocates scratch bytes for a borrowed scan. A successful call must
+// return a writable slice of the requested length and a release function.
+// Each slice must remain valid and independent of the input and other slices
+// until its release function runs.
+type Workspace func(size int) (data []byte, release func() error, err error)
+
+// ScanBorrowedFragment inspects one complete fragment using caller-supplied
+// decoder storage. It shares the detection worker limit with Scan and
+// ScanString. Its handler borrows all finding data until the handler returns.
+// Copy any data that must outlive the handler. Workspace is released before
+// ScanBorrowedFragment returns, including when a scan is canceled.
+func (s *Scanner) ScanBorrowedFragment(ctx context.Context, fragment sources.Fragment, workspace Workspace, handler Handler) (err error) {
+	if s == nil || s.workerSlots == nil {
+		return errors.New("scanner must be constructed with New")
+	}
+	if workspace == nil {
+		return errors.New("borrowed scan requires a workspace")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(fragment.Raw) == 0 && fragment.Attr(sources.AttrPath) == "" {
+		return ctx.Err()
+	}
+	if err := s.workerSlots.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	var releases []func() error
+	defer func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			if releaseErr := releases[i](); releaseErr != nil {
+				err = errors.Join(err, fmt.Errorf("release scan workspace: %w", releaseErr))
+			}
+		}
+	}()
+	allocate := func(size int) ([]byte, error) {
+		data, release, err := workspace(size)
+		if release != nil {
+			releases = append(releases, release)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("allocate scan workspace: %w", err)
+		}
+		if len(data) != size || release == nil {
+			return nil, errors.New("invalid scan workspace allocation")
+		}
+		return data, nil
+	}
+	state := &scanState{ruleTimings: ruletiming.FromContext(ctx)}
+	findings, err := func() ([]report.Finding, error) {
+		defer s.workerSlots.Release(1)
+		return s.detectFragmentWithWorkspace(ctx, fragment, state, allocate)
+	}()
+	for _, finding := range findings {
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		if handler != nil {
+			if handlerErr := handler(finding); handlerErr != nil {
+				return errors.Join(err, fmt.Errorf("handle finding: %w", handlerErr))
+			}
+		}
+	}
+	return errors.Join(err, ctx.Err())
+}
+
 type scanResult struct {
 	finding report.Finding
 	err     error
@@ -527,6 +593,10 @@ func (s *Scanner) detectFragment(ctx context.Context, fragment sources.Fragment)
 }
 
 func (s *Scanner) detectFragmentWithState(ctx context.Context, fragment sources.Fragment, state *scanState) ([]report.Finding, error) {
+	return s.detectFragmentWithWorkspace(ctx, fragment, state, nil)
+}
+
+func (s *Scanner) detectFragmentWithWorkspace(ctx context.Context, fragment sources.Fragment, state *scanState, allocate codec.Allocate) ([]report.Finding, error) {
 	// Ensure default fields are properly set
 	fragment.SetDefaults()
 
@@ -541,9 +611,9 @@ func (s *Scanner) detectFragmentWithState(ctx context.Context, fragment sources.
 
 	// setup variables to handle different decoding passes
 	currentRaw := fragment.Raw
-	encodedSegments := []*codec.EncodedSegment{}
+	var encodedSegments *codec.Segments
 	currentDecodeDepth := 0
-	detection := detectionState{}
+	detection := detectionState{allocate: allocate}
 	var detectionErr error
 
 ScanLoop:
@@ -637,16 +707,25 @@ ScanLoop:
 			}
 
 			// decode the currentRaw for the next pass
-			currentRaw, encodedSegments = codec.Decode(currentRaw, encodedSegments)
+			if allocate == nil {
+				currentRaw, encodedSegments = codec.Decode(currentRaw, encodedSegments)
+			} else {
+				currentRaw, encodedSegments, detectionErr = codec.DecodeIn(currentRaw, encodedSegments, allocate)
+				if detectionErr != nil {
+					break ScanLoop
+				}
+			}
 
 			// stop the loop when there's nothing else to decode
-			if len(encodedSegments) == 0 {
+			if encodedSegments.Len() == 0 {
 				break ScanLoop
 			}
 		}
 	}
 	findings = s.filterIndexed(findings, priorFindings)
-	detachFindingText(findings)
+	if allocate == nil {
+		detachFindingText(findings)
+	}
 	return findings, detectionErr
 }
 
@@ -698,13 +777,14 @@ type detectionState struct {
 	spans       []regexspan.Span
 	component   bool
 	lineOffsets []int
+	allocate    codec.Allocate
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
 	fragment sources.Fragment,
 	currentRaw string,
 	r *compiledRule,
-	encodedSegments []*codec.EncodedSegment,
+	encodedSegments *codec.Segments,
 	priorFindings *findingIndex,
 	state *detectionState) ([]report.Finding, error) {
 	if ruleTimings == nil {
@@ -789,7 +869,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	fragment sources.Fragment,
 	currentRaw string,
 	r *compiledRule,
-	encodedSegments []*codec.EncodedSegment,
+	encodedSegments *codec.Segments,
 	priorFindings *findingIndex,
 	state *detectionState) ([]report.Finding, error) {
 	var (
@@ -806,7 +886,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 
 	if r.regex == nil {
 		// Decoding content cannot change a path-only result.
-		if len(encodedSegments) > 0 {
+		if encodedSegments.Len() > 0 {
 			return findings, nil
 		}
 		matched, err := rulePathMatchesFragment(r, fragment)
@@ -887,9 +967,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 
 		// Check if the decoded portions of the segment overlap with the match
 		// to see if its potentially a new match
-		if len(encodedSegments) > 0 {
+		if encodedSegments.Len() > 0 {
 			segments := codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
-			if len(segments) == 0 {
+			if segments.Len() == 0 {
 				// This item has already been added to a finding
 				continue
 			}
@@ -906,7 +986,11 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		// Locations describe the full match even when ValueGroup extracts
 		// a smaller value from it.
 		if state.lineOffsets == nil {
-			state.lineOffsets = computeLineOffsets(fragment.Raw)
+			var err error
+			state.lineOffsets, err = computeLineOffsetsIn(fragment.Raw, state.allocate)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		loc := location(state.lineOffsets, fragment.Raw, matchIndex)
@@ -1091,7 +1175,7 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 }
 
 // processComponents attaches nearby component matches and enforces required components.
-func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, primaryFindings []report.Finding, state *detectionState) ([]report.Finding, error) {
+func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments *codec.Segments, primaryFindings []report.Finding, state *detectionState) ([]report.Finding, error) {
 	if len(primaryFindings) == 0 {
 		return primaryFindings, nil
 	}

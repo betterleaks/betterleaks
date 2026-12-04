@@ -1,9 +1,7 @@
 package codec
 
-// decodePercent decodes percent encoded strings
-func decodePercent(encodedValue string) string {
+func decodePercentInto(dst []byte, encodedValue string) int {
 	encLen := len(encodedValue)
-	decodedValue := make([]byte, encLen)
 	decIndex := 0
 	encIndex := 0
 
@@ -15,20 +13,24 @@ func decodePercent(encodedValue string) string {
 			if n1|n2 != '\xff' {
 				b := n1<<4 | n2
 				if !printableASCII[b] {
-					return ""
+					return 0
 				}
 
-				decodedValue[decIndex] = b
+				if dst != nil {
+					dst[decIndex] = b
+				}
 				encIndex += 3
 				decIndex += 1
 				continue
 			}
 		}
 
-		decodedValue[decIndex] = encodedValue[encIndex]
+		if dst != nil {
+			dst[decIndex] = encodedValue[encIndex]
+		}
 		encIndex += 1
 		decIndex += 1
 	}
 
-	return string(decodedValue[:decIndex])
+	return decIndex
 }

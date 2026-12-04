@@ -79,3 +79,34 @@ func possibleBase64Prefix(value string) bool {
 	}
 	return printableASCII[a<<2|b>>4] && printableASCII[b<<4|c>>2] && printableASCII[c<<6|d]
 }
+
+// decodeBase64Into operates on an uninterrupted Base64 candidate from the
+// encoding matcher. Whole quartets can be decoded independently; padding
+// is possible only at the end of the candidate.
+func decodeBase64Into(dst []byte, src string) int {
+	if !hasByte(src, likelyBase64Chars) {
+		return 0
+	}
+	var encoded [4096]byte
+	var decoded [3072]byte
+	for _, encoding := range base64Encodings {
+		written := 0
+		for remaining := src; ; {
+			chunk := min(len(remaining), len(encoded))
+			copy(encoded[:chunk], remaining)
+			n, err := encoding.Decode(decoded[:], encoded[:chunk])
+			if err != nil || !isPrintableASCII(decoded[:n]) {
+				break
+			}
+			if dst != nil {
+				copy(dst[written:], decoded[:n])
+			}
+			written += n
+			if chunk == len(remaining) {
+				return written
+			}
+			remaining = remaining[chunk:]
+		}
+	}
+	return 0
+}

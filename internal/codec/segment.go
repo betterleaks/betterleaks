@@ -1,10 +1,25 @@
 package codec
 
-// EncodedSegment represents a portion of text that is encoded in some way.
-type EncodedSegment struct {
-	// predecessors are all of the segments from the previous decoding pass
-	predecessors []*EncodedSegment
+import "sort"
 
+// Segments holds one decode pass and the mapping to earlier passes.
+type Segments struct {
+	records      []EncodedSegment
+	predecessors *Segments
+	depth        int
+}
+
+// Len returns the number of segments in this pass.
+func (s *Segments) Len() int {
+	if s == nil {
+		return 0
+	}
+	return len(s.records)
+}
+
+// EncodedSegment is the offset mapping for a single encoded region. It must
+// remain pointer-free because borrowed scans can put these records in scratch.
+type EncodedSegment struct {
 	// original start/end indices before decoding
 	original startEnd
 
@@ -16,32 +31,26 @@ type EncodedSegment struct {
 	// decoded start/end indices in this pass after decoding
 	decoded startEnd
 
-	// decodedValue contains the decoded string for this segment
-	decodedValue string
-
 	// encodings is the encodings that make up this segment. encodingKind
 	// can be or'd together to hold multiple encodings
 	encodings encodingKind
-
-	// depth is how many decoding passes it took to decode this segment
-	depth int
 }
 
 // Decoding returns distinct encoding names and the number of decoding passes.
 // Names have a stable order, but do not describe the decoding sequence.
-func Decoding(segments []*EncodedSegment) ([]string, int) {
-	if len(segments) == 0 {
+func Decoding(segments *Segments) ([]string, int) {
+	if segments.Len() == 0 {
 		return nil, 0
 	}
 
 	// Since decoding is done in passes, the depth of all the segments
 	// should be the same
-	depth := segments[0].depth
+	depth := segments.depth
 
 	// Collect the encodings from the segments
-	encodings := segments[0].encodings
-	for i := 1; i < len(segments); i++ {
-		encodings |= segments[i].encodings
+	encodings := segments.records[0].encodings
+	for i := 1; i < segments.Len(); i++ {
+		encodings |= segments.records[i].encodings
 	}
 
 	kinds := encodings.kinds()
@@ -55,9 +64,9 @@ func Decoding(segments []*EncodedSegment) ([]string, int) {
 
 // CurrentLine returns from the start of the line containing the segments
 // to the end of the line where the segment ends.
-func CurrentLine(segments []*EncodedSegment, currentRaw string) string {
+func CurrentLine(segments *Segments, currentRaw string) string {
 	// Return the whole thing if no segments are provided
-	if len(segments) == 0 {
+	if segments.Len() == 0 {
 		return currentRaw
 	}
 
@@ -65,9 +74,9 @@ func CurrentLine(segments []*EncodedSegment, currentRaw string) string {
 	end := len(currentRaw)
 
 	// Merge the ranges together into a single decoded value
-	decoded := segments[0].decoded
-	for i := 1; i < len(segments); i++ {
-		decoded = decoded.merge(segments[i].decoded)
+	decoded := segments.records[0].decoded
+	for i := 1; i < segments.Len(); i++ {
+		decoded = decoded.merge(segments.records[i].decoded)
 	}
 
 	// Find the start of the range
@@ -93,9 +102,9 @@ func CurrentLine(segments []*EncodedSegment, currentRaw string) string {
 
 // AdjustMatchIndex maps a match index from the current decode pass back to
 // its location in the original text
-func AdjustMatchIndex(segments []*EncodedSegment, matchIndex []int) []int {
+func AdjustMatchIndex(segments *Segments, matchIndex []int) []int {
 	// Don't adjust if we're not provided any segments
-	if len(segments) == 0 {
+	if segments.Len() == 0 {
 		return matchIndex
 	}
 
@@ -114,34 +123,40 @@ func AdjustMatchIndex(segments []*EncodedSegment, matchIndex []int) []int {
 
 // SegmentsWithDecodedOverlap the segments where the start and end overlap its
 // decoded range
-func SegmentsWithDecodedOverlap(segments []*EncodedSegment, start, end int) []*EncodedSegment {
-	se := startEnd{start, end}
-	overlaps := []*EncodedSegment{}
-
-	for _, segment := range segments {
-		if segment.decoded.overlaps(se) {
-			overlaps = append(overlaps, segment)
-		}
+func SegmentsWithDecodedOverlap(segments *Segments, start, end int) *Segments {
+	records := segments.overlapRecords(start, end)
+	if len(records) == 0 {
+		return nil
 	}
+	if len(records) == segments.Len() {
+		return segments
+	}
+	return &Segments{records: records, predecessors: segments.predecessors, depth: segments.depth}
+}
 
-	return overlaps
+func (s *Segments) overlapRecords(start, end int) []EncodedSegment {
+	if s == nil {
+		return nil
+	}
+	first := sort.Search(len(s.records), func(i int) bool { return s.records[i].decoded.end >= start })
+	last := sort.Search(len(s.records), func(i int) bool { return s.records[i].decoded.start > end })
+	if first >= last {
+		return nil
+	}
+	return s.records[first:last]
 }
 
 // toOriginal maps a start/end to its start/end in the original text
 // the provided start/end should be relative to the segment's decoded value
-func toOriginal(predecessors []*EncodedSegment, decoded startEnd) startEnd {
-	if len(predecessors) == 0 {
+func toOriginal(predecessors *Segments, decoded startEnd) startEnd {
+	if predecessors.Len() == 0 {
 		return decoded
 	}
 
 	// Map the decoded value one level up where it was encoded
 	encoded := startEnd{}
 
-	for _, p := range predecessors {
-		if !p.decoded.overlaps(decoded) {
-			continue // Not in scope
-		}
-
+	for _, p := range predecessors.overlapRecords(decoded.start, decoded.end) {
 		// If fully contained, return the segments original start/end
 		if p.decoded.contains(decoded) {
 			return p.original
@@ -162,6 +177,6 @@ func toOriginal(predecessors []*EncodedSegment, decoded startEnd) startEnd {
 	}
 
 	// Climb up another level
-	// (NOTE: each segment references all the predecessors)
-	return toOriginal(predecessors[0].predecessors, encoded)
+	// Each pass refers to the complete preceding mapping.
+	return toOriginal(predecessors.predecessors, encoded)
 }

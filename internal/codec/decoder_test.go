@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"math/rand/v2"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -126,10 +127,10 @@ func TestDecode(t *testing.T) {
 	}
 
 	fullDecode := func(data string) string {
-		segments := []*EncodedSegment{}
+		var segments *Segments
 		for {
 			data, segments = Decode(data, segments)
-			if len(segments) == 0 {
+			if segments.Len() == 0 {
 				return data
 			}
 		}
@@ -250,7 +251,7 @@ func TestBase64PrefixKeepsEncodingPrecedence(t *testing.T) {
 	// A failed higher-precedence candidate still suppresses adjacent Base64.
 	for _, value := range []string{"%00YWJjZGVmZ2hpamts", "YWJjZGVmZ2hpamts%00"} {
 		decoded, segments := Decode(value, nil)
-		if decoded != value || len(segments) != 0 {
+		if decoded != value || segments.Len() != 0 {
 			t.Fatal("changed failed-candidate precedence")
 		}
 	}
@@ -327,7 +328,7 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 				want, count = value, 2
 			}
 			decoded, segments := Decode(raw, nil)
-			if decoded != prefix+want+"!"+neighbor || len(segments) != count {
+			if decoded != prefix+want+"!"+neighbor || segments.Len() != count {
 				t.Fatalf("padding/alphabet %q, body %x: incorrect decoded text or segment count", enc.EncodeToString([]byte("~~~!")), body)
 			}
 			if accept {
@@ -339,4 +340,25 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 			assert.Equal(t, []int{len(prefix) + len(token) + 1, len(raw)}, AdjustMatchIndex(segments, []int{start, start + len(neighbor)}))
 		}
 	})
+}
+
+func TestDecodeBase64IntoChunkBoundary(t *testing.T) {
+	for _, size := range []int{3070, 3071, 3072, 3073, 6143} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			const fixture = "ordinary fixture data. ~"
+			data := strings.Repeat(fixture, (size+len(fixture)-1)/len(fixture))[:size]
+			for _, encoding := range base64Encodings {
+				encoded := encoding.EncodeToString([]byte(data))
+				assert.Equal(t, len(data), decodeBase64Into(nil, encoded))
+				dst := make([]byte, len(encoded))
+				n := decodeBase64Into(dst, encoded)
+				assert.Equal(t, data, string(dst[:n]))
+
+				binary := data[:len(data)-1] + "\x00"
+				encoded = encoding.EncodeToString([]byte(binary))
+				assert.Zero(t, decodeBase64Into(nil, encoded))
+				assert.Zero(t, decodeBase64Into(dst, encoded))
+			}
+		})
+	}
 }

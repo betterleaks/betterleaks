@@ -1,7 +1,9 @@
 package codec
 
 import (
+	"iter"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -48,22 +50,22 @@ var (
 	encodings = []*encoding{
 		{
 			kind:       percentKind,
-			decode:     decodePercent,
+			decode:     decodePercentInto,
 			precedence: 4,
 		},
 		{
 			kind:       unicodeKind,
-			decode:     decodeUnicode,
+			decode:     decodeUnicodeInto,
 			precedence: 3,
 		},
 		{
 			kind:       hexKind,
-			decode:     decodeHex,
+			decode:     decodeHexInto,
 			precedence: 2,
 		},
 		{
 			kind:       base64Kind,
-			decode:     decodeBase64,
+			decode:     decodeBase64Into,
 			precedence: 1,
 		},
 	}
@@ -121,7 +123,7 @@ type encoding struct {
 	// the kind of decoding (e.g. base64, etc)
 	kind encodingKind
 	// take the match and return the decoded value
-	decode func(string) string
+	decode func(dst []byte, src string) int
 	// determine which encoding should win out when two overlap
 	precedence int
 }
@@ -159,12 +161,34 @@ func (m *encodingMarkers) next(data string, from int) int {
 
 // findEncodingMatches finds the encoding candidates for one decode pass.
 func findEncodingMatches(data string) []encodingMatch {
-	n := len(data)
-	if n == 0 {
-		return nil
-	}
+	return slices.Collect(encodingMatches(data))
+}
 
-	var all []encodingMatch
+func encodingMatches(data string) iter.Seq[encodingMatch] {
+	return func(yield func(encodingMatch) bool) {
+		var previous, current encodingMatch
+		emit := func(next encodingMatch) bool {
+			suppressed := current.encoding != nil && ((previous.encoding != nil && current.overlaps(previous.startEnd) && previous.encoding.precedence > current.encoding.precedence) ||
+				(next.encoding != nil && current.overlaps(next.startEnd) && next.encoding.precedence > current.encoding.precedence))
+			if current.encoding != nil && !suppressed && !yield(current) {
+				return false
+			}
+			previous, current = current, next
+			return true
+		}
+		stopped := false
+		rawEncodingMatches(data, func(next encodingMatch) bool {
+			stopped = !emit(next)
+			return !stopped
+		})
+		if !stopped {
+			emit(encodingMatch{})
+		}
+	}
+}
+
+func rawEncodingMatches(data string, yield func(encodingMatch) bool) {
+	n := len(data)
 	i := 0
 	var markers encodingMarkers
 	marker := n
@@ -215,10 +239,12 @@ func findEncodingMatches(data string) []encodingMatch {
 				}
 				j++
 			}
-			all = append(all, encodingMatch{
+			if !yield(encodingMatch{
 				encoding: encodings[0], // percent
 				startEnd: startEnd{start, lastPercentEnd},
-			})
+			}) {
+				return
+			}
 			i = lastPercentEnd
 			continue
 		}
@@ -257,10 +283,12 @@ func findEncodingMatches(data string) []encodingMatch {
 					}
 					break
 				}
-				all = append(all, encodingMatch{
+				if !yield(encodingMatch{
 					encoding: encodings[1], // unicode
 					startEnd: startEnd{start, end},
-				})
+				}) {
+					return
+				}
 				i = end
 				continue
 			}
@@ -302,10 +330,12 @@ func findEncodingMatches(data string) []encodingMatch {
 						}
 						break
 					}
-					all = append(all, encodingMatch{
+					if !yield(encodingMatch{
 						encoding: encodings[1], // unicode
 						startEnd: startEnd{start, end},
-					})
+					}) {
+						return
+					}
 					i = end
 					matched = true
 				}
@@ -343,10 +373,12 @@ func findEncodingMatches(data string) []encodingMatch {
 						}
 						break
 					}
-					all = append(all, encodingMatch{
+					if !yield(encodingMatch{
 						encoding: encodings[1], // unicode
 						startEnd: startEnd{start, end},
-					})
+					}) {
+						return
+					}
 					i = end
 					matched = true
 				}
@@ -386,47 +418,26 @@ func findEncodingMatches(data string) []encodingMatch {
 
 			if allHex && runLen >= 32 {
 				// Emit as hex match (without trailing =)
-				all = append(all, encodingMatch{
+				if !yield(encodingMatch{
 					encoding: encodings[2], // hex
 					startEnd: startEnd{start, start + runLen},
-				})
+				}) {
+					return
+				}
 			} else if runLen >= minBase64Run && possibleBase64Prefix(data[start:end]) {
 				// Reject impossible Base64 before allocating candidate storage.
 				// Higher-precedence failures must still suppress adjacent encodings.
 				// Include trailing = in candidates that remain.
-				all = append(all, encodingMatch{
+				if !yield(encodingMatch{
 					encoding: encodings[3], // base64
 					startEnd: startEnd{start, end},
-				})
+				}) {
+					return
+				}
 			}
 			continue
 		}
 
 		i++
 	}
-
-	totalMatches := len(all)
-	if totalMatches <= 1 {
-		return all
-	}
-
-	// Compact after checking neighbors; writes cannot reach an unread match.
-	filtered := all[:0]
-	for i, m := range all {
-		if i > 0 {
-			prev := all[i-1]
-			if m.overlaps(prev.startEnd) && prev.encoding.precedence > m.encoding.precedence {
-				continue // skip this one
-			}
-		}
-		if i+1 < totalMatches {
-			next := all[i+1]
-			if m.overlaps(next.startEnd) && next.encoding.precedence > m.encoding.precedence {
-				continue // skip this one
-			}
-		}
-		filtered = append(filtered, m)
-	}
-
-	return filtered
 }
