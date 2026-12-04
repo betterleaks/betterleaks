@@ -29,6 +29,9 @@ Betterleaks is a better secrets scanner. Development supported by
 │   severity ........................... HIGH
 │   status ............................. VALID
 └○
+
+~ betterleaks revoke --rule posthog-personal-api-key phx_Pu3fGbTlyxJXfQGHEZ9xi4yUFAc5EVYu7K2wC6RzKoMRBbKz
+REVOKED
 ```
 
 > [!TIP]
@@ -77,6 +80,9 @@ printf '%s\n' "$GITHUB_TOKEN" | betterleaks analyze --rule github-pat
 
 # Revoke a Buildkite user access token
 printf '%s\n' "$BUILDKITE_TOKEN" | betterleaks revoke --rule buildkite-user-access-token
+
+# Redact credentials in logs
+tail -f app.log | betterleaks redact --line-buffered
 ```
 
 
