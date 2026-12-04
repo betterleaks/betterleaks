@@ -4415,6 +4415,7 @@ matchesAny(finding["secret"], [`^[a-zA-Z_.-]+$`, `^(?:ecdh|ecdsa)-sha2-nistp\d+$
 || (matchesAny(finding["secret"], [`^test_[a-zA-Z0-9]{27}$`]) && containsAny(providerMatchContext, ["paddle"]))
 || (matchesAny(finding["secret"], [`^live_[a-zA-Z0-9]{27}$`]) && containsAny(providerMatchContext, ["paddle"]))
 || (matchesAny(finding["secret"], [`^pk_live_[0-9A-F]{16}$`]) && containsAny(providerMatchContext, ["magic"]))
+|| (matchesAny(finding["secret"], [`^pk_(?:test|live)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`]) && containsAny(providerMatchContext, ["revert"]))
 )
 )
 '''
