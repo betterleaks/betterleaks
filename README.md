@@ -37,19 +37,21 @@ Betterleaks is a better secrets scanner. Development supported by
 ### Installation
 
 ```bash
+# Release binaries
+# https://github.com/betterleaks/betterleaks/releases/tag/v2.0.0-rc.16
+
 # Package managers
-brew install betterleaks
-brew install --cask betterleaks/tap/betterleaks
-npm i betterleaks
-mise use betterleaks@latest
-sudo dnf install betterleaks
-yay -S betterleaks
+brew install betterleaks                         # Homebrew core (v1)
+brew install --cask betterleaks/tap/betterleaks  # Betterleaks tap (v1)
+npm i -g betterleaks@next                        # Betterleaks v2 release candidate
+mise use betterleaks@2.0.0-rc.16                 # Betterleaks release via mise
+sudo dnf install betterleaks                     # Fedora package (v1)
 
 # Containers
-docker pull ghcr.io/betterleaks/betterleaks:v2
+docker pull ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16
 
 # Go
-go install github.com/betterleaks/betterleaks/v2@latest
+go install github.com/betterleaks/betterleaks/v2@v2.0.0-rc.16
 
 # Source
 git clone https://github.com/betterleaks/betterleaks
