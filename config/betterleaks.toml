@@ -4567,6 +4567,14 @@ let isSignatureType = finding["secret"] == "string" && matchesAny(linePrefix, [
   `['"][\w\\:]+['"][ \t]*=>[ \t]*\[[ \t]*['"](?:\??(?:bool|false|true|int|float|string|non-empty-string|array|resource|object|mixed|void|null|never|[A-Z][\w\\]*)(?:\[\])?(?:\|\??(?:bool|false|true|int|float|string|non-empty-string|array|resource|object|mixed|void|null|never|[A-Z][\w\\]*)(?:\[\])?)*)?['"][ \t]*,[^\]\r\n]*$`
 ]);
 
+// Package manifests and lockfiles key dependencies by package name, so
+// "@inquirer/password": "^5.2.2" pins a version rather than assigning a password.
+let isPackageVersion = matchesAny(linePrefix, [
+  `['"](?:@[a-z0-9~-][a-z0-9._~-]*/(?:[a-z0-9._~-]*-)?|[a-z0-9~][a-z0-9._~-]*-)$`
+]) && matchesAny(finding["secret"], [
+  `^[~^]?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?(?:\([^()\r\n]+\))*$`
+]);
+
 let hasAuthContext = matchesAny(nearbyContext, [
   // Authentication and connection calls.
   `(?i)(?:^|[^a-z0-9])(?:auth(?:enticate|entication)?|login|log[_.-]?in|sign[_.-]?in|connect(?:ion)?|open[_.-]?(?:connection|session)|create[_.-]?(?:connection|session)|bind)\b[ \t]*\(`,
@@ -4704,6 +4712,7 @@ matchesAny(finding["secret"], [
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))
 || isEncryptedValue
 || isSignatureType
+|| isPackageVersion
 || isCryptographicAlgorithm
 || isContextualAlgorithmName
 || isUnquotedCodeValue
