@@ -24,6 +24,8 @@ type seekReaderAt interface {
 
 // File is a source for yielding fragments from a file or other reader
 type File struct {
+	// ReadChunks optionally selects the chunk reader of each archive member or file.
+	ReadChunks sources.ReadChunksFunc
 	// Logger receives source diagnostics. A nil logger disables logging.
 	Logger *slog.Logger
 	// Content is the stream to scan. File does not close it. The caller owns
@@ -251,6 +253,7 @@ func (s *File) extractorFragments(ctx context.Context, extractor archives.Extrac
 		}
 
 		file := &File{
+			ReadChunks:      s.ReadChunks,
 			Logger:          s.Logger,
 			Content:         innerReader,
 			Path:            path,
@@ -353,7 +356,11 @@ func (s *File) fileFragments(ctx context.Context, content io.Reader, isArchiveCo
 	}
 	firstFragment := true
 
-	return stream.Read(ctx, content, func(raw string, line, columnOffset int, readErr error) error {
+	read := s.ReadChunks
+	if read == nil {
+		read = stream.Read
+	}
+	return read(ctx, content, func(raw string, line, columnOffset int, readErr error) error {
 		fragment := sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: columnOffset}
 		first := "false"
 		if firstFragment {
@@ -365,12 +372,12 @@ func (s *File) fileFragments(ctx context.Context, content io.Reader, isArchiveCo
 		if readErr != nil {
 			if isArchiveContent {
 				logging.OrDiscard(s.Logger).Warn("could not read archive content", "error", readErr, "path", fullPath)
-				if s.StrictArchives {
+				if s.StrictArchives || errors.Is(readErr, sources.ErrNoSafeBoundary) {
 					return yield(fragment, fmt.Errorf("archive content %q: %w", fullPath, readErr))
 				}
 				return nil
 			}
-			return yield(fragment, fmt.Errorf("could not read file: %w", readErr))
+			return yield(fragment, fmt.Errorf("could not read file %q: %w", fullPath, readErr))
 		}
 
 		if s.Symlink != "" {

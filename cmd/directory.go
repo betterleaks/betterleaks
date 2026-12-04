@@ -25,6 +25,7 @@ func (e *multipleErrors) Unwrap() []error { return e.errs }
 
 type DirectoryCmd struct {
 	ScanFlags          `embed:""`
+	PendingBytes       int      `group:"scanning" name:"pending-bytes" help:"Protect raw regex matches across reads. Maximum pending bytes per input (0 = ordinary fragments)."`
 	MaxArchiveDepth    int      `group:"scanning" name:"max-archive-depth" default:"8" help:"Allow scanning into nested archives up to this depth."`
 	MaxTargetMegabytes int      `group:"scanning" name:"max-target-megabytes" help:"Files larger than this will be skipped."`
 	FollowSymlinks     bool     `group:"scanning" name:"follow-symlinks" help:"Follow symlinks to files and directories."`
@@ -48,6 +49,11 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 	// start timer
 	start := time.Now()
 	cfg := initConfig(runtime, globals, &options.ScanFlags)
+	boundary, err := scan.NewChunkReader(cfg, options.PendingBytes)
+	if err != nil {
+		runtime.fatal("unable to prepare stream", "error", err)
+		return
+	}
 	findings := mustNewFindingCollector(runtime, &options.ScanFlags, globals.NoColor, start, cfg, "filesystem", sourcesList...)
 
 	var (
@@ -81,6 +87,7 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 		validationEnabled = validationEnabled || runner.ValidationEnabled()
 
 		s := &filesystem.Files{
+			ReadChunks:      boundary,
 			Logger:          runtime.Logger(),
 			Prefilter:       findings.FilePrefilterFunc(filters.shouldSkip),
 			FollowSymlinks:  options.FollowSymlinks,

@@ -175,17 +175,30 @@ value with `[REDACTED]`. Use `-c` for a Betterleaks configuration.
 
 ```sh
 betterleaks redact session.txt > safe.txt
+producer | betterleaks redact --pending-bytes=16777216
 producer | betterleaks redact --whole
 git -C ../benchmarks/gitlab grep -Ih --no-color -e '^' -- | betterleaks redact > /dev/null
 ```
 
 `redact` uses the same fragments as `betterleaks stdin`, processes them in
-parallel, and writes them in input order. A boundary can split a credential
-and leave it visible. Use `--whole` to buffer the complete input until EOF and
-match across all read boundaries. The default bounds read-ahead and memory
-by the number of in-flight fragments. An error can leave a previously
-sanitized prefix in stdout. Successful redaction exits with status 0, including
-when values were masked. Processing and configuration errors exit with status 2.
+parallel, and writes them in input order. The default boundary can split a
+credential and leave it visible.
+
+For large inputs, `--pending-bytes=N` opts into regex-aware chunking in
+`redact`, `stdin`, and `filesystem` (`fs`). An open multiline match can delay
+output. If the reader cannot establish a safe cut within the limit, it returns
+an error and withholds the pending bytes. Each file or archive member has its
+own limit. The scanner uses its configured regex engine for detection. The
+boundary check uses Go regexp reader probes to tell when a match is settled.
+Workers may also hold previously submitted fragments. Long matches
+and malformed UTF-8 can require a larger budget.
+
+Keywords, filters, components, scanner allow markers, and recursive decoding
+keep their existing fragment scope. A rule that requires a keyword elsewhere
+in the file can still depend on the chosen fragment. For complete message
+semantics, `redact --whole` buffers the input until EOF. A streaming error can
+leave an already sanitized prefix on stdout. Successful redaction exits with
+status 0. Processing and configuration errors exit with status 2.
 
 ```go
 r, err := redact.New()
@@ -194,6 +207,10 @@ if err != nil {
 }
 safe, err := r.String(message)
 ```
+
+For regex-aware SDK streaming, call `scan.NewChunkReader(cfg, maxPending)`
+and set `ReadChunks` on a `sources.Reader` or `filesystem.Files`. Pass that
+source to `Scanner.Scan` or `Redactor.RedactSource` using the same configuration.
 
 Import `github.com/betterleaks/betterleaks/v2/redact` and reuse the redactor
 across goroutines. Call `r.Redact(ctx, dst, src)` with an `io.Writer` and

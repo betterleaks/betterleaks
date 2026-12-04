@@ -2,19 +2,22 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/redact"
+	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
 
 type RedactCmd struct {
-	File  string `arg:"" optional:"" help:"Input file (defaults to stdin)."`
-	Whole bool   `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
-	Jobs  int    `short:"j" help:"Concurrent scanner fragments (default 4 * GOMAXPROCS)."`
+	PendingBytes int    `name:"pending-bytes" help:"Protect raw regex matches across reads. Maximum pending bytes per input (0 = ordinary fragments)."`
+	File         string `arg:"" optional:"" help:"Input file (defaults to stdin)."`
+	Whole        bool   `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
+	Jobs         int    `short:"j" help:"Concurrent scanner fragments (default 4 * GOMAXPROCS)."`
 }
 
 func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
@@ -22,20 +25,28 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 	if err != nil {
 		return err
 	}
+	if c.Whole && c.PendingBytes != 0 {
+		return errors.New("--whole and --pending-bytes cannot be combined")
+	}
+	boundary, err := scan.NewChunkReader(resolved.cfg, c.PendingBytes)
+	if err != nil {
+		return err
+	}
 	r, err := redact.NewWithConfig(resolved.cfg, rt.regexEngine())
 	if err != nil {
 		return err
 	}
-	return r.RedactSource(rt.Context, rt.stdout, &redactInput{RedactCmd: c, stdin: rt.stdin}, c.Jobs)
+	return r.RedactSource(rt.Context, rt.stdout, &redactInput{RedactCmd: c, stdin: rt.stdin, boundary: boundary}, c.Jobs)
 }
 
 type redactInput struct {
 	*RedactCmd
-	stdin io.Reader
+	stdin    io.Reader
+	boundary sources.ReadChunksFunc
 }
 
 func (in *redactInput) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
-	var src sources.Reader
+	src := sources.Reader{ReadChunks: in.boundary}
 	if in.File == "" || in.File == "-" {
 		input, closeInput := cancellableStdin(ctx, in.stdin)
 		defer closeInput()

@@ -30,6 +30,7 @@ regex = 'BEGIN(?s:(.*?))END'`)
 		{"", "before BEGIN" + inside + "END after", "before BEGIN[REDACTED]END after", []string{"--whole"}},
 		{"", "before BEGINvalueEND after\r\n", "before BEGIN[REDACTED]END after\r\n", []string{"-j", "2"}},
 		{"split.log", "before BEGIN" + inside + "END after", "before BEGIN" + inside + "END after", nil},
+		{"protected.log", "before BEGIN" + inside + "END after", "before BEGIN[REDACTED]END after", []string{"--pending-bytes=262144"}},
 		{"allowed.log", "BEGINvalueEND", "BEGIN[REDACTED]END", nil},
 		{"ignored.skip", "BEGINvalueEND", "BEGINvalueEND", nil},
 	} {

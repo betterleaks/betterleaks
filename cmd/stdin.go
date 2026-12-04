@@ -15,9 +15,10 @@ import (
 )
 
 type StdinCmd struct {
-	ScanFlags `embed:""`
-	GitDiff   bool     `group:"source" name:"git-diff" help:"Parse additions from git log -p or git diff, preserving file paths, commit headers, and line numbers."`
-	SetAttr   []string `group:"source" name:"set-attr" sep:"none" help:"Set a source attribute as key=value (repeatable)."`
+	ScanFlags    `embed:""`
+	PendingBytes int      `group:"scanning" name:"pending-bytes" help:"Protect raw regex matches across reads. Maximum pending bytes per input (0 = ordinary fragments)."`
+	GitDiff      bool     `group:"source" name:"git-diff" help:"Parse additions from git log -p or git diff, preserving file paths, commit headers, and line numbers."`
+	SetAttr      []string `group:"source" name:"set-attr" sep:"none" help:"Set a source attribute as key=value (repeatable)."`
 }
 
 func (cmd *StdinCmd) Run(cli *CLI, runtime *commandRuntime) error {
@@ -31,6 +32,15 @@ func runStdIn(runtime *commandRuntime, globals *GlobalFlags, options *StdinCmd) 
 
 	// setup config (aka, the thing that defines rules)
 	cfg := initConfig(runtime, globals, &options.ScanFlags)
+	boundary, err := scan.NewChunkReader(cfg, options.PendingBytes)
+	if err != nil {
+		runtime.fatal("unable to prepare stream", "error", err)
+		return
+	}
+	if boundary != nil && options.GitDiff {
+		runtime.fatal("--pending-bytes applies to raw stdin and cannot be combined with --git-diff")
+		return
+	}
 	initDiagnostics(runtime, &options.ScanFlags)
 
 	// create runner
@@ -54,7 +64,7 @@ func runStdIn(runtime *commandRuntime, globals *GlobalFlags, options *StdinCmd) 
 	findings := mustNewFindingCollector(runtime, &options.ScanFlags, globals.NoColor, start, cfg, "stdin")
 	input, closeInput := cancellableStdin(runtime.Context, runtime.stdin)
 	defer closeInput()
-	source := newStdinSource(input, attrs, filters.shouldSkip)
+	var source sources.Source = &sources.Reader{Content: input, Attributes: attrs, Prefilter: filters.shouldSkip, ReadChunks: boundary}
 	if options.GitDiff {
 		source = &gitpatch.GitDiff{Content: input, Attributes: attrs, Prefilter: filters.shouldSkip}
 	}
@@ -87,14 +97,6 @@ func cancellableStdin(ctx context.Context, content io.Reader) (io.Reader, func()
 	return reader, func() {
 		stop()
 		_ = reader.Close()
-	}
-}
-
-func newStdinSource(content io.Reader, attrs map[string]string, shouldSkip sources.PrefilterFunc) sources.Source {
-	return &sources.Reader{
-		Content:    content,
-		Attributes: attrs,
-		Prefilter:  shouldSkip,
 	}
 }
 

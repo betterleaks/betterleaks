@@ -29,6 +29,8 @@ func (e *walkCallbackError) Unwrap() error { return e.err }
 
 // Files is a source for yielding fragments from a collection of files
 type Files struct {
+	// ReadChunks optionally selects the chunk reader of each file.
+	ReadChunks sources.ReadChunksFunc
 	// Logger receives source diagnostics. A nil logger disables logging.
 	Logger          *slog.Logger
 	Prefilter       sources.PrefilterFunc
@@ -197,6 +199,7 @@ func (s *Files) readFile(ctx context.Context, name filePath, yield sources.Fragm
 	defer f.Close()
 
 	file := File{
+		ReadChunks:      s.ReadChunks,
 		Logger:          s.Logger,
 		Content:         f,
 		Path:            name.path,
