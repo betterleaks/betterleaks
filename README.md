@@ -6,7 +6,7 @@ Betterleaks is a better secrets scanner. Development supported by
 <a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
 
 
-```
+```bash
 ~ betterleaks fs ohmygodddddd.txt -a
 
 ┌─posthog-personal-api-key──○
@@ -31,18 +31,16 @@ Betterleaks is a better secrets scanner. Development supported by
 └○
 
 ~ betterleaks revoke --rule posthog-personal-api-key phx_Pu3fGbTlyxJXfQGHEZ9xi4yUFAc5EVYu7K2wC6RzKoMRBbKz
+
 REVOKED
 ```
 
-> [!TIP]
+> [!NOTE]
 > Learn how to [run scans](docs/scanning.md), [write rules](docs/config.md), [migrate to v2](docs/v2_migration.md), or [design API keys that scanners can detect](docs/provider_guide.md).
 
 ### Installation
 
 ```bash
-# Release binaries
-# https://github.com/betterleaks/betterleaks/releases/tag/v2.0.0-rc.16
-
 # Package managers
 brew install betterleaks                         # Homebrew core (v1)
 brew install --cask betterleaks/tap/betterleaks  # Betterleaks tap (v1)
@@ -262,7 +260,7 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 - [GAMSPy](https://github.com/GAMS-dev/gamspy)
 - [Kingfisher](https://github.com/mongodb/kingfisher)
 - [LeakTK](https://github.com/leaktk)
-- [MegaLinter](https://megalinter.io) - open-source linter aggregator for CI, ships Betterleaks out of the box ([Betterleaks page](https://megalinter.io/latest/descriptors/repository_betterleaks/))
+- [MegaLinter](https://megalinter.io)
 - [Moyai](https://moyai.ai/)
 - [Nhost](https://github.com/nhost/nhost)
 - [Pipeleek](https://github.com/CompassSecurity/pipeleek)
