@@ -41,6 +41,25 @@ let capabilities = analysis.capabilities({
   "capabilities": capabilities
 }`
 
+// PostHog rotates a matching key and notifies its owner. The same endpoint
+// accepts other credential types, so check the prefix before submitting it.
+// https://github.com/PostHog/posthog/blob/master/posthog/api/leaked_key.py
+const posthogPersonalRevokeExpr = `!(finding.secret startsWith "phx_") ? {
+  "result": "error", "reason": "Expected a PostHog personal API key starting with phx_"
+} : (
+  let headers = {"Content-Type": "application/json"};
+  let payload = toJSON({"token": finding.secret});
+  let us = http.post("https://app.posthog.com/api/revoke_leaked_key", headers, payload);
+  let tryEU = us.status == 200 && type(us.json) == "map" && us.json?.found == false && us.json?.type == nil;
+  let r = tryEU ? http.post("https://eu.posthog.com/api/revoke_leaked_key", headers, payload) : us;
+  let body = type(r.json) == "map" ? r.json : {};
+  r.status != 200 ? revoke.unknown(r) :
+  body?.found == true && body?.type == "personal_api_key" ? {"result": "revoked"} :
+  tryEU && body?.found == false && body?.type == nil ? {
+    "result": "unknown", "reason": "Neither PostHog region found this key"
+  } : {"result": "unknown", "reason": "PostHog did not confirm personal API key revocation"}
+)`
+
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "posthog-personal-api-key",
 	Confidence:  "high",
@@ -57,6 +76,7 @@ var _ = rulebuilder.Add(config.Rule{
 	// Both regions must reject authentication before reporting invalid.
 	ValidateExpr: posthogPersonalValidateExpr,
 	AnalyzeExpr:  posthogPersonalAnalyzeExpr,
+	RevokeExpr:   posthogPersonalRevokeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `posthogToken = "phx_WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZz"`, "phx_WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZz"),
 		rulebuilder.Match("bare secret", "phx_WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHC", "phx_WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHC"),
