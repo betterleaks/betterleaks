@@ -127,3 +127,17 @@ func SegmentsWithDecodedOverlap(segments []*EncodedSegment, start, end int) []*E
 	}
 	return segments[first:last]
 }
+
+// EarlierSegments walks preceding decode passes until [start, end) overlaps a
+// decoded segment, returning nil if the range stayed plaintext throughout.
+func EarlierSegments(segments []*EncodedSegment, start, end int) []*EncodedSegment {
+	for len(segments) > 0 {
+		if overlaps := SegmentsWithDecodedOverlap(segments, start, end); len(overlaps) > 0 {
+			return overlaps
+		}
+		end = encodedOffset(segments, end, end > start)
+		start = encodedOffset(segments, start, false)
+		segments = segments[0].predecessors
+	}
+	return nil
+}

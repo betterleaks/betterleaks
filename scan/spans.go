@@ -69,7 +69,8 @@ func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, w
 // proximity and specificity have been evaluated.
 type ruleMatch struct {
 	report.Finding
-	value Span
+	value   Span
+	decoded bool // overlapped a segment decoded in the current pass
 }
 
 // Config validation checks the group index. An absent explicit capture has no

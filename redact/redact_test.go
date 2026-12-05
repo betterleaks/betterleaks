@@ -200,19 +200,39 @@ func TestRequiredComponents(t *testing.T) {
 	}}
 	r, err := redact.New(redact.WithConfig(cfg))
 	require.NoError(t, err)
-	key := base64.StdEncoding.EncodeToString([]byte("payload key=12"))
-	part := base64.StdEncoding.EncodeToString([]byte("payload part=34"))
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	key := b64("payload key=12")
+	part := b64("payload part=34")
+	nestedKey := b64(hex.EncodeToString([]byte("payload00 key=12")))
+	nestedPart := b64(hex.EncodeToString([]byte("payload00 part=34")))
 	for input, want := range map[string]string{
-		"key=12":           "key=12",
-		"part=12":          "part=12",
-		key:                key,
-		key + " & " + part: "[REDACTED] & [REDACTED]",
+		"key=12":                 "key=12",
+		"part=12":                "part=12",
+		key:                      key,
+		key + " & " + part:       "[REDACTED] & [REDACTED]",
+		key + " part=34":         "[REDACTED] part=[REDACTED]",
+		"key=12 " + part:         "key=[REDACTED] [REDACTED]",
+		"part=34 " + key:         "part=[REDACTED] [REDACTED]",
+		key + " & " + nestedPart: "[REDACTED] & [REDACTED]",
+		nestedKey + " & " + part: "[REDACTED] & [REDACTED]",
 		"key=12" + strings.Repeat(" part=34", 120): "key=[REDACTED]" + strings.Repeat(" part=[REDACTED]", 120),
 	} {
 		got, err := r.String(input)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}
+
+	// Windowed proximity and numbered placeholders must also work across mixed
+	// plaintext and encoded components, using original fragment offsets.
+	winCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	rn, err := redact.New(redact.WithConfig(winCfg), redact.WithReplacement("[{n}]"))
+	require.NoError(t, err)
+	got, err := rn.String(key + "\npart=34\n\n\nkey=12\n" + part + "\n\n\n" + key + "\n\n\npart=99")
+	require.NoError(t, err)
+	require.Equal(t, "[1]\npart=[2]\n\n\nkey=[1]\n[2]\n\n\n"+key+"\n\n\npart=99", got)
 }
 
 func TestStream(t *testing.T) {

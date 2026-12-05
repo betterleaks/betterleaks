@@ -893,6 +893,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	}
 
 	spansOnly := state.values != nil && len(r.components) == 0 && !state.component
+	keepUnchanged := len(r.components) > 0 || state.component
 	for _, indexes := range matches {
 		matchIndex := indexes[:2]
 		full := currentRaw[matchIndex[0]:matchIndex[1]]
@@ -903,7 +904,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		var segments []*codec.EncodedSegment
 		if len(encodedSegments) > 0 {
 			segments = codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
-			if len(segments) == 0 {
+			if len(segments) == 0 && !keepUnchanged {
 				continue // Already considered on a previous pass.
 			}
 		}
@@ -932,6 +933,18 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			// Fixes: https://github.com/gitleaks/gitleaks/issues/1352
 			// removes the incorrectly following line that was detected by regex expression '\n'
 			matchIndex[1] = matchIndex[0] + len(secret)
+			if len(encodedSegments) > 0 {
+				if earlier := codec.EarlierSegments(encodedSegments, matchIndex[0], matchIndex[1]); len(earlier) > 0 {
+					encodings, decodeDepth = codec.Decoding(earlier)
+					lineStart := strings.LastIndexByte(currentRaw[:matchIndex[0]], '\n') + 1
+					lineEnd := len(currentRaw)
+					if nl := strings.IndexByte(currentRaw[matchIndex[1]:], '\n'); nl >= 0 {
+						lineEnd = matchIndex[1] + nl
+					}
+					currentLine = currentRaw[lineStart:lineEnd]
+				}
+				matchIndex[0], matchIndex[1] = codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
+			}
 		}
 
 		// Locations describe the full match even when ValueGroup extracts
@@ -1094,7 +1107,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		if state.values == nil && finding.Match.Value != "" {
 			finding.Match.Entropy = json.Number(fmt.Sprintf("%#.3g", exprruntime.ShannonEntropy(finding.Match.Value)))
 		}
-		findings = append(findings, ruleMatch{Finding: finding, value: value})
+		findings = append(findings, ruleMatch{Finding: finding, value: value, decoded: len(segments) > 0})
 	}
 
 	// Handle component rules (multi-part rules).
@@ -1132,6 +1145,19 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 	}
 
 	if state.values != nil {
+		wideHasNew := false
+		if len(encodedSegments) > 0 {
+			for i, component := range r.components {
+				if component.window.IsZero() {
+					for _, found := range allComponentFindings[i] {
+						if found.decoded {
+							wideHasNew = true
+							break
+						}
+					}
+				}
+			}
+		}
 		type compRef struct{ comp, idx int }
 		emitted := make([][]bool, len(r.components))
 		emittedAll := make([]bool, len(r.components))
@@ -1142,6 +1168,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				continue
 			}
 			pending = pending[:0]
+			hasNew := len(encodedSegments) == 0 || primary.decoded || wideHasNew
 			for i, component := range r.components {
 				comps := allComponentFindings[i]
 				if component.window.IsZero() {
@@ -1154,6 +1181,9 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				for j, found := range comps {
 					if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primary.Finding, found.Finding, component.window) {
 						matched = true
+						if found.decoded {
+							hasNew = true
+						}
 						if emitted[i] == nil || !emitted[i][j] {
 							pending = append(pending, compRef{i, j})
 						}
@@ -1162,6 +1192,9 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				if !component.optional && !matched {
 					continue nextSpanPrimary
 				}
+			}
+			if !hasNew {
+				continue
 			}
 			state.values.add(primary.value)
 			for i, component := range r.components {
@@ -1189,6 +1222,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 nextPrimary:
 	for _, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
+		hasNew := len(encodedSegments) == 0 || primaryFinding.decoded
 		for i, component := range r.components {
 			before := len(componentFindings)
 			for _, found := range allComponentFindings[i] {
@@ -1196,6 +1230,9 @@ nextPrimary:
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						continue
+					}
+					if found.decoded {
+						hasNew = true
 					}
 					if found.Match.Value != "" {
 						found.Match.Fingerprint = fingerprint.Format(hash)
@@ -1214,6 +1251,9 @@ nextPrimary:
 			if !component.optional && len(componentFindings) == before {
 				continue nextPrimary
 			}
+		}
+		if !hasNew {
+			continue
 		}
 
 		primaryFinding.ComponentSets, primaryFinding.ComponentSetsTruncated = buildComponentSets(componentFindings, maxComponentSets)

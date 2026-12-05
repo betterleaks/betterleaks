@@ -156,4 +156,25 @@ func TestScanSpansComponentDeduplication(t *testing.T) {
 		require.NotEqual(t, "22", winInput[sp.Start:sp.End])
 		require.NotEqual(t, "3", winInput[sp.Start:sp.End])
 	}
+
+	// Mixed plaintext and encoded components must match without duplicating
+	// already-emitted plaintext spans when an unrelated encoded blob is present.
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	dec, err := scan.New(wideCfg, scan.WithMaxDecodeDepth(2))
+	require.NoError(t, err)
+	encKey := b64("payload key=12")
+	unrelated := b64("unrelated encoded text")
+
+	mixed := encKey + " part=34"
+	spanValues, err := dec.ScanSpanValues(t.Context(), sources.Fragment{Raw: mixed})
+	require.NoError(t, err)
+	require.Equal(t, []scan.SpanValue{
+		{Span: scan.Span{Start: 0, End: len(encKey)}, Value: "12"},
+		{Span: scan.Span{Start: len(encKey) + len(" part="), End: len(mixed)}, Value: "34"},
+	}, spanValues)
+
+	plainWithUnrelated := "key=12 part=34 " + unrelated
+	spans, err = dec.ScanSpans(t.Context(), sources.Fragment{Raw: plainWithUnrelated})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{{4, 6}, {12, 14}}, spans)
 }
