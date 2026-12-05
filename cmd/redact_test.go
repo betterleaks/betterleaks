@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -87,6 +88,51 @@ func TestRedactWorkerDefaults(t *testing.T) {
 	}
 }
 
+func TestRedactEncodedGitHubToken(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	payload := "token=ghp_" + strings.Repeat("aB3dE5fG7hI9", 3)
+	input := "echo " + base64.StdEncoding.EncodeToString([]byte(payload)) + "\n"
+	const masked = "echo [REDACTED]\n"
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{nil, masked},
+		{[]string{"--whole"}, masked},
+		{[]string{"--line-buffered"}, masked},
+		{[]string{"--line-buffered", "-j", "1"}, masked},
+		{[]string{"--max-decode-depth=0"}, input},
+	} {
+		cli, out := newTestCLI(t)
+		cli.SetIn(strings.NewReader(input))
+		cli.SetArgs(append([]string{"redact"}, tc.flags...))
+		require.NoError(t, cli.Execute())
+		require.Equal(t, tc.want, out.String(), "flags: %v", tc.flags)
+	}
+}
+
+func TestRedactNumberedAcrossModes(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", `[[rules]]
+id = "second"
+regex = 'SLACK=([a-z]+)'
+[[rules]]
+id = "first"
+regex = '(?:GH|AGAIN)=([a-z]+)'`)
+	// Put the repeat in a later fragment as well as on a different line.
+	padding := strings.Repeat(".", 128000) + "\n\n"
+	input := "GH=alpha SLACK=bravo\r\n" + padding + "AGAIN=alpha"
+	want := "GH=[REDACTED_1] SLACK=[REDACTED_2]\r\n" + padding + "AGAIN=[REDACTED_1]"
+	for _, flags := range [][]string{nil, {"--whole"}, {"--line-buffered", "-j", "1"}, {"--line-buffered", "-j", "4"}} {
+		cli, out := newTestCLI(t)
+		cli.SetIn(strings.NewReader(input))
+		cli.SetArgs(append([]string{"redact", "--replacement=[REDACTED_{n}]"}, flags...))
+		require.NoError(t, cli.Execute())
+		require.Equal(t, want, out.String(), "flags: %v", flags)
+	}
+}
+
 func TestRedactLineBufferedDrainsOnReadError(t *testing.T) {
 	t.Setenv("BETTERLEAKS_CONFIG", "")
 	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN'")
@@ -153,6 +199,7 @@ func TestRedactErrorOutput(t *testing.T) {
 		{"redact", "--invalid"},
 		{"redact", "--whole", "--line-buffered"},
 		{"redact", "-j", "-1"},
+		{"redact", "--max-decode-depth=-1"},
 		{"redact", "--confidence=invalid"},
 		{"redact", "--set-attr=missing-equals"},
 		{"--config", filepath.Join(t.TempDir(), "missing.toml"), "redact"},

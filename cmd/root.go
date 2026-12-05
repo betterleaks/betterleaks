@@ -16,6 +16,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/analyze"
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
+	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
@@ -330,8 +331,9 @@ func newCLIParser(cli *CLI, runtime *commandRuntime) (*cliParser, error) {
 		kong.Name("betterleaks"),
 		kong.Description("Betterleaks scans code, past or present, for secrets"),
 		kong.Vars{
-			"config_help":     configDescription,
-			"analyze_workers": strconv.Itoa(defaultAnalyzeWorkers),
+			"max_decode_depth": strconv.Itoa(limits.DefaultDecodeDepth),
+			"config_help":      configDescription,
+			"analyze_workers":  strconv.Itoa(defaultAnalyzeWorkers),
 		},
 		kong.Writers(runtime.stdout, runtime.stderr),
 		kong.Exit(runtime.exit),

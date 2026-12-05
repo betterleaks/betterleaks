@@ -1,16 +1,13 @@
 package codec
 
+import "sort"
+
 // EncodedSegment represents a portion of text that is encoded in some way.
 type EncodedSegment struct {
 	// predecessors are all of the segments from the previous decoding pass
 	predecessors []*EncodedSegment
 
-	// original start/end indices before decoding
-	original startEnd
-
 	// encoded start/end indices relative to the previous decoding pass.
-	// If it's a top level segment, original and encoded will be the
-	// same.
 	encoded startEnd
 
 	// decoded start/end indices in this pass after decoding
@@ -91,77 +88,42 @@ func CurrentLine(segments []*EncodedSegment, currentRaw string) string {
 	return currentRaw[start:end]
 }
 
-// AdjustMatchIndex maps a match index from the current decode pass back to
-// its location in the original text
-func AdjustMatchIndex(segments []*EncodedSegment, matchIndex []int) []int {
-	// Don't adjust if we're not provided any segments
-	if len(segments) == 0 {
-		return matchIndex
+// OriginalRange maps a half-open byte range through all decoding passes.
+// Pass all segments from the current pass so preceding replacements account
+// for shifts in plaintext offsets. A range inside a segment covers its encoding.
+func OriginalRange(segments []*EncodedSegment, start, end int) (int, int) {
+	for len(segments) > 0 {
+		end = encodedOffset(segments, end, end > start)
+		start = encodedOffset(segments, start, false)
+		segments = segments[0].predecessors
 	}
-
-	// Map the match to the location in the original text
-	match := startEnd{matchIndex[0], matchIndex[1]}
-
-	// Map the match to its orignal location
-	adjusted := toOriginal(segments, match)
-
-	// Return the adjusted match index
-	return []int{
-		adjusted.start,
-		adjusted.end,
-	}
+	return start, end
 }
 
-// SegmentsWithDecodedOverlap the segments where the start and end overlap its
-// decoded range
+// A boundary strictly inside a decoded segment rounds out to its encoded
+// edge. In the gap after a segment, every byte maps one-to-one.
+func encodedOffset(segments []*EncodedSegment, offset int, roundUp bool) int {
+	i := sort.Search(len(segments), func(i int) bool { return segments[i].decoded.start >= offset })
+	if i == 0 {
+		return offset
+	}
+	prev := segments[i-1]
+	if offset >= prev.decoded.end {
+		return prev.encoded.end + (offset - prev.decoded.end)
+	}
+	if roundUp {
+		return prev.encoded.end
+	}
+	return prev.encoded.start
+}
+
+// SegmentsWithDecodedOverlap returns the segments that intersect or touch the
+// match. Decoding an adjacent byte can change a regex word boundary.
 func SegmentsWithDecodedOverlap(segments []*EncodedSegment, start, end int) []*EncodedSegment {
-	se := startEnd{start, end}
-	overlaps := []*EncodedSegment{}
-
-	for _, segment := range segments {
-		if segment.decoded.overlaps(se) {
-			overlaps = append(overlaps, segment)
-		}
+	first := sort.Search(len(segments), func(i int) bool { return segments[i].decoded.end >= start })
+	last := first
+	for last < len(segments) && segments[last].decoded.start <= end {
+		last++
 	}
-
-	return overlaps
-}
-
-// toOriginal maps a start/end to its start/end in the original text
-// the provided start/end should be relative to the segment's decoded value
-func toOriginal(predecessors []*EncodedSegment, decoded startEnd) startEnd {
-	if len(predecessors) == 0 {
-		return decoded
-	}
-
-	// Map the decoded value one level up where it was encoded
-	encoded := startEnd{}
-
-	for _, p := range predecessors {
-		if !p.decoded.overlaps(decoded) {
-			continue // Not in scope
-		}
-
-		// If fully contained, return the segments original start/end
-		if p.decoded.contains(decoded) {
-			return p.original
-		}
-
-		// Map the value to be relative to the predecessors's decoded values
-		if encoded.end == 0 {
-			encoded = p.encoded.add(p.decoded.overflow(decoded))
-		} else {
-			encoded = encoded.merge(p.encoded.add(p.decoded.overflow(decoded)))
-		}
-	}
-
-	// Should only get here if the thing passed in wasn't in a decoded
-	// value. This shouldn't be the case
-	if encoded.end == 0 {
-		return decoded
-	}
-
-	// Climb up another level
-	// (NOTE: each segment references all the predecessors)
-	return toOriginal(predecessors[0].predecessors, encoded)
+	return segments[first:last]
 }

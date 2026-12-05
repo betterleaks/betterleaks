@@ -1,6 +1,8 @@
 package scan_test
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -79,6 +81,29 @@ func TestScanSpansOptionsAndGuards(t *testing.T) {
 	spans, err = sNoAllow.ScanSpans(t.Context(), sources.Fragment{Raw: "HIGH gitleaks:allow"})
 	require.NoError(t, err)
 	require.Equal(t, []scan.Span{{0, 4}}, spans)
+}
+
+func TestScanSpansAcrossDecodedSegments(t *testing.T) {
+	const value = "ALPHA::BRAVO"
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "pair", Regex: value},
+		{ID: "suffix", Regex: "(VISIBLE)=ready"},
+	}}
+	s, err := scan.New(cfg, scan.WithMaxDecodeDepth(2), scan.WithAllowSignatures())
+	require.NoError(t, err)
+	left := hex.EncodeToString([]byte("left padding ALPHA"))
+	right := base64.StdEncoding.EncodeToString([]byte("BRAVO right padding"))
+	encoded := left + "::" + right
+	raw := value + "\n" + encoded + "\nVISIBLE%253Dready!"
+	spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: raw, StartLine: 17, StartColumnOffset: 42})
+	require.NoError(t, err)
+	// The plain occurrence is emitted once. The second match crosses two
+	// encodings. The last capture ends exactly where a nested escape starts.
+	var values []string
+	for _, span := range spans {
+		values = append(values, raw[span.Start:span.End])
+	}
+	require.ElementsMatch(t, []string{value, encoded, "VISIBLE"}, values)
 }
 
 func TestScanSpansComponentDeduplication(t *testing.T) {

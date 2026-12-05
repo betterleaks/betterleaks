@@ -523,7 +523,7 @@ func (s *Scanner) detectFragment(ctx context.Context, fragment sources.Fragment)
 	return findings
 }
 
-func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *[]Span) ([]report.Finding, error) {
+func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector) ([]report.Finding, error) {
 	// Ensure default fields are properly set
 	fragment.SetDefaults()
 
@@ -572,7 +572,13 @@ ScanLoop:
 
 			lastSpecificity := 0
 			haveSpecificity := false
-			mergedCount := 0
+			firstSpan := 0
+			if values != nil {
+				// Specificity order starts over for each decoding pass.
+				firstSpan = len(values.spans)
+				detection.higherSpans = detection.higherSpans[:0]
+			}
+			mergedCount := firstSpan
 		RulesLoop:
 			for ruleIndex := range candidates.indexes {
 				rule := &s.rulesBySpecificity[ruleIndex]
@@ -582,10 +588,10 @@ ScanLoop:
 					s.candidatePool.Put(candidates)
 					break ScanLoop
 				default:
-					if detection.values != nil {
-						if haveSpecificity && rule.rule.Specificity < lastSpecificity && len(*detection.values) > mergedCount {
-							detection.higherSpans = mergeSpans(detection.higherSpans, (*detection.values)[mergedCount:])
-							mergedCount = len(*detection.values)
+					if values != nil {
+						if haveSpecificity && rule.rule.Specificity < lastSpecificity && len(values.spans) > mergedCount {
+							detection.higherSpans = mergeSpans(detection.higherSpans, values.spans[mergedCount:])
+							mergedCount = len(values.spans)
 						}
 						lastSpecificity = rule.rule.Specificity
 						haveSpecificity = true
@@ -631,12 +637,15 @@ ScanLoop:
 			if detectionErr != nil {
 				break ScanLoop
 			}
+			if values != nil {
+				values.finishPass(firstSpan, currentRaw, encodedSegments)
+			}
 
 			// increment the depth by 1 as we start our decoding pass
 			currentDecodeDepth++
 
 			// stop the loop if we've hit our max decoding depth
-			if detection.values != nil || currentDecodeDepth > s.maxDecodeDepth {
+			if currentDecodeDepth > s.maxDecodeDepth {
 				break ScanLoop
 			}
 
@@ -702,7 +711,7 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values      *[]Span
+	values      *spanCollector
 	higherSpans []Span
 	spans       []regexspan.Span
 	component   bool
@@ -893,13 +902,20 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		valueStart := matchIndex[0] + len(full) - len(trimmed)
 		secret := strings.TrimRight(trimmed, "\n")
 		value := captureSpan(indexes, r.rule.ValueGroup, Span{valueStart, valueStart + len(secret)})
+		var segments []*codec.EncodedSegment
+		if len(encodedSegments) > 0 {
+			segments = codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
+			if len(segments) == 0 {
+				continue // Already considered on a previous pass.
+			}
+		}
 		if spansOnly {
 			if spanCovered(state.higherSpans, value) {
 				continue
 			}
 			if r.filter == nil && s.globalFilter == nil && len(s.allowSignatures) == 0 {
 				if confidence.Meets(r.rule.Confidence, s.minimumConfidence) {
-					value.appendTo(state.values)
+					state.values.add(value)
 				}
 				continue
 			}
@@ -910,16 +926,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		var decodeDepth int
 		currentLine := ""
 
-		// Check if the decoded portions of the segment overlap with the match
-		// to see if its potentially a new match
-		if len(encodedSegments) > 0 {
-			segments := codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
-			if len(segments) == 0 {
-				// This item has already been added to a finding
-				continue
-			}
-
-			matchIndex = codec.AdjustMatchIndex(segments, matchIndex)
+		if len(segments) > 0 {
+			start, end := codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
+			matchIndex = []int{start, end}
 			encodings, decodeDepth = codec.Decoding(segments)
 			currentLine = codec.CurrentLine(segments, currentRaw)
 		} else {
@@ -1081,7 +1090,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 
 		if spansOnly {
 			if confidence.Meets(finding.Confidence, s.minimumConfidence) {
-				value.appendTo(state.values)
+				state.values.add(value)
 			}
 			continue
 		}
@@ -1157,12 +1166,12 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 					continue nextSpanPrimary
 				}
 			}
-			primary.value.appendTo(state.values)
+			state.values.add(primary.value)
 			for i, component := range r.components {
 				if component.window.IsZero() && !emittedAll[i] {
 					emittedAll[i] = true
 					for _, found := range allComponentFindings[i] {
-						found.value.appendTo(state.values)
+						state.values.add(found.value)
 					}
 				}
 			}
@@ -1172,7 +1181,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				}
 				if !emitted[ref.comp][ref.idx] {
 					emitted[ref.comp][ref.idx] = true
-					allComponentFindings[ref.comp][ref.idx].value.appendTo(state.values)
+					state.values.add(allComponentFindings[ref.comp][ref.idx].value)
 				}
 			}
 		}

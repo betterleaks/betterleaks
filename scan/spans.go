@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
@@ -14,13 +15,22 @@ import (
 // Span is a half-open byte range in the original fragment.
 type Span struct{ Start, End int }
 
-// ScanSpans returns the raw values selected by content rules and their
-// components after configured filters, allow markers, and minimum confidence.
+// ScanSpans returns original byte ranges for values selected by content rules
+// and their components after configured filters, allow markers, and minimum confidence.
 // It preserves non-subsumed overlapping captures and omits fingerprints,
-// ignored fingerprints, provider checks, and decoding.
+// ignored fingerprints, and provider checks. With decoding enabled, each
+// encoded segment touched by a value is included in full.
 // Sources remain responsible for applying their prefilter.
 // A nil or zero-value Scanner returns an error.
 func (s *Scanner) ScanSpans(ctx context.Context, fragment sources.Fragment) ([]Span, error) {
+	return s.ScanSpansWithValues(ctx, fragment, nil)
+}
+
+// ScanSpansWithValues works like [Scanner.ScanSpans] and calls visit with each
+// accepted span and its captured plaintext value. Several values can map to
+// the same span. The visitor runs synchronously in the scanning worker, in
+// detection order, and may be called before a later error.
+func (s *Scanner) ScanSpansWithValues(ctx context.Context, fragment sources.Fragment, visit func(Span, string)) ([]Span, error) {
 	if s == nil || s.workerSlots == nil {
 		return nil, errors.New("scanner must be constructed with New")
 	}
@@ -31,19 +41,19 @@ func (s *Scanner) ScanSpans(ctx context.Context, fragment sources.Fragment) ([]S
 		return nil, err
 	}
 	defer s.workerSlots.Release(1)
-	var spans []Span
-	_, err := s.detect(ctx, fragment, nil, &spans)
+	values := spanCollector{visit: visit}
+	_, err := s.detect(ctx, fragment, nil, &values)
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return spans, nil
+	return values.spans, nil
 }
 
-// A match borrows its value from the regex input. Keep its capture offset
-// alongside the finding while filters and component proximity are evaluated.
+// Keep the capture offsets in this pass's regex input until component
+// proximity and specificity have been evaluated.
 type ruleMatch struct {
 	report.Finding
 	value Span
@@ -67,9 +77,33 @@ func captureSpan(indexes []int, group int, full Span) Span {
 	return full
 }
 
-func (s Span) appendTo(dst *[]Span) {
-	if s.Start < s.End {
-		*dst = append(*dst, s)
+type spanCollector struct {
+	spans []Span
+	visit func(Span, string)
+}
+
+func (c *spanCollector) add(span Span) {
+	if span.Start < span.End {
+		c.spans = append(c.spans, span)
+	}
+}
+
+// Map only accepted captures back to the source. During detection distinct
+// captures inside one encoded segment still need distinct offsets.
+func (c *spanCollector) finishPass(first int, raw string, segments []*codec.EncodedSegment) {
+	if len(segments) == 0 && c.visit == nil {
+		return
+	}
+	for i := first; i < len(c.spans); i++ {
+		capture := c.spans[i]
+		span := capture
+		if len(segments) > 0 {
+			span.Start, span.End = codec.OriginalRange(segments, capture.Start, capture.End)
+			c.spans[i] = span
+		}
+		if c.visit != nil {
+			c.visit(span, raw[capture.Start:capture.End])
+		}
 	}
 }
 

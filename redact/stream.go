@@ -19,7 +19,8 @@ func (r *Redactor) Redact(ctx context.Context, dst io.Writer, src io.Reader) err
 }
 
 // RedactSource writes the redacted fragments of a single ordered source in
-// submission order. Each fragment is an independent message. Do not attach a
+// submission order. Detection runs independently on each fragment. Numbered
+// replacements share one sequence across all fragments in this call. Do not attach a
 // dropping Prefilter to src if excluded inputs should pass through unchanged;
 // Redactor applies cfg.PrefilterExpr as a pass-through.
 //
@@ -43,6 +44,7 @@ func (r *Redactor) RedactSource(ctx context.Context, dst io.Writer, src sources.
 	defer cancel()
 	g, gctx := errgroup.WithContext(runCtx)
 	g.SetLimit(r.workers)
+	labels := r.newLabels()
 	var submit sync.Mutex // Source may call yield concurrently.
 	previous := make(chan struct{})
 	close(previous)
@@ -55,13 +57,24 @@ func (r *Redactor) RedactSource(ctx context.Context, dst io.Writer, src sources.
 		if err := gctx.Err(); err != nil {
 			return err
 		}
+		if r.workers == 1 {
+			matches, err := r.detectSpans(gctx, f)
+			if err != nil {
+				return err
+			}
+			return writeText(dst, r.render(f.Raw, matches, labels))
+		}
 		wait := previous
 		done := make(chan struct{})
 		previous = done
 		g.Go(func() error {
-			text, err := r.Fragment(gctx, f)
+			matches, err := r.detectSpans(gctx, f)
 			if err != nil {
 				return err
+			}
+			var text string
+			if labels == nil {
+				text = r.render(f.Raw, matches, nil)
 			}
 			select {
 			case <-gctx.Done():
@@ -70,12 +83,12 @@ func (r *Redactor) RedactSource(ctx context.Context, dst io.Writer, src sources.
 			if err := gctx.Err(); err != nil {
 				return err
 			}
-			n, err := io.WriteString(dst, text)
-			if err != nil {
-				return err
+			if labels != nil {
+				// Only the worker whose turn it is to write may assign numbers.
+				text = r.render(f.Raw, matches, labels)
 			}
-			if n != len(text) {
-				return io.ErrShortWrite
+			if err := writeText(dst, text); err != nil {
+				return err
 			}
 			close(done)
 			return nil
@@ -93,4 +106,12 @@ func (r *Redactor) RedactSource(ctx context.Context, dst io.Writer, src sources.
 		return readErr
 	}
 	return ctx.Err()
+}
+
+func writeText(dst io.Writer, text string) error {
+	n, err := io.WriteString(dst, text)
+	if err == nil && n != len(text) {
+		return io.ErrShortWrite
+	}
+	return err
 }

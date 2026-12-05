@@ -45,7 +45,6 @@ func findEncodedSegments(data string, predecessors []*EncodedSegment) []*Encoded
 
 		segment := &EncodedSegment{
 			predecessors: predecessors,
-			original:     toOriginal(predecessors, m.startEnd),
 			encoded:      m.startEnd,
 			decoded: startEnd{
 				m.start + decodedShift,
@@ -64,10 +63,8 @@ func findEncodedSegments(data string, predecessors []*EncodedSegment) []*Encoded
 			// Set the depth based on the predecessors' depth in the previous pass
 			segment.depth = 1 + segment.predecessors[0].depth
 			// Adjust encodings
-			for _, p := range segment.predecessors {
-				if segment.encoded.overlaps(p.decoded) {
-					segment.encodings |= p.encodings
-				}
+			for _, p := range SegmentsWithDecodedOverlap(predecessors, m.start, m.end) {
+				segment.encodings |= p.encodings
 			}
 		}
 
