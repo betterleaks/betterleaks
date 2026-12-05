@@ -109,24 +109,49 @@ func (c *spanCollector) finishPass(first int, raw string, segments []*codec.Enco
 	if first == len(c.spans) || (len(segments) == 0 && !c.withValues) {
 		return
 	}
-	if c.withValues {
+	if len(segments) == 0 {
 		c.values = slices.Grow(c.values, len(c.spans)-first)
-	}
-	for i := first; i < len(c.spans); i++ {
-		capture := c.spans[i]
-		span := capture
-		if len(segments) > 0 {
-			span.Start, span.End = codec.OriginalRange(segments, capture.Start, capture.End)
-			c.spans[i] = span
+		for _, capture := range c.spans[first:] {
+			c.values = append(c.values, SpanValue{Span: capture, Value: raw[capture.Start:capture.End]})
 		}
-		if c.withValues {
-			value := raw[capture.Start:capture.End]
-			if len(segments) > 0 {
-				value = strings.Clone(value)
+		c.spans = c.spans[:0]
+		return
+	}
+	if c.withValues {
+		seen := make(map[SpanValue]struct{}, len(c.values)+len(c.spans)-first)
+		for _, sv := range c.values {
+			seen[sv] = struct{}{}
+		}
+		c.values = slices.Grow(c.values, len(c.spans)-first)
+		for _, capture := range c.spans[first:] {
+			start, end := codec.OriginalRange(segments, capture.Start, capture.End)
+			sv := SpanValue{Span: Span{Start: start, End: end}, Value: raw[capture.Start:capture.End]}
+			if _, dup := seen[sv]; dup {
+				continue
 			}
-			c.values = append(c.values, SpanValue{Span: span, Value: value})
+			sv.Value = strings.Clone(sv.Value)
+			seen[sv] = struct{}{}
+			c.values = append(c.values, sv)
 		}
+		c.spans = c.spans[:0]
+		return
 	}
+	seen := make(map[Span]struct{}, len(c.spans))
+	for _, span := range c.spans[:first] {
+		seen[span] = struct{}{}
+	}
+	out := first
+	for _, capture := range c.spans[first:] {
+		start, end := codec.OriginalRange(segments, capture.Start, capture.End)
+		span := Span{Start: start, End: end}
+		if _, dup := seen[span]; dup {
+			continue
+		}
+		seen[span] = struct{}{}
+		c.spans[out] = span
+		out++
+	}
+	c.spans = c.spans[:out]
 }
 
 // mergeSpans returns sorted, non-overlapping intervals covering dst and src.

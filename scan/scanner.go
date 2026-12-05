@@ -61,6 +61,10 @@ func (c *ruleCandidates) mark(index int) {
 	c.marked[index/64] |= 1 << uint(index%64)
 }
 
+func (c *ruleCandidates) has(index int) bool {
+	return c.marked[index/64]&(1<<uint(index%64)) != 0
+}
+
 // Yield in specificity order, visiting only set bits in each word.
 func (c *ruleCandidates) indexes(yield func(int) bool) {
 	for i, word := range c.marked {
@@ -572,6 +576,8 @@ ScanLoop:
 
 			lastSpecificity := 0
 			firstSpan := 0
+			passFindingsStart := len(findings)
+			detection.candidates = candidates
 			if values != nil {
 				// Specificity order starts over for each decoding pass.
 				firstSpan = len(values.spans)
@@ -623,6 +629,14 @@ ScanLoop:
 						if finding.Match.Value != "" {
 							finding.Match.Fingerprint = fingerprint.Format(hash)
 						}
+						if currentDecodeDepth > 0 && len(rule.components) > 0 {
+							if idx := priorFindings.findSamePrimary(finding, passFindingsStart); idx >= 0 {
+								findings[idx].ComponentSets = finding.ComponentSets
+								findings[idx].ComponentSetsTruncated = finding.ComponentSetsTruncated
+								priorFindings.add(idx)
+								continue
+							}
+						}
 						findings = append(findings, finding)
 						priorFindings.findings = findings
 						priorFindings.add(len(findings) - 1)
@@ -630,6 +644,7 @@ ScanLoop:
 				}
 			}
 			// Pool entries must be blank because later scans may run on any goroutine.
+			detection.candidates = nil
 			candidates.reset()
 			s.candidatePool.Put(candidates)
 			if detectionErr != nil {
@@ -712,6 +727,7 @@ type detectionState struct {
 	values      *spanCollector
 	higherSpans []Span
 	spans       []regexspan.Span
+	candidates  *ruleCandidates
 	component   bool
 	lineOffsets []int
 }
@@ -893,7 +909,8 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	}
 
 	spansOnly := state.values != nil && len(r.components) == 0 && !state.component
-	keepUnchanged := len(r.components) > 0 || state.component
+	keepUnchanged := state.component
+	unchangedChecked := false
 	for _, indexes := range matches {
 		matchIndex := indexes[:2]
 		full := currentRaw[matchIndex[0]:matchIndex[1]]
@@ -904,8 +921,18 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		var segments []*codec.EncodedSegment
 		if len(encodedSegments) > 0 {
 			segments = codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
-			if len(segments) == 0 && !keepUnchanged {
-				continue // Already considered on a previous pass.
+			if len(segments) == 0 {
+				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
+					unchangedChecked = true
+					var err error
+					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if !keepUnchanged {
+					continue // Already considered on a previous pass.
+				}
 			}
 		}
 		if spansOnly {
@@ -1125,6 +1152,68 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 		return fingerprint.Sum([]byte(value))
 	}
 	return fingerprint.SumWithKey([]byte(value), s.fingerprintKey)
+}
+
+// hasDecodedComponent reports whether any component of r has a regex match
+// overlapping encodedSegments in currentRaw. When false, unchanged primary
+// matches on this decode pass cannot produce a new composite finding.
+func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, state *detectionState) (bool, error) {
+	for _, component := range r.components {
+		comp := &s.rulesBySpecificity[component.ruleIndex]
+		if comp.regex == nil {
+			continue
+		}
+		if state.candidates != nil && !state.candidates.has(component.ruleIndex) {
+			continue
+		}
+		if comp.path != nil {
+			matched, err := rulePathMatchesFragment(comp, fragment)
+			if err != nil {
+				return false, err
+			}
+			if !matched {
+				continue
+			}
+		}
+		var windows []regexspan.Span
+		if state.candidates != nil {
+			windows = state.candidates.windows[component.ruleIndex].Spans
+			if len(comp.searchAnchors) > 0 && len(windows) == 0 {
+				continue
+			}
+		}
+		findOverlap := func(raw string, offset int) (bool, error) {
+			if comp.span != nil && comp.span.RequiredByte != 0 && strings.IndexByte(raw, comp.span.RequiredByte) < 0 {
+				return false, nil
+			}
+			if err := comp.regex.Compile(); err != nil {
+				return false, fmt.Errorf("compile rule %q regex: %w", comp.rule.ID, err)
+			}
+			for _, m := range comp.regex.FindAllStringIndex(raw, -1) {
+				if len(codec.SegmentsWithDecodedOverlap(encodedSegments, offset+m[0], offset+m[1])) > 0 {
+					return true, nil
+				}
+			}
+			return false, nil
+		}
+		if len(windows) == 0 {
+			hit, err := findOverlap(currentRaw, 0)
+			if err != nil || hit {
+				return hit, err
+			}
+			continue
+		}
+		for _, w := range windows {
+			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, w.Start, w.End)) == 0 {
+				continue
+			}
+			hit, err := findOverlap(currentRaw[w.Start:w.End], w.Start)
+			if err != nil || hit {
+				return hit, err
+			}
+		}
+	}
+	return false, nil
 }
 
 // processComponents attaches nearby component matches and enforces required components.

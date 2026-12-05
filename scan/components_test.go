@@ -227,4 +227,28 @@ func TestMixedPlaintextAndEncodedComponents(t *testing.T) {
 			assert.Equal(t, tc.wantCompEnc, comp.Encodings)
 		})
 	}
+
+	// A plaintext primary that already matched a plaintext component must not
+	// be emitted a second time when another component appears after decoding;
+	// instead the existing finding receives the combined component sets.
+	findings := scanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12 part=34\n" + b64("payload part=56")})
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].ComponentSets, 2)
+	var compValues []string
+	for _, set := range findings[0].ComponentSets {
+		require.Len(t, set.Components, 1)
+		compValues = append(compValues, set.Components[0].Match.Value)
+	}
+	assert.ElementsMatch(t, []string{"34", "56"}, compValues)
+
+	// Same for an optional component that only appears on a later decode pass.
+	optCfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "opt", Optional: true, Within: "2L"}}},
+		{ID: "opt", Regex: `opt=(\d+)`, SkipReport: true},
+	}}
+	optScanner := mustNew(t, optCfg, WithMaxDecodeDepth(2))
+	optFindings := optScanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12\n" + b64("payload opt=78")})
+	require.Len(t, optFindings, 1)
+	require.Len(t, optFindings[0].ComponentSets, 1)
+	assert.Equal(t, "78", optFindings[0].ComponentSets[0].Components[0].Match.Value)
 }

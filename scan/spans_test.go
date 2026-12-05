@@ -177,4 +177,30 @@ func TestScanSpansComponentDeduplication(t *testing.T) {
 	spans, err = dec.ScanSpans(t.Context(), sources.Fragment{Raw: plainWithUnrelated})
 	require.NoError(t, err)
 	require.Equal(t, []scan.Span{{4, 6}, {12, 14}}, spans)
+
+	// A plaintext match touching an encoded segment boundary must not be
+	// duplicated across passes, while distinct decoded values on one encoded
+	// segment stay distinct in ScanSpanValues and collapse once in ScanSpans.
+	edgeCfg := &config.Config{Rules: []config.Rule{
+		{ID: "plain", Regex: `SECRET!`},
+		{ID: "kv", Regex: `k=([A-Z]+)`},
+	}}
+	edgeScanner, err := scan.New(edgeCfg, scan.WithMaxDecodeDepth(2))
+	require.NoError(t, err)
+	twoInOne := b64("payload k=ALPHA k=BRAVO")
+	boundary := "SECRET!" + unrelated + " " + twoInOne
+	spans, err = edgeScanner.ScanSpans(t.Context(), sources.Fragment{Raw: boundary})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{
+		{Start: 0, End: len("SECRET!")},
+		{Start: len("SECRET!") + len(unrelated) + 1, End: len(boundary)},
+	}, spans)
+	spanValues, err = edgeScanner.ScanSpanValues(t.Context(), sources.Fragment{Raw: boundary})
+	require.NoError(t, err)
+	blobSpan := scan.Span{Start: len("SECRET!") + len(unrelated) + 1, End: len(boundary)}
+	require.Equal(t, []scan.SpanValue{
+		{Span: scan.Span{Start: 0, End: len("SECRET!")}, Value: "SECRET!"},
+		{Span: blobSpan, Value: "ALPHA"},
+		{Span: blobSpan, Value: "BRAVO"},
+	}, spanValues)
 }
