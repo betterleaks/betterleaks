@@ -1,6 +1,8 @@
 package scan_test
 
 import (
+	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -59,6 +61,8 @@ func TestScanSpansOptionsAndGuards(t *testing.T) {
 	var zero scan.Scanner
 	_, err := zero.ScanSpans(t.Context(), sources.Fragment{Raw: "x"})
 	require.Error(t, err)
+	_, err = zero.ScanSpanValues(t.Context(), sources.Fragment{Raw: "x"})
+	require.Error(t, err)
 
 	cfg := &config.Config{Rules: []config.Rule{
 		{ID: "high", Regex: `HIGH`, Confidence: scan.ConfidenceHigh, Specificity: 10},
@@ -79,6 +83,41 @@ func TestScanSpansOptionsAndGuards(t *testing.T) {
 	spans, err = sNoAllow.ScanSpans(t.Context(), sources.Fragment{Raw: "HIGH gitleaks:allow"})
 	require.NoError(t, err)
 	require.Equal(t, []scan.Span{{0, 4}}, spans)
+}
+
+func TestScanSpansAcrossDecodedSegments(t *testing.T) {
+	const value = "ALPHA::BRAVO"
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "pair", Regex: value},
+		{ID: "suffix", Regex: "(VISIBLE)=ready"},
+	}}
+	s, err := scan.New(cfg, scan.WithMaxDecodeDepth(2), scan.WithAllowSignatures())
+	require.NoError(t, err)
+	left := hex.EncodeToString([]byte("left padding ALPHA"))
+	right := base64.StdEncoding.EncodeToString([]byte("BRAVO right padding"))
+	encoded := left + "::" + right
+	raw := value + "\n" + encoded + "\nVISIBLE%253Dready!"
+	spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: raw, StartLine: 17, StartColumnOffset: 42})
+	require.NoError(t, err)
+	// The plain occurrence is emitted once. The second match crosses two
+	// encodings. The last capture ends exactly where a nested escape starts.
+	var values []string
+	for _, span := range spans {
+		values = append(values, raw[span.Start:span.End])
+	}
+	require.ElementsMatch(t, []string{value, encoded, "VISIBLE"}, values)
+
+	spanValues, err := s.ScanSpanValues(t.Context(), sources.Fragment{Raw: raw, StartLine: 17, StartColumnOffset: 42})
+	require.NoError(t, err)
+	var pairs [][2]string
+	for _, sv := range spanValues {
+		pairs = append(pairs, [2]string{raw[sv.Start:sv.End], sv.Value})
+	}
+	require.ElementsMatch(t, [][2]string{
+		{value, value},
+		{encoded, value},
+		{"VISIBLE", "VISIBLE"},
+	}, pairs)
 }
 
 func TestScanSpansComponentDeduplication(t *testing.T) {
@@ -117,4 +156,51 @@ func TestScanSpansComponentDeduplication(t *testing.T) {
 		require.NotEqual(t, "22", winInput[sp.Start:sp.End])
 		require.NotEqual(t, "3", winInput[sp.Start:sp.End])
 	}
+
+	// Mixed plaintext and encoded components must match without duplicating
+	// already-emitted plaintext spans when an unrelated encoded blob is present.
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	dec, err := scan.New(wideCfg, scan.WithMaxDecodeDepth(2))
+	require.NoError(t, err)
+	encKey := b64("payload key=12")
+	unrelated := b64("unrelated encoded text")
+
+	mixed := encKey + " part=34"
+	spanValues, err := dec.ScanSpanValues(t.Context(), sources.Fragment{Raw: mixed})
+	require.NoError(t, err)
+	require.Equal(t, []scan.SpanValue{
+		{Span: scan.Span{Start: 0, End: len(encKey)}, Value: "12"},
+		{Span: scan.Span{Start: len(encKey) + len(" part="), End: len(mixed)}, Value: "34"},
+	}, spanValues)
+
+	plainWithUnrelated := "key=12 part=34 " + unrelated
+	spans, err = dec.ScanSpans(t.Context(), sources.Fragment{Raw: plainWithUnrelated})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{{4, 6}, {12, 14}}, spans)
+
+	// A plaintext match touching an encoded segment boundary must not be
+	// duplicated across passes, while distinct decoded values on one encoded
+	// segment stay distinct in ScanSpanValues and collapse once in ScanSpans.
+	edgeCfg := &config.Config{Rules: []config.Rule{
+		{ID: "plain", Regex: `SECRET!`},
+		{ID: "kv", Regex: `k=([A-Z]+)`},
+	}}
+	edgeScanner, err := scan.New(edgeCfg, scan.WithMaxDecodeDepth(2))
+	require.NoError(t, err)
+	twoInOne := b64("payload k=ALPHA k=BRAVO")
+	boundary := "SECRET!" + unrelated + " " + twoInOne
+	spans, err = edgeScanner.ScanSpans(t.Context(), sources.Fragment{Raw: boundary})
+	require.NoError(t, err)
+	require.Equal(t, []scan.Span{
+		{Start: 0, End: len("SECRET!")},
+		{Start: len("SECRET!") + len(unrelated) + 1, End: len(boundary)},
+	}, spans)
+	spanValues, err = edgeScanner.ScanSpanValues(t.Context(), sources.Fragment{Raw: boundary})
+	require.NoError(t, err)
+	blobSpan := scan.Span{Start: len("SECRET!") + len(unrelated) + 1, End: len(boundary)}
+	require.Equal(t, []scan.SpanValue{
+		{Span: scan.Span{Start: 0, End: len("SECRET!")}, Value: "SECRET!"},
+		{Span: blobSpan, Value: "ALPHA"},
+		{Span: blobSpan, Value: "BRAVO"},
+	}, spanValues)
 }

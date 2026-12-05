@@ -219,6 +219,23 @@ func (index *findingIndex) add(i int) {
 	}
 }
 
+func (index *findingIndex) findSamePrimary(f report.Finding, limit int) int {
+	candidates := index.byLine[f.Location.StartLine]
+	if max(f.Location.StartLine, f.Location.EndLine)-f.Location.StartLine >= findingLineBlockSize {
+		candidates = index.byBlock[f.Location.StartLine/findingLineBlockSize]
+	}
+	for _, i := range candidates {
+		if i >= limit {
+			continue
+		}
+		existing := &index.findings[i]
+		if existing.RuleID == f.RuleID && existing.Location == f.Location && existing.Match.Value == f.Match.Value {
+			return i
+		}
+	}
+	return -1
+}
+
 // Locations describe full matches in the original source, including decoded
 // findings. Byte columns are one-based and the ending column is inclusive.
 func locationsOverlap(a, b report.Location) bool {

@@ -331,12 +331,16 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 				t.Fatalf("padding/alphabet %q, body %x: incorrect decoded text or segment count", enc.EncodeToString([]byte("~~~!")), body)
 			}
 			if accept {
-				assert.Equal(t, []int{len(prefix), len(prefix) + len(token)}, AdjustMatchIndex(segments, []int{len(prefix), len(prefix) + len(value)}))
+				start, end := OriginalRange(segments, len(prefix), len(prefix)+len(value))
+				assert.Equal(t, len(prefix), start)
+				assert.Equal(t, len(prefix)+len(token), end)
 			}
 			// Even a rejected binary token must leave the neighboring token's
 			// source coordinates intact.
 			start := len(prefix) + len(want) + 1
-			assert.Equal(t, []int{len(prefix) + len(token) + 1, len(raw)}, AdjustMatchIndex(segments, []int{start, start + len(neighbor)}))
+			from, to := OriginalRange(segments, start, start+len(neighbor))
+			assert.Equal(t, len(prefix)+len(token)+1, from)
+			assert.Equal(t, len(raw), to)
 		}
 	})
 }

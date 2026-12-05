@@ -523,7 +523,7 @@ func (s *Scanner) detectFragment(ctx context.Context, fragment sources.Fragment)
 	return findings
 }
 
-func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *[]Span) ([]report.Finding, error) {
+func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector) ([]report.Finding, error) {
 	// Ensure default fields are properly set
 	fragment.SetDefaults()
 
@@ -571,8 +571,14 @@ ScanLoop:
 			}
 
 			lastSpecificity := 0
-			haveSpecificity := false
-			mergedCount := 0
+			firstSpan := 0
+			passFindingsStart := len(findings)
+			if values != nil {
+				// Specificity order starts over for each decoding pass.
+				firstSpan = len(values.spans)
+				detection.higherSpans = detection.higherSpans[:0]
+			}
+			mergedCount := firstSpan
 		RulesLoop:
 			for ruleIndex := range candidates.indexes {
 				rule := &s.rulesBySpecificity[ruleIndex]
@@ -582,18 +588,17 @@ ScanLoop:
 					s.candidatePool.Put(candidates)
 					break ScanLoop
 				default:
-					if detection.values != nil {
-						if haveSpecificity && rule.rule.Specificity < lastSpecificity && len(*detection.values) > mergedCount {
-							detection.higherSpans = mergeSpans(detection.higherSpans, (*detection.values)[mergedCount:])
-							mergedCount = len(*detection.values)
+					if values != nil {
+						if rule.rule.Specificity < lastSpecificity && len(values.spans) > mergedCount {
+							detection.higherSpans = mergeSpans(detection.higherSpans, values.spans[mergedCount:])
+							mergedCount = len(values.spans)
 						}
 						lastSpecificity = rule.rule.Specificity
-						haveSpecificity = true
 					}
 					// A path-only rule cannot produce a new result after decoding content
 					// or for later chunks of the same file. Keep missing attributes eligible
 					// so fragments from sources other than File retain their existing behavior.
-					if rule.regex == nil && (detection.values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
+					if rule.regex == nil && (values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
 						continue
 					}
 					if len(rule.searchAnchors) > 0 && len(candidates.windows[ruleIndex].Spans) == 0 {
@@ -619,6 +624,14 @@ ScanLoop:
 						if finding.Match.Value != "" {
 							finding.Match.Fingerprint = fingerprint.Format(hash)
 						}
+						if currentDecodeDepth > 0 && len(rule.components) > 0 {
+							if idx := priorFindings.findSamePrimary(finding, passFindingsStart); idx >= 0 {
+								findings[idx].ComponentSets = finding.ComponentSets
+								findings[idx].ComponentSetsTruncated = finding.ComponentSetsTruncated
+								priorFindings.add(idx)
+								continue
+							}
+						}
 						findings = append(findings, finding)
 						priorFindings.findings = findings
 						priorFindings.add(len(findings) - 1)
@@ -631,12 +644,15 @@ ScanLoop:
 			if detectionErr != nil {
 				break ScanLoop
 			}
+			if values != nil {
+				values.finishPass(firstSpan, currentRaw, encodedSegments)
+			}
 
 			// increment the depth by 1 as we start our decoding pass
 			currentDecodeDepth++
 
 			// stop the loop if we've hit our max decoding depth
-			if detection.values != nil || currentDecodeDepth > s.maxDecodeDepth {
+			if currentDecodeDepth > s.maxDecodeDepth {
 				break ScanLoop
 			}
 
@@ -702,7 +718,7 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values      *[]Span
+	values      *spanCollector
 	higherSpans []Span
 	spans       []regexspan.Span
 	component   bool
@@ -886,6 +902,8 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	}
 
 	spansOnly := state.values != nil && len(r.components) == 0 && !state.component
+	keepUnchanged := state.component
+	unchangedChecked := false
 	for _, indexes := range matches {
 		matchIndex := indexes[:2]
 		full := currentRaw[matchIndex[0]:matchIndex[1]]
@@ -893,13 +911,30 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		valueStart := matchIndex[0] + len(full) - len(trimmed)
 		secret := strings.TrimRight(trimmed, "\n")
 		value := captureSpan(indexes, r.rule.ValueGroup, Span{valueStart, valueStart + len(secret)})
+		var segments []*codec.EncodedSegment
+		if len(encodedSegments) > 0 {
+			segments = codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
+			if len(segments) == 0 {
+				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
+					unchangedChecked = true
+					var err error
+					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if !keepUnchanged {
+					continue // Already considered on a previous pass.
+				}
+			}
+		}
 		if spansOnly {
 			if spanCovered(state.higherSpans, value) {
 				continue
 			}
 			if r.filter == nil && s.globalFilter == nil && len(s.allowSignatures) == 0 {
 				if confidence.Meets(r.rule.Confidence, s.minimumConfidence) {
-					value.appendTo(state.values)
+					state.values.add(value)
 				}
 				continue
 			}
@@ -910,22 +945,26 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		var decodeDepth int
 		currentLine := ""
 
-		// Check if the decoded portions of the segment overlap with the match
-		// to see if its potentially a new match
-		if len(encodedSegments) > 0 {
-			segments := codec.SegmentsWithDecodedOverlap(encodedSegments, matchIndex[0], matchIndex[1])
-			if len(segments) == 0 {
-				// This item has already been added to a finding
-				continue
-			}
-
-			matchIndex = codec.AdjustMatchIndex(segments, matchIndex)
+		if len(segments) > 0 {
+			matchIndex[0], matchIndex[1] = codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
 			encodings, decodeDepth = codec.Decoding(segments)
 			currentLine = codec.CurrentLine(segments, currentRaw)
 		} else {
 			// Fixes: https://github.com/gitleaks/gitleaks/issues/1352
 			// removes the incorrectly following line that was detected by regex expression '\n'
 			matchIndex[1] = matchIndex[0] + len(secret)
+			if len(encodedSegments) > 0 {
+				if earlier := codec.EarlierSegments(encodedSegments, matchIndex[0], matchIndex[1]); len(earlier) > 0 {
+					encodings, decodeDepth = codec.Decoding(earlier)
+					lineStart := strings.LastIndexByte(currentRaw[:matchIndex[0]], '\n') + 1
+					lineEnd := len(currentRaw)
+					if nl := strings.IndexByte(currentRaw[matchIndex[1]:], '\n'); nl >= 0 {
+						lineEnd = matchIndex[1] + nl
+					}
+					currentLine = currentRaw[lineStart:lineEnd]
+				}
+				matchIndex[0], matchIndex[1] = codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
+			}
 		}
 
 		// Locations describe the full match even when ValueGroup extracts
@@ -1081,14 +1120,14 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 
 		if spansOnly {
 			if confidence.Meets(finding.Confidence, s.minimumConfidence) {
-				value.appendTo(state.values)
+				state.values.add(value)
 			}
 			continue
 		}
 		if state.values == nil && finding.Match.Value != "" {
 			finding.Match.Entropy = json.Number(fmt.Sprintf("%#.3g", exprruntime.ShannonEntropy(finding.Match.Value)))
 		}
-		findings = append(findings, ruleMatch{Finding: finding, value: value})
+		findings = append(findings, ruleMatch{Finding: finding, value: value, decoded: len(segments) > 0})
 	}
 
 	// Handle component rules (multi-part rules).
@@ -1106,6 +1145,38 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 		return fingerprint.Sum([]byte(value))
 	}
 	return fingerprint.SumWithKey([]byte(value), s.fingerprintKey)
+}
+
+// hasDecodedComponent reports whether any component of r has a regex match
+// overlapping encodedSegments in currentRaw. When false, unchanged primary
+// matches on this decode pass cannot produce a new composite finding.
+// Component assembly scans component rules directly without keyword/window
+// filtering, so this check matches that behavior.
+func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment) (bool, error) {
+	for _, component := range r.components {
+		comp := &s.rulesBySpecificity[component.ruleIndex]
+		if comp.regex == nil {
+			continue
+		}
+		if comp.path != nil {
+			matched, err := rulePathMatchesFragment(comp, fragment)
+			if err != nil {
+				return false, err
+			}
+			if !matched {
+				continue
+			}
+		}
+		if err := comp.regex.Compile(); err != nil {
+			return false, fmt.Errorf("compile rule %q regex: %w", comp.rule.ID, err)
+		}
+		for _, m := range comp.regex.FindAllStringIndex(currentRaw, -1) {
+			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, m[0], m[1])) > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // processComponents attaches nearby component matches and enforces required components.
@@ -1126,6 +1197,19 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 	}
 
 	if state.values != nil {
+		wideHasNew := false
+		if len(encodedSegments) > 0 {
+			for i, component := range r.components {
+				if component.window.IsZero() {
+					for _, found := range allComponentFindings[i] {
+						if found.decoded {
+							wideHasNew = true
+							break
+						}
+					}
+				}
+			}
+		}
 		type compRef struct{ comp, idx int }
 		emitted := make([][]bool, len(r.components))
 		emittedAll := make([]bool, len(r.components))
@@ -1136,6 +1220,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				continue
 			}
 			pending = pending[:0]
+			hasNew := len(encodedSegments) == 0 || primary.decoded || wideHasNew
 			for i, component := range r.components {
 				comps := allComponentFindings[i]
 				if component.window.IsZero() {
@@ -1148,6 +1233,9 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				for j, found := range comps {
 					if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primary.Finding, found.Finding, component.window) {
 						matched = true
+						if found.decoded {
+							hasNew = true
+						}
 						if emitted[i] == nil || !emitted[i][j] {
 							pending = append(pending, compRef{i, j})
 						}
@@ -1157,12 +1245,15 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 					continue nextSpanPrimary
 				}
 			}
-			primary.value.appendTo(state.values)
+			if !hasNew {
+				continue
+			}
+			state.values.add(primary.value)
 			for i, component := range r.components {
 				if component.window.IsZero() && !emittedAll[i] {
 					emittedAll[i] = true
 					for _, found := range allComponentFindings[i] {
-						found.value.appendTo(state.values)
+						state.values.add(found.value)
 					}
 				}
 			}
@@ -1172,7 +1263,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				}
 				if !emitted[ref.comp][ref.idx] {
 					emitted[ref.comp][ref.idx] = true
-					allComponentFindings[ref.comp][ref.idx].value.appendTo(state.values)
+					state.values.add(allComponentFindings[ref.comp][ref.idx].value)
 				}
 			}
 		}
@@ -1183,6 +1274,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 nextPrimary:
 	for _, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
+		hasNew := len(encodedSegments) == 0 || primaryFinding.decoded
 		for i, component := range r.components {
 			before := len(componentFindings)
 			for _, found := range allComponentFindings[i] {
@@ -1190,6 +1282,9 @@ nextPrimary:
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						continue
+					}
+					if found.decoded {
+						hasNew = true
 					}
 					if found.Match.Value != "" {
 						found.Match.Fingerprint = fingerprint.Format(hash)
@@ -1208,6 +1303,9 @@ nextPrimary:
 			if !component.optional && len(componentFindings) == before {
 				continue nextPrimary
 			}
+		}
+		if !hasNew {
+			continue
 		}
 
 		primaryFinding.ComponentSets, primaryFinding.ComponentSetsTruncated = buildComponentSets(componentFindings, maxComponentSets)

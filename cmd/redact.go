@@ -17,15 +17,16 @@ import (
 )
 
 type RedactCmd struct {
-	File         string   `arg:"" optional:"" help:"Input file (defaults to stdin; use '-' for stdin)."`
-	Whole        bool     `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
-	LineBuffered bool     `name:"line-buffered" help:"Scan each line independently and write completed lines in input order."`
-	Jobs         int      `short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
-	Replacement  string   `default:"[REDACTED]" help:"Replacement text for detected secret values."`
-	Confidence   string   `help:"Minimum confidence to redact (low, medium, high)."`
-	DisableRule  []string `name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
-	IsolateRule  []string `name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
-	SetAttr      []string `name:"set-attr" sep:"none" help:"Set a source attribute as key=value (repeatable)."`
+	File           string   `arg:"" optional:"" help:"Input file (defaults to stdin; use '-' for stdin)."`
+	Whole          bool     `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
+	LineBuffered   bool     `name:"line-buffered" help:"Scan each line independently and write completed lines in input order."`
+	Jobs           int      `short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
+	MaxDecodeDepth int      `name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth (0 disables decoding)."`
+	Replacement    string   `default:"[REDACTED]" help:"Replacement text. Use {n} to number distinct secret values in order of appearance."`
+	Confidence     string   `help:"Minimum confidence to redact (low, medium, high)."`
+	DisableRule    []string `name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
+	IsolateRule    []string `name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
+	SetAttr        []string `name:"set-attr" sep:"none" help:"Set a source attribute as key=value (repeatable)."`
 }
 
 func (c *RedactCmd) Validate() error {
@@ -34,6 +35,9 @@ func (c *RedactCmd) Validate() error {
 	}
 	if c.Jobs < 0 {
 		return errors.New("--jobs must be non-negative")
+	}
+	if c.MaxDecodeDepth < 0 {
+		return errors.New("--max-decode-depth must be non-negative")
 	}
 	if _, err := confidence.Parse(c.Confidence); err != nil {
 		return err
@@ -70,6 +74,7 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 		redact.WithConfig(resolved.cfg),
 		redact.WithRegexEngine(rt.regexEngine()),
 		redact.WithWorkers(workers),
+		redact.WithMaxDecodeDepth(c.MaxDecodeDepth),
 		redact.WithReplacement(c.Replacement),
 		redact.WithMinimumConfidence(c.Confidence),
 		redact.WithLogger(rt.Logger()),
@@ -87,31 +92,25 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 		defer f.Close()
 		content = f
 	}
-	if c.Whole || (c.LineBuffered && workers == 1) {
+	if c.Whole {
 		if !fromFile {
 			input, closeInput := cancellableStdin(rt.Context, rt.stdin)
 			defer closeInput()
 			content = input
 		}
-		writeMessage := func(raw string) error {
-			out, err := r.Fragment(rt.Context, sources.Fragment{Raw: raw, Attributes: attrs})
-			if err != nil {
-				return err
-			}
-			n, err := io.WriteString(rt.stdout, out)
-			if err == nil && n != len(out) {
-				return io.ErrShortWrite
-			}
-			return err
-		}
-		if c.LineBuffered {
-			return readRedactLines(rt.Context, content, writeMessage)
-		}
 		var input strings.Builder
 		if _, err := io.Copy(&input, content); err != nil {
 			return err
 		}
-		return writeMessage(input.String())
+		out, err := r.Fragment(rt.Context, sources.Fragment{Raw: input.String(), Attributes: attrs})
+		if err != nil {
+			return err
+		}
+		n, err := io.WriteString(rt.stdout, out)
+		if err == nil && n != len(out) {
+			return io.ErrShortWrite
+		}
+		return err
 	}
 
 	var lineErr error

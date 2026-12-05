@@ -2138,6 +2138,9 @@ betterleaks redact --line-buffered -j 4 session.jsonl > safe.jsonl
 # Buffer the full input to match multiline secrets across chunk boundaries
 producer | betterleaks redact --whole
 
+# Give repeated occurrences of the same secret the same placeholder
+producer | betterleaks redact --replacement='[REDACTED_{n}]'
+
 # Customize replacement text, confidence threshold, rules, and attributes
 producer | betterleaks redact \
   --confidence=medium \
@@ -2165,6 +2168,24 @@ producer | betterleaks redact \
 
 ### Semantics and exit codes
 
+- The default placeholder is `[REDACTED]`. A `{n}` in the replacement assigns
+  each distinct secret a number starting at 1, in order of first appearance
+  in the output. For example, values A, B, A produce `[REDACTED_1]`,
+  `[REDACTED_2]`, `[REDACTED_1]` with the template above. A plaintext secret
+  and an encoded copy share a number. If several different secrets occupy one
+  encoded segment, the segment gets one placeholder based on its original bytes.
+  Numbering spans the entire CLI run. In Go, pass the template to
+  `redact.WithReplacement`. Each message or stream call starts at 1 and keeps
+  one lookup entry per distinct replacement for the duration of that call.
+- Like `betterleaks stdin`, redaction decodes up to five layers by default.
+  If a secret is found inside an encoded segment, the whole segment
+  is replaced once, even when it contains several secrets. For example,
+  `echo <base64 payload>` becomes `echo [REDACTED]`. Set `--max-decode-depth`
+  to change the limit, or use `--max-decode-depth=0` to scan only plaintext.
+- In Go, `redact.New()` also defaults to five layers. A scanner created with
+  `scan.New(cfg)` defaults to zero. Use `scan.WithMaxDecodeDepth(5)` for the
+  same decoding coverage, or set both limits explicitly with
+  `scan.WithMaxDecodeDepth(n)` and `redact.WithMaxDecodeDepth(n)`.
 - Source prefilters (`prefilter`) pass excluded inputs through unchanged rather
   than dropping them. Named files set `attributes["path"]` automatically; use
   `--set-attr path=...` to supply or override attributes on stdin or files.

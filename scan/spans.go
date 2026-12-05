@@ -6,7 +6,9 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
@@ -14,39 +16,61 @@ import (
 // Span is a half-open byte range in the original fragment.
 type Span struct{ Start, End int }
 
-// ScanSpans returns the raw values selected by content rules and their
-// components after configured filters, allow markers, and minimum confidence.
+// SpanValue pairs an original byte range with its captured plaintext value.
+// With decoding enabled, Start and End cover the original encoded bytes while
+// Value holds the decoded secret.
+type SpanValue struct {
+	Span
+	Value string
+}
+
+// ScanSpans returns original byte ranges for values selected by content rules
+// and their components after configured filters, allow markers, and minimum confidence.
 // It preserves non-subsumed overlapping captures and omits fingerprints,
-// ignored fingerprints, provider checks, and decoding.
+// ignored fingerprints, and provider checks. With decoding enabled, each
+// encoded segment touched by a value is included in full.
 // Sources remain responsible for applying their prefilter.
 // A nil or zero-value Scanner returns an error.
 func (s *Scanner) ScanSpans(ctx context.Context, fragment sources.Fragment) ([]Span, error) {
+	c, err := s.collectSpans(ctx, fragment, false)
+	return c.spans, err
+}
+
+// ScanSpanValues works like [Scanner.ScanSpans] and returns each accepted span
+// paired with its captured plaintext value.
+func (s *Scanner) ScanSpanValues(ctx context.Context, fragment sources.Fragment) ([]SpanValue, error) {
+	c, err := s.collectSpans(ctx, fragment, true)
+	return c.values, err
+}
+
+func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, withValues bool) (spanCollector, error) {
 	if s == nil || s.workerSlots == nil {
-		return nil, errors.New("scanner must be constructed with New")
+		return spanCollector{}, errors.New("scanner must be constructed with New")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := s.workerSlots.Acquire(ctx, 1); err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
 	defer s.workerSlots.Release(1)
-	var spans []Span
-	_, err := s.detect(ctx, fragment, nil, &spans)
+	collector := spanCollector{withValues: withValues}
+	_, err := s.detect(ctx, fragment, nil, &collector)
 	if err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
-	return spans, nil
+	return collector, nil
 }
 
-// A match borrows its value from the regex input. Keep its capture offset
-// alongside the finding while filters and component proximity are evaluated.
+// Keep the capture offsets in this pass's regex input until component
+// proximity and specificity have been evaluated.
 type ruleMatch struct {
 	report.Finding
-	value Span
+	value   Span
+	decoded bool // overlapped a segment decoded in the current pass
 }
 
 // Config validation checks the group index. An absent explicit capture has no
@@ -67,10 +91,67 @@ func captureSpan(indexes []int, group int, full Span) Span {
 	return full
 }
 
-func (s Span) appendTo(dst *[]Span) {
-	if s.Start < s.End {
-		*dst = append(*dst, s)
+type spanCollector struct {
+	spans      []Span
+	values     []SpanValue
+	withValues bool
+}
+
+func (c *spanCollector) add(span Span) {
+	if span.Start < span.End {
+		c.spans = append(c.spans, span)
 	}
+}
+
+// Map only accepted captures back to the source. During detection distinct
+// captures inside one encoded segment still need distinct offsets.
+func (c *spanCollector) finishPass(first int, raw string, segments []*codec.EncodedSegment) {
+	if first == len(c.spans) || (len(segments) == 0 && !c.withValues) {
+		return
+	}
+	if len(segments) == 0 {
+		c.values = slices.Grow(c.values, len(c.spans)-first)
+		for _, capture := range c.spans[first:] {
+			c.values = append(c.values, SpanValue{Span: capture, Value: raw[capture.Start:capture.End]})
+		}
+		c.spans = c.spans[:0]
+		return
+	}
+	if c.withValues {
+		seen := make(map[SpanValue]struct{}, len(c.values)+len(c.spans)-first)
+		for _, sv := range c.values {
+			seen[sv] = struct{}{}
+		}
+		c.values = slices.Grow(c.values, len(c.spans)-first)
+		for _, capture := range c.spans[first:] {
+			start, end := codec.OriginalRange(segments, capture.Start, capture.End)
+			sv := SpanValue{Span: Span{Start: start, End: end}, Value: raw[capture.Start:capture.End]}
+			if _, dup := seen[sv]; dup {
+				continue
+			}
+			sv.Value = strings.Clone(sv.Value)
+			seen[sv] = struct{}{}
+			c.values = append(c.values, sv)
+		}
+		c.spans = c.spans[:0]
+		return
+	}
+	seen := make(map[Span]struct{}, len(c.spans))
+	for _, span := range c.spans[:first] {
+		seen[span] = struct{}{}
+	}
+	out := first
+	for _, capture := range c.spans[first:] {
+		start, end := codec.OriginalRange(segments, capture.Start, capture.End)
+		span := Span{Start: start, End: end}
+		if _, dup := seen[span]; dup {
+			continue
+		}
+		seen[span] = struct{}{}
+		c.spans[out] = span
+		out++
+	}
+	c.spans = c.spans[:out]
 }
 
 // mergeSpans returns sorted, non-overlapping intervals covering dst and src.

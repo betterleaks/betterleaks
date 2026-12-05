@@ -2,6 +2,8 @@ package redact_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -68,6 +70,8 @@ func TestOptionsAndGuards(t *testing.T) {
 	require.Error(t, err)
 	_, err = redact.New(redact.WithWorkers(-1))
 	require.Error(t, err)
+	_, err = redact.New(redact.WithMaxDecodeDepth(-1))
+	require.Error(t, err)
 	_, err = redact.New(redact.WithMinimumConfidence("bogus"))
 	require.Error(t, err)
 
@@ -96,6 +100,99 @@ func TestOptionsAndGuards(t *testing.T) {
 	require.Error(t, r.RedactSource(t.Context(), io.Discard, nil))
 }
 
+func TestDecodedCaptureSpans(t *testing.T) {
+	const value = "SENSITIVE-CREDENTIAL"
+	const plain = "key=" + value
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	cfg := &config.Config{Rules: []config.Rule{{
+		ID: "key", Regex: `key=(SENSITIVE-CREDENTIAL|PUBLIC-CREDENTIAL)`,
+		FilterExpr: `finding.secret == "PUBLIC-CREDENTIAL"`,
+	}}}
+	r, err := redact.New(redact.WithConfig(cfg), redact.WithReplacement("***"))
+	require.NoError(t, err)
+	clean := b64("key=PUBLIC-CREDENTIAL")
+	for _, tc := range []struct{ name, input, want string }{
+		{"mixed", "é " + clean + " | " + b64(plain) + " | " + plain + "\r\n", "é " + clean + " | *** | key=***\r\n"},
+		{"several hits in one blob", b64(plain + "\n" + plain), "***"},
+		{"nested", "arg=" + b64(hex.EncodeToString([]byte(plain))), "arg=***"},
+		{"encoded value only", "key=" + hex.EncodeToString([]byte(value)), "key=***"},
+		{"partly encoded value", "key=SENS%49TIVE-CREDENTIAL!", "key=***!"},
+		{"unicode", `key=SENS\u0049TIVE-CREDENTIAL!`, "key=***!"},
+		{"decoded label, plain capture", "k%2565y=" + value + " " + value, "k%2565y=*** " + value},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := r.String(tc.input)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+	shallow, err := redact.New(redact.WithConfig(cfg), redact.WithMaxDecodeDepth(1))
+	require.NoError(t, err)
+	nested := b64(hex.EncodeToString([]byte(plain)))
+	got, err := shallow.String(nested)
+	require.NoError(t, err)
+	require.Equal(t, nested, got)
+}
+
+func TestNumberedReplacements(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "first", Regex: `key=(FIRST)`, Specificity: 10},
+		{ID: "token", Regex: `key=([A-Z]+)`, FilterExpr: `finding.secret == "PUBLIC"`},
+	}}
+	r, err := redact.New(redact.WithConfig(cfg), redact.WithReplacement("<{n}/{n}>"))
+	require.NoError(t, err)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	one := b64("payload key=FIRST key=FIRST")
+	oneHex := hex.EncodeToString([]byte("payload key=FIRST"))
+	both := b64("payload key=FIRST key=SECOND")
+	input := strings.Join([]string{"key=PUBLIC", one, oneHex, "key=FI%52ST", "key=SECOND", "key=FIRST", both, both, "key=THIRD"}, " ")
+	want := "key=PUBLIC <1/1> <1/1> key=<1/1> key=<2/2> key=<1/1> <3/3> <3/3> key=<4/4>"
+	got, err := r.String(input)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	gotBytes, err := r.Bytes([]byte(input))
+	require.NoError(t, err)
+	require.Equal(t, want, string(gotBytes))
+
+	// A reusable Redactor starts a fresh table for each independent call,
+	// including streams processed concurrently.
+	for _, value := range []string{"FIRST", "SECOND", "THIRD"} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			var dst strings.Builder
+			err := r.Redact(t.Context(), &dst, strings.NewReader("key="+value))
+			require.NoError(t, err)
+			require.Equal(t, "key=<1/1>", dst.String())
+		})
+	}
+}
+
+func TestNumberedComponentsAndOverlaps(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	blob := b64("payload sec=VAL")
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "pair", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+		{ID: "left", Regex: `ABC`},
+		{ID: "right", Regex: `BCD`},
+		{ID: "rep1", Regex: `x(AAA)`},
+		{ID: "rep2", Regex: `xA(AAA)`},
+		{ID: "rep3", Regex: `y(AAA)`},
+		{ID: "dec", Regex: `sec=([A-Z]+)`},
+		{ID: "rawblob", Regex: blob},
+	}}
+	r, err := redact.New(redact.WithConfig(cfg), redact.WithReplacement("[{n}]"))
+	require.NoError(t, err)
+	// The component appears before the primary and has the same value as the
+	// second primary. Overlapping matches cover one original range, even when
+	// both captures have the same text ("AAA" in "xAAAA" != "AAA" in "yAAA").
+	// A span matched both as plaintext (rawblob) and decoded (dec=VAL) falls
+	// back to its original bytes instead of colliding with plaintext sec=VAL.
+	got, err := r.String("xAAAA yAAA ABCD part=34 key=12 key=34 ABCD sec=VAL " + blob)
+	require.NoError(t, err)
+	require.Equal(t, "x[1] y[2] [3] part=[4] key=[5] key=[4] [3] sec=[6] [7]", got)
+}
+
 func TestRequiredComponents(t *testing.T) {
 	cfg := &config.Config{Rules: []config.Rule{
 		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
@@ -103,14 +200,51 @@ func TestRequiredComponents(t *testing.T) {
 	}}
 	r, err := redact.New(redact.WithConfig(cfg))
 	require.NoError(t, err)
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	key := b64("payload key=12")
+	part := b64("payload part=34")
+	nestedKey := b64(hex.EncodeToString([]byte("payload00 key=12")))
+	nestedPart := b64(hex.EncodeToString([]byte("payload00 part=34")))
 	for input, want := range map[string]string{
-		"key=12": "key=12", "part=12": "part=12",
+		"key=12":                 "key=12",
+		"part=12":                "part=12",
+		key:                      key,
+		key + " & " + part:       "[REDACTED] & [REDACTED]",
+		key + " part=34":         "[REDACTED] part=[REDACTED]",
+		"key=12 " + part:         "key=[REDACTED] [REDACTED]",
+		"part=34 " + key:         "part=[REDACTED] [REDACTED]",
+		key + " & " + nestedPart: "[REDACTED] & [REDACTED]",
+		nestedKey + " & " + part: "[REDACTED] & [REDACTED]",
 		"key=12" + strings.Repeat(" part=34", 120): "key=[REDACTED]" + strings.Repeat(" part=[REDACTED]", 120),
 	} {
 		got, err := r.String(input)
 		require.NoError(t, err)
 		require.Equal(t, want, got)
 	}
+
+	// Windowed proximity and numbered placeholders must also work across mixed
+	// plaintext and encoded components, using original fragment offsets.
+	winCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	rn, err := redact.New(redact.WithConfig(winCfg), redact.WithReplacement("[{n}]"))
+	require.NoError(t, err)
+	got, err := rn.String(key + "\npart=34\n\n\nkey=12\n" + part + "\n\n\n" + key + "\n\n\npart=99")
+	require.NoError(t, err)
+	require.Equal(t, "[1]\npart=[2]\n\n\nkey=[1]\n[2]\n\n\n"+key+"\n\n\npart=99", got)
+
+	// Component rules with context-only or non-exhaustive keywords must still
+	// redact when their match appears in a decoded segment beside an unchanged primary.
+	kwCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Keywords: []string{"key="}, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `account[_. -]*id=(\d+)`, Keywords: []string{"account_id"}, SkipReport: true},
+	}}
+	rk, err := redact.New(redact.WithConfig(kwCfg))
+	require.NoError(t, err)
+	got, err = rk.String("key=12\n" + b64("payload account.id=99"))
+	require.NoError(t, err)
+	require.Equal(t, "key=[REDACTED]\n[REDACTED]", got)
 }
 
 func TestStream(t *testing.T) {
@@ -211,10 +345,13 @@ func TestStreamReadErrorCancelsInFlightWork(t *testing.T) {
 func TestFilterError(t *testing.T) {
 	r, err := redact.New(redact.WithConfig(&config.Config{Rules: []config.Rule{{ID: "token", Regex: "secret=([a-z]+)", FilterExpr: "int(finding.secret) > 1"}}}))
 	require.NoError(t, err)
-	got, err := r.String("secret=sensitive")
-	require.Error(t, err)
-	require.NotContains(t, err.Error(), "sensitive")
-	require.Empty(t, got)
+	const plain = "secret=sensitive"
+	for _, input := range []string{plain, base64.StdEncoding.EncodeToString([]byte(plain))} {
+		got, err := r.String(input)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "sensitive")
+		require.Empty(t, got)
+	}
 }
 
 func BenchmarkString(b *testing.B) {
@@ -236,6 +373,26 @@ func BenchmarkString(b *testing.B) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+func BenchmarkStringNumbered(b *testing.B) {
+	r, err := redact.New(redact.WithReplacement("[REDACTED_{n}]"))
+	require.NoError(b, err)
+	for _, tc := range []struct{ name, input string }{
+		{"Small", "INFO served request in 3ms"},
+		{"Clean", strings.Repeat("INFO served request in 3ms\n", 4096)},
+		{"Tokens", strings.Repeat("GITHUB_TOKEN=ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5\n", 32)}, // betterleaks:allow (synthetic benchmark token)
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.input)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := r.String(tc.input); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}
