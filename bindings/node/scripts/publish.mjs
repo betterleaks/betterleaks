@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 const registry = "https://registry.npmjs.org";
 const releaseVersion = /^2\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc\.(0|[1-9]\d*))?$/;
@@ -11,7 +11,6 @@ const compareVersions = (a, b) => a.localeCompare(b, "en", { numeric: true });
 const channelFor = version => version.includes("-rc.") ? "next" : "latest";
 
 async function readSignedPackages(directory, version) {
-  const signed = (await readFile(join(directory, "SHA256SUMS"), "utf8")).trimEnd().split("\n");
   const names = ["darwin", "linux", "win32"].flatMap(os => ["arm64", "x64"].map(cpu => `@betterleaks/cli-${os}-${cpu}`));
   // Before 2.0.0-rc.13 the addon shipped inside the CLI platform packages.
   const bundledAddon = version.startsWith("2.0.0-rc.") && compareVersions(version, "2.0.0-rc.13") < 0;
@@ -32,6 +31,7 @@ async function readSignedPackages(directory, version) {
   if (entries.length !== expected.size || entries.some(entry => !entry.isFile() || !expected.has(entry.name))) {
     throw new Error("Unexpected files in the signed release artifact");
   }
+  const signed = (await readFile(resolve(directory, "SHA256SUMS"), "utf8")).trimEnd().split("\n");
   const checksums = [];
   for (const pkg of packages) {
     const bytes = await readFile(pkg.path);
