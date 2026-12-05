@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "curl-auth-user",
 	Confidence:  "high",
 	Description: "Discovered a potential basic authorization token provided in a curl command, which could compromise the curl accessed resource.",
-	Regex:       `\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})(?:[ \t\n\r](?:-u|--user)(?:=|[ \t]{0,5})|['"](?:-u|--user)(?:=|['"],[ \t]{0,5}))("(:[^"]{3,}|[^:"]{3,}:|[^:"]{3,}:[^"]{3,})"|'([^:']{3,}:[^']{3,})'|((?:"[^"]{3,}"|'[^']{3,}'|[\w$@.-]+):(?:"[^"]{3,}"|'[^']{3,}'|[\w${}@.-]+)))(?:\s|\z|['"]?[,\]])`,
+	Regex:       `\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})(?:[ \t\n\r](?:-u|--user)(?:=|[ \t]{0,5})|['"](?:-u|--user)(?:=|['"],[ \t]{0,5}))("(:[^"]{3,}|[^:"]{3,}:|[^:"]{3,}:[^"]{3,})"|'([^:']{3,}:[^']{3,})'|((?:"[^"]{3,}"|'[^']{3,}'|[\w$@.-]+):(?:"[^"]{3,}"|'[^']{3,}'|[\w${}@.-]+))|[^:'"\s]{3,}:[^'"\s]{3,})(?:\s|\z|['"]?[,\]])`,
 	Keywords:    []string{"curl"},
 	FilterExpr:  "entropy(finding[\"secret\"]) <= 2.0\n|| matchesAny(finding[\"secret\"], [\n  `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\\*+|x+)`,\n  `['\"]?<[^>]+>['\"]?:['\"]?<[^>]+>|<[^:]+:[^>]+>['\"]?`,\n  `[^:]+:\\[[^]]+]`,\n  `['\"]?[^:]+['\"]?:['\"]?\\$(?:\\d|\\w+|\\{(?:\\d|\\w+)})['\"]?`,\n  `['\"]?\\$\\{(?:[^{}]|\\{[^}]*\\})*\\}['\"]?:['\"]?\\$\\{(?:[^{}]|\\{[^}]*\\})*\\}['\"]?`,\n  `\\$\\([^)]+\\):\\$\\([^)]+\\)`,\n  `['\"]?\\$?{{[^}]+}}['\"]?:['\"]?\\$?{{[^}]+}}['\"]?`\n])",
 	Tests: []config.RuleTest{
@@ -30,6 +30,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("python argv list", `subprocess.CalledProcessError: Command '['curl', '-fsS', '-u', 'deploy:zX7fakeQm2v9Lr', 'https://api.example.com/health']' returned non-zero exit status 22.`, `'deploy:zX7fakeQm2v9Lr'`),
 		rulebuilder.Match("json argv array", `{"cmd":["curl","-fsS","-u","deploy:zX7fakeQm2v9Lr","https://api.example.com/health"],"code":22}`, `"deploy:zX7fakeQm2v9Lr"`),
 		rulebuilder.Match("argv list, --user=", `Command '['curl', '-fsS', '--user=deploy:zX7fakeQm2v9Lr', 'https://api.example.com/health']' returned non-zero exit status 22.`, "deploy:zX7fakeQm2v9Lr"),
+		rulebuilder.Match("argv list, --user= with punctuation", `Command '['curl', '-fsS', '--user=api:d2LkV78zLx!t', 'https://api.example.com/health']' returned non-zero exit status 22.`, "api:d2LkV78zLx!t"),
+		rulebuilder.Match("json argv array, --user= with punctuation", `{"cmd":["curl","--user=api:d2LkV78zLx!t","https://api.example.com/health"],"code":22}`, "api:d2LkV78zLx!t"),
 		rulebuilder.NoMatch("argv list, env placeholders", `subprocess.run(['curl', '-u', f'{user}:{token}', url])`),
 		rulebuilder.NoMatch("json argv array, variables", `{"cmd":["curl","-u","$API_USER:$API_PASS","https://api.example.com"]}`),
 		rulebuilder.NoMatch("short", "curl -i -u 'test:test'"),
