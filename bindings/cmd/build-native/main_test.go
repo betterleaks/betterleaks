@@ -90,6 +90,7 @@ func TestCopyFileCannotTruncateItsSource(t *testing.T) {
 }
 
 func TestResolveEngineVersion(t *testing.T) {
+	t.Setenv("BETTERLEAKS_RELEASE_TAG", "")
 	if got := resolveEngineVersion(t.TempDir()); got != "dev" {
 		t.Fatalf("non-git dir: got %q, want %q", got, "dev")
 	}
@@ -144,11 +145,14 @@ func TestResolveEngineVersion(t *testing.T) {
 
 	// Commit after a clean v2.0.0 tag must report dev, never v2.0.0-1-g<sha>.
 	git("checkout", "--", "file.txt")
-	git("tag", "-d", "v2.0.0-rc.17")
 	git("tag", "v2.0.0")
-	if got := resolveEngineVersion(repo); got != "2.0.0" {
-		t.Fatalf("exact v2.0.0 tag: got %q, want %q", got, "2.0.0")
+	for _, version := range []string{"2.0.0", "2.0.0-rc.17"} {
+		t.Setenv("BETTERLEAKS_RELEASE_TAG", "v"+version)
+		if got := resolveEngineVersion(repo); got != version {
+			t.Fatalf("both tags at HEAD: got %q, want %q", got, version)
+		}
 	}
+	t.Setenv("BETTERLEAKS_RELEASE_TAG", "")
 	if err := os.WriteFile(tracked, []byte("v2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

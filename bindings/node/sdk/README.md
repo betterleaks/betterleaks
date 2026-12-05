@@ -8,8 +8,10 @@ Scan text and local files for leaked credentials from a Node.js application. npm
 mkdir secret-scanner
 cd secret-scanner
 npm init -y
-npm install @betterleaks/sdk@next
+npm install @betterleaks/sdk
 ```
+
+Use `npm install @betterleaks/sdk@next` for the release candidate, including before the first stable v2 release.
 
 Save the following as `scan.mjs`.
 
