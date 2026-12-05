@@ -1,11 +1,6 @@
 package codec
 
-import (
-	"fmt"
-)
-
-// startEnd represents the start and end of some data. It mainly exists as a
-// helper when referencing the values
+// startEnd represents the start and end of some data.
 type startEnd struct {
 	start int
 	end   int
@@ -22,9 +17,4 @@ func (s startEnd) merge(o startEnd) startEnd {
 		min(s.start, o.start),
 		max(s.end, o.end),
 	}
-}
-
-// String returns a string representation for clearer debugging
-func (s startEnd) String() string {
-	return fmt.Sprintf("[%d,%d]", s.start, s.end)
 }

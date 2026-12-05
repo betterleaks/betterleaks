@@ -61,6 +61,8 @@ func TestScanSpansOptionsAndGuards(t *testing.T) {
 	var zero scan.Scanner
 	_, err := zero.ScanSpans(t.Context(), sources.Fragment{Raw: "x"})
 	require.Error(t, err)
+	_, err = zero.ScanSpanValues(t.Context(), sources.Fragment{Raw: "x"})
+	require.Error(t, err)
 
 	cfg := &config.Config{Rules: []config.Rule{
 		{ID: "high", Regex: `HIGH`, Confidence: scan.ConfidenceHigh, Specificity: 10},
@@ -104,6 +106,18 @@ func TestScanSpansAcrossDecodedSegments(t *testing.T) {
 		values = append(values, raw[span.Start:span.End])
 	}
 	require.ElementsMatch(t, []string{value, encoded, "VISIBLE"}, values)
+
+	spanValues, err := s.ScanSpanValues(t.Context(), sources.Fragment{Raw: raw, StartLine: 17, StartColumnOffset: 42})
+	require.NoError(t, err)
+	var pairs [][2]string
+	for _, sv := range spanValues {
+		pairs = append(pairs, [2]string{raw[sv.Start:sv.End], sv.Value})
+	}
+	require.ElementsMatch(t, [][2]string{
+		{value, value},
+		{encoded, value},
+		{"VISIBLE", "VISIBLE"},
+	}, pairs)
 }
 
 func TestScanSpansComponentDeduplication(t *testing.T) {

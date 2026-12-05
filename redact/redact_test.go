@@ -143,9 +143,10 @@ func TestNumberedReplacements(t *testing.T) {
 	require.NoError(t, err)
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	one := b64("payload key=FIRST key=FIRST")
+	oneHex := hex.EncodeToString([]byte("payload key=FIRST"))
 	both := b64("payload key=FIRST key=SECOND")
-	input := strings.Join([]string{"key=PUBLIC", one, "key=SECOND", "key=FIRST", both, both, "key=THIRD"}, " ")
-	want := "key=PUBLIC <1/1> key=<2/2> key=<1/1> <3/3> <3/3> key=<4/4>"
+	input := strings.Join([]string{"key=PUBLIC", one, oneHex, "key=FI%52ST", "key=SECOND", "key=FIRST", both, both, "key=THIRD"}, " ")
+	want := "key=PUBLIC <1/1> <1/1> key=<1/1> key=<2/2> key=<1/1> <3/3> <3/3> key=<4/4>"
 	got, err := r.String(input)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -167,19 +168,29 @@ func TestNumberedReplacements(t *testing.T) {
 }
 
 func TestNumberedComponentsAndOverlaps(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	blob := b64("payload sec=VAL")
 	cfg := &config.Config{Rules: []config.Rule{
 		{ID: "pair", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
 		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
 		{ID: "left", Regex: `ABC`},
 		{ID: "right", Regex: `BCD`},
+		{ID: "rep1", Regex: `x(AAA)`},
+		{ID: "rep2", Regex: `xA(AAA)`},
+		{ID: "rep3", Regex: `y(AAA)`},
+		{ID: "dec", Regex: `sec=([A-Z]+)`},
+		{ID: "rawblob", Regex: blob},
 	}}
 	r, err := redact.New(redact.WithConfig(cfg), redact.WithReplacement("[{n}]"))
 	require.NoError(t, err)
 	// The component appears before the primary and has the same value as the
-	// second primary. Overlapping matches cover one original range.
-	got, err := r.String("ABCD part=34 key=12 key=34 ABCD")
+	// second primary. Overlapping matches cover one original range, even when
+	// both captures have the same text ("AAA" in "xAAAA" != "AAA" in "yAAA").
+	// A span matched both as plaintext (rawblob) and decoded (dec=VAL) falls
+	// back to its original bytes instead of colliding with plaintext sec=VAL.
+	got, err := r.String("xAAAA yAAA ABCD part=34 key=12 key=34 ABCD sec=VAL " + blob)
 	require.NoError(t, err)
-	require.Equal(t, "[1] part=[2] key=[3] key=[2] [1]", got)
+	require.Equal(t, "x[1] y[2] [3] part=[4] key=[5] key=[4] [3] sec=[6] [7]", got)
 }
 
 func TestRequiredComponents(t *testing.T) {
@@ -330,6 +341,26 @@ func BenchmarkString(b *testing.B) {
 						}
 					}
 				})
+			}
+		})
+	}
+}
+
+func BenchmarkStringNumbered(b *testing.B) {
+	r, err := redact.New(redact.WithReplacement("[REDACTED_{n}]"))
+	require.NoError(b, err)
+	for _, tc := range []struct{ name, input string }{
+		{"Small", "INFO served request in 3ms"},
+		{"Clean", strings.Repeat("INFO served request in 3ms\n", 4096)},
+		{"Tokens", strings.Repeat("GITHUB_TOKEN=ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5\n", 32)}, // betterleaks:allow (synthetic benchmark token)
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.input)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := r.String(tc.input); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
 	}

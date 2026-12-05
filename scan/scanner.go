@@ -571,7 +571,6 @@ ScanLoop:
 			}
 
 			lastSpecificity := 0
-			haveSpecificity := false
 			firstSpan := 0
 			if values != nil {
 				// Specificity order starts over for each decoding pass.
@@ -589,17 +588,16 @@ ScanLoop:
 					break ScanLoop
 				default:
 					if values != nil {
-						if haveSpecificity && rule.rule.Specificity < lastSpecificity && len(values.spans) > mergedCount {
+						if rule.rule.Specificity < lastSpecificity && len(values.spans) > mergedCount {
 							detection.higherSpans = mergeSpans(detection.higherSpans, values.spans[mergedCount:])
 							mergedCount = len(values.spans)
 						}
 						lastSpecificity = rule.rule.Specificity
-						haveSpecificity = true
 					}
 					// A path-only rule cannot produce a new result after decoding content
 					// or for later chunks of the same file. Keep missing attributes eligible
 					// so fragments from sources other than File retain their existing behavior.
-					if rule.regex == nil && (detection.values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
+					if rule.regex == nil && (values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
 						continue
 					}
 					if len(rule.searchAnchors) > 0 && len(candidates.windows[ruleIndex].Spans) == 0 {
@@ -927,8 +925,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		currentLine := ""
 
 		if len(segments) > 0 {
-			start, end := codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
-			matchIndex = []int{start, end}
+			matchIndex[0], matchIndex[1] = codec.OriginalRange(encodedSegments, matchIndex[0], matchIndex[1])
 			encodings, decodeDepth = codec.Decoding(segments)
 			currentLine = codec.CurrentLine(segments, currentRaw)
 		} else {

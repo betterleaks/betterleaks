@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/report"
@@ -15,6 +16,14 @@ import (
 // Span is a half-open byte range in the original fragment.
 type Span struct{ Start, End int }
 
+// SpanValue pairs an original byte range with its captured plaintext value.
+// With decoding enabled, Start and End cover the original encoded bytes while
+// Value holds the decoded secret.
+type SpanValue struct {
+	Span
+	Value string
+}
+
 // ScanSpans returns original byte ranges for values selected by content rules
 // and their components after configured filters, allow markers, and minimum confidence.
 // It preserves non-subsumed overlapping captures and omits fingerprints,
@@ -23,33 +32,37 @@ type Span struct{ Start, End int }
 // Sources remain responsible for applying their prefilter.
 // A nil or zero-value Scanner returns an error.
 func (s *Scanner) ScanSpans(ctx context.Context, fragment sources.Fragment) ([]Span, error) {
-	return s.ScanSpansWithValues(ctx, fragment, nil)
+	c, err := s.collectSpans(ctx, fragment, false)
+	return c.spans, err
 }
 
-// ScanSpansWithValues works like [Scanner.ScanSpans] and calls visit with each
-// accepted span and its captured plaintext value. Several values can map to
-// the same span. The visitor runs synchronously in the scanning worker, in
-// detection order, and may be called before a later error.
-func (s *Scanner) ScanSpansWithValues(ctx context.Context, fragment sources.Fragment, visit func(Span, string)) ([]Span, error) {
+// ScanSpanValues works like [Scanner.ScanSpans] and returns each accepted span
+// paired with its captured plaintext value.
+func (s *Scanner) ScanSpanValues(ctx context.Context, fragment sources.Fragment) ([]SpanValue, error) {
+	c, err := s.collectSpans(ctx, fragment, true)
+	return c.values, err
+}
+
+func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, withValues bool) (spanCollector, error) {
 	if s == nil || s.workerSlots == nil {
-		return nil, errors.New("scanner must be constructed with New")
+		return spanCollector{}, errors.New("scanner must be constructed with New")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := s.workerSlots.Acquire(ctx, 1); err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
 	defer s.workerSlots.Release(1)
-	values := spanCollector{visit: visit}
-	_, err := s.detect(ctx, fragment, nil, &values)
+	collector := spanCollector{withValues: withValues}
+	_, err := s.detect(ctx, fragment, nil, &collector)
 	if err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return spanCollector{}, err
 	}
-	return values.spans, nil
+	return collector, nil
 }
 
 // Keep the capture offsets in this pass's regex input until component
@@ -78,8 +91,9 @@ func captureSpan(indexes []int, group int, full Span) Span {
 }
 
 type spanCollector struct {
-	spans []Span
-	visit func(Span, string)
+	spans      []Span
+	values     []SpanValue
+	withValues bool
 }
 
 func (c *spanCollector) add(span Span) {
@@ -91,8 +105,11 @@ func (c *spanCollector) add(span Span) {
 // Map only accepted captures back to the source. During detection distinct
 // captures inside one encoded segment still need distinct offsets.
 func (c *spanCollector) finishPass(first int, raw string, segments []*codec.EncodedSegment) {
-	if len(segments) == 0 && c.visit == nil {
+	if first == len(c.spans) || (len(segments) == 0 && !c.withValues) {
 		return
+	}
+	if c.withValues {
+		c.values = slices.Grow(c.values, len(c.spans)-first)
 	}
 	for i := first; i < len(c.spans); i++ {
 		capture := c.spans[i]
@@ -101,8 +118,12 @@ func (c *spanCollector) finishPass(first int, raw string, segments []*codec.Enco
 			span.Start, span.End = codec.OriginalRange(segments, capture.Start, capture.End)
 			c.spans[i] = span
 		}
-		if c.visit != nil {
-			c.visit(span, raw[capture.Start:capture.End])
+		if c.withValues {
+			value := raw[capture.Start:capture.End]
+			if len(segments) > 0 {
+				value = strings.Clone(value)
+			}
+			c.values = append(c.values, SpanValue{Span: span, Value: value})
 		}
 	}
 }

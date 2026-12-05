@@ -8,6 +8,7 @@ package redact
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"runtime"
@@ -16,7 +17,6 @@ import (
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/config"
-	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -97,6 +97,9 @@ func WithReplacement(replacement string) Option {
 // Zero disables decoding. Redaction replaces any encoded segment containing a secret.
 func WithMaxDecodeDepth(depth int) Option {
 	return Option{apply: func(o *options) error {
+		if depth < 0 {
+			return errors.New("maximum decode depth must be non-negative")
+		}
 		o.maxDecodeDepth = depth
 		return nil
 	}}
@@ -205,8 +208,7 @@ func (r *Redactor) String(src string) (string, error) {
 // Bytes redacts one complete byte slice, including multiline matches.
 // An unchanged slice is returned directly and aliases src.
 func (r *Redactor) Bytes(src []byte) ([]byte, error) {
-	raw := string(src)
-	matches, err := r.detectSpans(context.Background(), sources.Fragment{Raw: raw})
+	matches, err := r.detectSpans(context.Background(), sources.Fragment{Raw: string(src)})
 	if err != nil {
 		return nil, err
 	}
@@ -216,9 +218,9 @@ func (r *Redactor) Bytes(src []byte) ([]byte, error) {
 	labels := r.newLabels()
 	out := make([]byte, 0, len(src))
 	last := 0
-	for _, span := range matches.spans {
+	for i, span := range matches.spans {
 		out = append(out, src[last:span.Start]...)
-		out = append(out, r.label(raw, span, matches.decoded, labels)...)
+		out = append(out, r.label(matches.keys, i, labels)...)
 		last = span.End
 	}
 	return append(out, src[last:]...), nil
@@ -231,99 +233,121 @@ func (r *Redactor) Fragment(ctx context.Context, f sources.Fragment) (string, er
 	if err != nil {
 		return "", err
 	}
+	if len(matches.spans) == 0 {
+		return f.Raw, nil
+	}
 	return r.render(f.Raw, matches, r.newLabels()), nil
 }
 
-func (r *Redactor) render(raw string, matches redactionSpans, labels map[fingerprint.Hash]string) string {
+type labelTable map[[sha256.Size]byte]string
+
+func (r *Redactor) render(raw string, matches redaction, labels labelTable) string {
 	if len(matches.spans) == 0 {
 		return raw
 	}
 	var out strings.Builder
 	out.Grow(len(raw))
 	last := 0
-	for _, span := range matches.spans {
+	for i, span := range matches.spans {
 		out.WriteString(raw[last:span.Start])
-		out.WriteString(r.label(raw, span, matches.decoded, labels))
+		out.WriteString(r.label(matches.keys, i, labels))
 		last = span.End
 	}
 	out.WriteString(raw[last:])
 	return out.String()
 }
 
-func (r *Redactor) newLabels() map[fingerprint.Hash]string {
+func (r *Redactor) newLabels() labelTable {
 	if r.numbered {
-		return make(map[fingerprint.Hash]string)
+		return make(labelTable)
 	}
 	return nil
 }
 
-func (r *Redactor) label(raw string, span scan.Span, decoded map[scan.Span]string, labels map[fingerprint.Hash]string) string {
+func (r *Redactor) label(keys [][sha256.Size]byte, i int, labels labelTable) string {
 	if labels == nil {
 		return r.replacement
 	}
-	value := decoded[span]
-	if value == "" {
-		value = raw[span.Start:span.End]
-	}
-	key := fingerprint.Sum([]byte(value))
-	if label, ok := labels[key]; ok {
+	if label, ok := labels[keys[i]]; ok {
 		return label
 	}
 	label := strings.ReplaceAll(r.replacement, "{n}", strconv.Itoa(len(labels)+1))
-	labels[key] = label
+	labels[keys[i]] = label
 	return label
 }
 
-type redactionSpans struct {
-	spans   []scan.Span
-	decoded map[scan.Span]string
+type redaction struct {
+	spans []scan.Span
+	keys  [][sha256.Size]byte // parallel to spans when Redactor.numbered is true
 }
 
-func (r *Redactor) detectSpans(ctx context.Context, f sources.Fragment) (redactionSpans, error) {
-	var matches redactionSpans
+func (r *Redactor) detectSpans(ctx context.Context, f sources.Fragment) (redaction, error) {
 	if r == nil || r.scanner == nil {
-		return matches, errors.New("redactor must be constructed with New")
+		return redaction{}, errors.New("redactor must be constructed with New")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return matches, err
+		return redaction{}, err
 	}
 	if r.skip != nil && r.skip(f.Attributes) {
-		return matches, nil
+		return redaction{}, nil
 	}
-	var visit func(scan.Span, string)
-	if r.numbered {
-		// Decoded captures live only until this fragment is written. The
-		// stream-wide label table retains only digests and rendered labels.
-		decoded := make(map[scan.Span]string)
-		matches.decoded = decoded
-		visit = func(span scan.Span, value string) {
-			if value == f.Raw[span.Start:span.End] {
-				return // Plaintext identities can be read directly from the output span.
+	if !r.numbered {
+		spans, err := r.scanner.ScanSpans(ctx, f)
+		if err != nil || len(spans) == 0 {
+			return redaction{}, err
+		}
+		slices.SortFunc(spans, func(a, b scan.Span) int { return cmp.Compare(a.Start, b.Start) })
+		merged := spans[:1]
+		for _, span := range spans[1:] {
+			if last := &merged[len(merged)-1]; span.Start < last.End {
+				last.End = max(last.End, span.End)
+			} else {
+				merged = append(merged, span)
 			}
-			if previous, ok := decoded[span]; ok && previous != value {
-				// An indivisible segment with several distinct captures uses
-				// its original bytes as the identity.
+		}
+		return redaction{spans: merged}, nil
+	}
+	matches, err := r.scanner.ScanSpanValues(ctx, f)
+	if err != nil || len(matches) == 0 {
+		return redaction{}, err
+	}
+	slices.SortFunc(matches, func(a, b scan.SpanValue) int { return cmp.Compare(a.Start, b.Start) })
+	spans := make([]scan.Span, 0, len(matches))
+	keys := make([][sha256.Size]byte, 0, len(matches))
+	for i := 0; i < len(matches); {
+		first := i
+		span := matches[i].Span
+		for i++; i < len(matches) && matches[i].Start < span.End; i++ {
+			span.End = max(span.End, matches[i].End)
+		}
+		value := ""
+		for _, m := range matches[first:i] {
+			if m.Span != span {
+				continue
+			}
+			if value == "" {
+				value = m.Value
+			} else if value != m.Value {
 				value = ""
+				break
 			}
-			decoded[span] = value
 		}
-	}
-	spans, err := r.scanner.ScanSpansWithValues(ctx, f, visit)
-	if err != nil || len(spans) == 0 {
-		return redactionSpans{}, err
-	}
-	slices.SortFunc(spans, func(a, b scan.Span) int { return cmp.Compare(a.Start, b.Start) })
-	merged := spans[:1]
-	for _, span := range spans[1:] {
-		if last := &merged[len(merged)-1]; span.Start < last.End {
-			last.End = max(last.End, span.End)
-		} else {
-			merged = append(merged, span)
+		if value == "" {
+			value = f.Raw[span.Start:span.End]
 		}
+		spans = append(spans, span)
+		keys = append(keys, hashValue(value))
 	}
-	matches.spans = merged
-	return matches, nil
+	return redaction{spans: spans, keys: keys}, nil
+}
+
+func hashValue(s string) [sha256.Size]byte {
+	var buf [256]byte
+	if len(s) <= len(buf) {
+		return sha256.Sum256(buf[:copy(buf[:], s)])
+	}
+	return sha256.Sum256([]byte(s))
 }

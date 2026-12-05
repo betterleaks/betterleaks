@@ -28,12 +28,12 @@ func Decode(data string, predecessors []*EncodedSegment) (string, []*EncodedSegm
 
 // findEncodedSegments finds the encoded segments in the data
 func findEncodedSegments(data string, predecessors []*EncodedSegment) []*EncodedSegment {
-	if len(data) == 0 {
-		return []*EncodedSegment{}
+	encodingMatches := findEncodingMatches(data)
+	if len(encodingMatches) == 0 {
+		return nil
 	}
 
 	decodedShift := 0
-	encodingMatches := findEncodingMatches(data)
 	segments := make([]*EncodedSegment, 0, len(encodingMatches))
 	for _, m := range encodingMatches {
 		encodedValue := data[m.start:m.end]

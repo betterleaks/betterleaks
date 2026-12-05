@@ -36,6 +36,9 @@ func (c *RedactCmd) Validate() error {
 	if c.Jobs < 0 {
 		return errors.New("--jobs must be non-negative")
 	}
+	if c.MaxDecodeDepth < 0 {
+		return errors.New("--max-decode-depth must be non-negative")
+	}
 	if _, err := confidence.Parse(c.Confidence); err != nil {
 		return err
 	}
