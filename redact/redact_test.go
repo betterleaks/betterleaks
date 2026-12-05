@@ -233,6 +233,18 @@ func TestRequiredComponents(t *testing.T) {
 	got, err := rn.String(key + "\npart=34\n\n\nkey=12\n" + part + "\n\n\n" + key + "\n\n\npart=99")
 	require.NoError(t, err)
 	require.Equal(t, "[1]\npart=[2]\n\n\nkey=[1]\n[2]\n\n\n"+key+"\n\n\npart=99", got)
+
+	// Component rules with context-only or non-exhaustive keywords must still
+	// redact when their match appears in a decoded segment beside an unchanged primary.
+	kwCfg := &config.Config{Rules: []config.Rule{
+		{ID: "key", Regex: `key=(\d+)`, Keywords: []string{"key="}, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `account[_. -]*id=(\d+)`, Keywords: []string{"account_id"}, SkipReport: true},
+	}}
+	rk, err := redact.New(redact.WithConfig(kwCfg))
+	require.NoError(t, err)
+	got, err = rk.String("key=12\n" + b64("payload account.id=99"))
+	require.NoError(t, err)
+	require.Equal(t, "key=[REDACTED]\n[REDACTED]", got)
 }
 
 func TestStream(t *testing.T) {

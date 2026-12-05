@@ -251,4 +251,17 @@ func TestMixedPlaintextAndEncodedComponents(t *testing.T) {
 	require.Len(t, optFindings, 1)
 	require.Len(t, optFindings[0].ComponentSets, 1)
 	assert.Equal(t, "78", optFindings[0].ComponentSets[0].Components[0].Match.Value)
+
+	// A component rule whose keywords are absent from the decoded text (such as
+	// context-only or non-exhaustive keywords like cloudflare-account-id.1 on
+	// account.id=...) must still match when assembled with an unchanged primary.
+	kwCfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Keywords: []string{"key="}, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `account[_. -]*id=(\d+)`, Keywords: []string{"account_id"}, SkipReport: true},
+	}}
+	kwScanner := mustNew(t, kwCfg, WithMaxDecodeDepth(2))
+	kwFindings := kwScanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12\n" + b64("payload account.id=99")})
+	require.Len(t, kwFindings, 1)
+	require.Len(t, kwFindings[0].ComponentSets, 1)
+	assert.Equal(t, "99", kwFindings[0].ComponentSets[0].Components[0].Match.Value)
 }
