@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/scan"
+	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/stretchr/testify/require"
 
 	"github.com/betterleaks/betterleaks/v2/config"
@@ -45,20 +47,26 @@ func TestGenericRulesDetectEscapedJSONSecrets(t *testing.T) {
 	const token = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"
 
 	cases := []struct {
-		input string
-		rule  string
+		input  string
+		rule   string
+		secret string
 	}{
-		{fmt.Sprintf("{\"password\":\"%s\"}", token), "generic-password"},
-		{fmt.Sprintf("{\"content\":\"{\\\"password\\\":\\\"%s\\\"}\"}", token), "generic-password"},
-		{fmt.Sprintf("{\"content\":\"{\\n  \\\"password\\\": \\\"%s\\\"\\n}\"}", token), "generic-password"},
-		{fmt.Sprintf("{\"api_key\":\"%s\"}", token), "generic-api-key"},
-		{fmt.Sprintf("{\"content\":\"{\\\"api_key\\\":\\\"%s\\\"}\"}", token), "generic-api-key"},
-		{fmt.Sprintf("{\"content\":\"password = '%s'\"}", token), "generic-password"},
-		{fmt.Sprintf("{\"content\":\"password = '%s'\\nnext\"}", token), "generic-password"},
+		{fmt.Sprintf("{\"password\":\"%s\"}", token), "generic-password", token},
+		{fmt.Sprintf("{\"content\":\"{\\\"password\\\":\\\"%s\\\"}\"}", token), "generic-password", token},
+		{fmt.Sprintf("{\"content\":\"{\\n  \\\"password\\\": \\\"%s\\\"\\n}\"}", token), "generic-password", token},
+		{`{"content":"{\"password\":\"hunter\\\"2secret\"}"}`, "generic-password", `hunter\\\"2secret`},
+		{fmt.Sprintf("{\"api_key\":\"%s\"}", token), "generic-api-key", token},
+		{fmt.Sprintf("{\"content\":\"{\\\"api_key\\\":\\\"%s\\\"}\"}", token), "generic-api-key", token},
+		{fmt.Sprintf("{\"content\":\"password = '%s'\"}", token), "generic-password", token},
+		{fmt.Sprintf("{\"content\":\"password = '%s'\\nnext\"}", token), "generic-password", token},
 	}
 	negativeInputs := []string{
 		"{\"password\":\"tiny\"}",
 		"{\"content\":\"{\\\"password\\\":\\\"tiny\\\"}\"}",
+		`{"content":"password = false"}`,
+		`{"content":"password = undefined"}`,
+		`{"content":"password = null"}`,
+		`{"content":"password = true"}`,
 		"{\"api_key\":\"aaaaaaaaaaaaaaaa\"}",
 		"{\"content\":\"{\\\"api_key\\\":\\\"YOUR_API_KEY\\\"}\"}",
 	}
@@ -71,13 +79,31 @@ func TestGenericRulesDetectEscapedJSONSecrets(t *testing.T) {
 		for i, tc := range cases {
 			findings := scanner.ScanString(tc.input)
 			if len(findings) != 1 {
-				t.Fatalf("expected one finding for engine %s, form %d, input %q, got %d", engine.Version(), i+1, tc.input, len(findings))
+				t.Errorf("expected one finding for engine %s, form %d, input %q, got %d", engine.Version(), i+1, tc.input, len(findings))
+				continue
 			}
 			require.Equal(t, tc.rule, findings[0].RuleID, "engine %s, form %d", engine.Version(), i+1)
-			require.Equal(t, token, findings[0].Match.Value, "engine %s, form %d", engine.Version(), i+1)
+			require.Equal(t, tc.secret, findings[0].Match.Value, "engine %s, form %d", engine.Version(), i+1)
 		}
 		for _, input := range negativeInputs {
 			require.Empty(t, scanner.ScanString(input), "engine %s, input %q", engine.Version(), input)
 		}
+	}
+}
+
+func TestGenericPasswordEscapedJSONInSourceFile(t *testing.T) {
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		t.Run(engine.Version(), func(t *testing.T) {
+			scanner, err := scan.New(testConfig(t, "generic-password", "generic-username"), scan.WithRegexEngine(engine))
+			require.NoError(t, err)
+
+			source := &sources.Reader{
+				Content:    strings.NewReader(`"{\"password\":\"hunter2\"}"`),
+				Attributes: map[string]string{sources.AttrPath: "app.js"},
+			}
+			summary, err := scanner.Scan(t.Context(), source, nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, summary.Findings)
+		})
 	}
 }
