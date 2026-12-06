@@ -15,7 +15,7 @@ const incFilePathPattern = `(?i)\.inc(?:\.(?:example|sample|template))?$`
 // Language-agnostic types (string, integer, boolean, object, etc.) are already filtered globally.
 const pascalTypeName = `(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:WideString|AnsiString|ShortString|UnicodeString|UTF8String|RawByteString|OpenString|PChar|PAnsiChar|PWideChar|PUTF8Char|OleVariant|Variant|TBytes|TStrings|TStringList|TCaption|TEdit|TObject|Cardinal|LongInt|SmallInt|ShortInt|Int64|UInt64|NativeInt|NativeUInt|LongWord|DWord|Byte|Word|Pointer|Char|AnsiChar|WideChar|TDateTime)`
 
-// Trailing tokens allowed on the same line after a single-line Pascal statement in .inc files.
+// Trailing tokens allowed on the same line after a single-line Pascal type declaration in .inc files.
 const pascalLineTailPattern = `^[ \t]*(?://.*|\{.*|\(\*.*)?\r?$`
 
 // Context markers that identify a .inc fragment as Pascal/Delphi source rather than a generic include/config file.
@@ -146,12 +146,11 @@ let isUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)` + structuredValuePrefix + `[\x22\x27\x60]` + "`" + `
 ]);
 // .inc is shared across non-code config/template formats; suppress unquoted values
-// only when the line or nearby context matches Pascal/Delphi syntax.
+// only when the line is a Pascal type declaration or nearby context matches Pascal/Delphi syntax.
 let isDelphiIncValue = isIncFile && isUnquotedAssignment && (
   (
     matchesAny(afterLines[0], [` + "`" + pascalLineTailPattern + "`" + `])
     && matchesAny(finding["match"], [
-      ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t]*:=[ \t]*[A-Za-z_][A-Za-z0-9_.()\[\]^]*[ \t]*;$` + "`" + `,
       ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t]*:[ \t]*(?i:` + pascalTypeName + `)[ \t]*;$` + "`" + `
     ])
   )
@@ -355,7 +354,7 @@ matchesAny(finding["secret"], [
 		{Name: "Delphi .dfm form component", Input: "object edtPassword: TEdit", Attributes: map[string]string{"path": "LoginForm.dfm"}, Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .dpk unquoted assignment", Input: "Password := DefaultPass;", Attributes: map[string]string{"path": "MyPackage.dpk"}, Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .inc type declaration", Input: "Password: WideString;", Attributes: map[string]string{"path": "Types.inc"}, Expect: []config.ExpectedFinding{}},
-		{Name: "Delphi .inc variable assignment", Input: "Password := edtPassword.Text;", Attributes: map[string]string{"path": "Auth.inc"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .inc variable assignment in procedure context", Input: "procedure InitAuth;\nbegin\n  Password := edtPassword.Text;\nend;", Attributes: map[string]string{"path": "Auth.inc"}, Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .inc directive context custom type", Input: "{$IFDEF UNICODE}\n  Password: TCustomSecret;\n{$ENDIF}", Attributes: map[string]string{"path": "Types.inc"}, Expect: []config.ExpectedFinding{}},
 		{Name: "Inno Setup .iss unquoted assignment", Input: "Password := WizardForm.PasswordEdit.Text;", Attributes: map[string]string{"path": "Setup.iss"}, Expect: []config.ExpectedFinding{}},
 		{Name: "Inno Setup .isl translation entry", Input: "Password=Contraseña", Attributes: map[string]string{"path": "Spanish.isl"}, Expect: []config.ExpectedFinding{}},
@@ -368,6 +367,7 @@ matchesAny(finding["secret"], [
 		{Name: "non-Delphi .inc colon password", Input: "password: hunter2", Attributes: map[string]string{"path": "settings.inc"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
 		{Name: "non-Delphi .inc semicolon non-type password", Input: "password: hunter2;", Attributes: map[string]string{"path": "settings.inc"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
 		{Name: "Makefile .inc := password without semicolon", Input: "DB_PASSWORD := hunter2", Attributes: map[string]string{"path": "vars.inc"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
+		{Name: "non-Delphi .inc semicolon := password", Input: "password := hunter2;", Attributes: map[string]string{"path": "config.inc"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
 		{Name: "non-Delphi .inc Smarty and shell context", Input: "function setup() {\n  type=object\n  # procedure for setup {$user}\n  password=abcde\n}", Attributes: map[string]string{"path": "deploy.inc"}, Expect: []config.ExpectedFinding{{Secret: "abcde"}}},
 		{
 			Name:       "non-Delphi .inc username and password pair",
@@ -375,6 +375,14 @@ matchesAny(finding["secret"], [
 			Attributes: map[string]string{"path": "db.inc"},
 			Expect: []config.ExpectedFinding{
 				{Secret: "abcde", ComponentSets: []map[string]string{{"generic-username": "alice"}}},
+			},
+		},
+		{
+			Name:       "non-Delphi .inc semicolon := username and password pair",
+			Input:      "username := alice;\npassword := hunter2;",
+			Attributes: map[string]string{"path": "db.inc"},
+			Expect: []config.ExpectedFinding{
+				{Secret: "hunter2", ComponentSets: []map[string]string{{"generic-username": "alice"}}},
 			},
 		},
 	}
@@ -409,7 +417,7 @@ let isUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[\\x22\\x27\\x60]`" + `
 ]);
 // .inc is shared across non-code config/template formats; suppress unquoted values
-// only when the line or nearby context matches Pascal/Delphi syntax.
+// only when the line is a Pascal type declaration or nearby context matches Pascal/Delphi syntax.
 let isDelphiIncValue = isIncFile && isUnquotedAssignment && (
   let raw = finding["fragment_raw"];
   let beforeLines = split(raw[
@@ -425,7 +433,6 @@ let isDelphiIncValue = isIncFile && isUnquotedAssignment && (
   (
     matchesAny(afterLines[0], [` + "`" + pascalLineTailPattern + "`" + `])
     && matchesAny(finding["match"], [
-      ` + "`" + `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t]*:=[ \t]*[A-Za-z_][A-Za-z0-9_.()\[\]^]*[ \t]*;$` + "`" + `,
       ` + "`" + `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t]*:[ \t]*(?i:` + pascalTypeName + `)[ \t]*;$` + "`" + `
     ])
   )
@@ -467,12 +474,13 @@ isUnquotedCodeValue
 		{Name: "Delphi .dfm form component", Input: "object edt_username: TEdit", Attributes: map[string]string{"path": "LoginForm.dfm"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .dpk unquoted assignment", Input: "Username := DefaultUser;", Attributes: map[string]string{"path": "MyPackage.dpk"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .inc type declaration", Input: "Username: WideString;", Attributes: map[string]string{"path": "Types.inc"}, Mode: "match", Expect: []config.ExpectedFinding{}},
-		{Name: "Delphi .inc variable assignment", Input: "Username := DefaultUser;", Attributes: map[string]string{"path": "Auth.inc"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .inc variable assignment in procedure context", Input: "procedure InitAuth;\nbegin\n  Username := DefaultUser;\nend;", Attributes: map[string]string{"path": "Auth.inc"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .inc record context custom type", Input: "type\n  TCred = record\n    Username: TCustomUser;\n  end;", Attributes: map[string]string{"path": "Types.inc"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Inno Setup .iss unquoted assignment", Input: "Username := WizardForm.UserEdit.Text;", Attributes: map[string]string{"path": "Setup.iss"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Inno Setup .isl translation entry", Input: "Username=Usuario", Attributes: map[string]string{"path": "Spanish.isl"}, Mode: "match", Expect: []config.ExpectedFinding{}},
 		{Name: "Delphi .pas quoted username literal", Input: "Username := 'alice';", Attributes: map[string]string{"path": "MainForm.pas"}, Mode: "match", Expect: []config.ExpectedFinding{{Secret: "alice"}}},
 		{Name: "Delphi .inc quoted username literal", Input: "{$IFDEF DEBUG}\n  Username := 'alice';\n{$ENDIF}", Attributes: map[string]string{"path": "Auth.inc"}, Mode: "match", Expect: []config.ExpectedFinding{{Secret: "alice"}}},
 		{Name: "non-Delphi .inc unquoted username", Input: "username=alice", Attributes: map[string]string{"path": "config.inc"}, Mode: "match", Expect: []config.ExpectedFinding{{Secret: "alice"}}},
+		{Name: "non-Delphi .inc semicolon := username", Input: "username := alice;", Attributes: map[string]string{"path": "config.inc"}, Mode: "match", Expect: []config.ExpectedFinding{{Secret: "alice"}}},
 	},
 })
