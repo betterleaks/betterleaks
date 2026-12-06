@@ -70,7 +70,9 @@ func TestGenericRulesDetectEscapedJSONSecrets(t *testing.T) {
 
 		for i, tc := range cases {
 			findings := scanner.ScanString(tc.input)
-			require.Len(t, findings, 1, "engine %s, form %d, input %q", engine.Version(), i+1, tc.input)
+			if len(findings) != 1 {
+				t.Fatalf("expected one finding for engine %s, form %d, input %q, got %d", engine.Version(), i+1, tc.input, len(findings))
+			}
 			require.Equal(t, tc.rule, findings[0].RuleID, "engine %s, form %d", engine.Version(), i+1)
 			require.Equal(t, token, findings[0].Match.Value, "engine %s, form %d", engine.Version(), i+1)
 		}
