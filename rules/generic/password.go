@@ -8,7 +8,7 @@ import (
 var _ = rulebuilder.Add(genericPassword())
 
 func genericPassword() config.Rule {
-	quotedPassword := `(?:"((?:\\.|[^"\\\r\n]){5,250})"|\\"((?:\\(?:[^"\\]|\\)|[^"\\\r\n]){5,250})\\")`
+	quotedPassword := `(?:"((?:\\.|[^"\\\r\n]){5,250})"|\\"((?:\\(?:[^"\\\r\n]|\\)|[^"\\\r\n]){5,250})\\")`
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
 	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
