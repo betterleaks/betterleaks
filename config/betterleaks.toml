@@ -4601,14 +4601,42 @@ let isInstructionalPlaceholder = matchesAny(finding["secret"], [
   `(?i)^(?:password|passwd|pwd)?[ _-]?(?:goes[ _-]?here|replace[ _-]?me|insert[ _-].*here|not[ _-]?set)$`
 ]);
 let isCodeFile = matchesAny(attributes["path"], [
-  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
+  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
+]);
+let isIncFile = matchesAny(attributes["path"], [
+  `(?i)\.inc(?:\.(?:example|sample|template))?$`
 ]);
 let isUnquotedAssignment = matchesAny(finding["match"], [
   `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[^\x22\x27\x60 \t\r\n]`
 ]) && !matchesAny(finding["match"], [
   `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)(?:(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>))?[ \t]*(?:\r?\n[ \t]*)?(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?(?:"[\w.-]+"[ \t]*:[ \t]*(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)[ \t]*,[ \t]*(?:\r?\n[ \t]*)?){1,5}?"value"[ \t]*(?:\r?\n[ \t]*)?:|(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>)){0,2})[ \t]*(?:\r?\n[ \t]*)?[\x22\x27\x60]`
 ]);
-let isUnquotedCodeValue = isCodeFile && isUnquotedAssignment;
+// .inc is shared across non-code config/template formats; suppress unquoted values
+// only when the line or nearby context matches Pascal/Delphi syntax.
+let isDelphiIncValue = isIncFile && isUnquotedAssignment && (
+  (
+    matchesAny(afterLines[0], [`^[ \t]*(?://.*|\{.*|\(\*.*)?\r?$`])
+    && matchesAny(finding["match"], [
+      `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t]*:=[ \t]*[A-Za-z_][A-Za-z0-9_.()\[\]^]*[ \t]*;$`,
+      `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t]*:[ \t]*(?i:(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:WideString|AnsiString|ShortString|UnicodeString|UTF8String|RawByteString|OpenString|PChar|PAnsiChar|PWideChar|PUTF8Char|OleVariant|Variant|TBytes|TStrings|TStringList|TCaption|TEdit|TObject|Cardinal|LongInt|SmallInt|ShortInt|Int64|UInt64|NativeInt|NativeUInt|LongWord|DWord|Byte|Word|Pointer|Char|AnsiChar|WideChar|TDateTime))[ \t]*;$`
+    ])
+  )
+  || matchesAny(nearbyContext + "\n" + finding["line"], [
+  // Pascal/Delphi compiler directives (excluding template variables like Smarty {$var}).
+  `\{\$(?:[A-Za-z][+-]|(?i:else|endif|ifend|endregion)|(?i:ifdef|ifndef|ifopt|if|elseif|define|undef|include|i|mode|modeswitch|warn|hint|message|region|apptype|scopedenums|minenumsize|align|packrecords|resource|r|link|l|description|optimization)[ \t]+[^}\r\n]+)\}`,
+  // Pascal unit/section headers and block delimiters.
+  `(?im)^[ \t]*unit[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*;`,
+  `(?im)^[ \t]*uses[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*[,;]`,
+  `(?im)^[ \t]*(?:interface|implementation|initialization|finalization|resourcestring|begin|end[;.])[ \t]*(?://.*|\{.*|\(\*.*)?\r?$`,
+  // Pascal routine, property, and structured type declarations.
+  `(?im)^[ \t]*(?:class[ \t]+)?(?:procedure|constructor|destructor)[ \t]+[A-Za-z_][A-Za-z0-9_.]*`,
+  `(?im)^[ \t]*(?:class[ \t]+)?function[ \t]+[A-Za-z_][A-Za-z0-9_.]*(?:\([^){}]*\))?[ \t]*:[ \t]*[A-Za-z_]`,
+  `(?m)^[ \t]*[TI][A-Z][A-Za-z0-9_]*[ \t]*=[ \t]*(?i:(?:packed[ \t]+)?(?:class|record|interface|object))\b`,
+  `(?im)^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(?:packed[ \t]+(?:record|object)|(?:class|interface)[ \t]*\([A-Za-z_][A-Za-z0-9_., \t]*\))`,
+  `(?im)^[ \t]*property[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:`
+])
+);
+let isUnquotedCodeValue = (isCodeFile && isUnquotedAssignment) || isDelphiIncValue;
 let isUnquotedExpression = isUnquotedAssignment && matchesAny(finding["secret"], [
   `^[A-Za-z_][A-Za-z0-9_-]*:\[[^]\r\n]+\]$`,
   `^[A-Za-z_][A-Za-z0-9_]*[)}\]]+(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)*$`
@@ -4749,13 +4777,53 @@ filter = '''
 // An unquoted value is an ambiguous scalar in configuration, but
 // not a string literal in the source languages recognized below.
 let isCodeFile = matchesAny(attributes["path"], [
-  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
+  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
 ]);
-let isUnquotedCodeValue = isCodeFile && matchesAny(finding["match"], [
+let isIncFile = matchesAny(attributes["path"], [
+  `(?i)\.inc(?:\.(?:example|sample|template))?$`
+]);
+let isUnquotedAssignment = matchesAny(finding["match"], [
   `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[^\x22\x27\x60 \t\r\n]`
 ]) && !matchesAny(finding["match"], [
   `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[\x22\x27\x60]`
 ]);
+// .inc is shared across non-code config/template formats; suppress unquoted values
+// only when the line or nearby context matches Pascal/Delphi syntax.
+let isDelphiIncValue = isIncFile && isUnquotedAssignment && (
+  let raw = finding["fragment_raw"];
+  let beforeLines = split(raw[
+    max(finding["match_start_idx"] - 8192, 0):finding["match_start_idx"]
+  ], "\n");
+  let afterLines = split(raw[
+    finding["match_end_idx"]:min(finding["match_end_idx"] + 8192, len(raw))
+  ], "\n");
+  let nearbyContext =
+    join(beforeLines[max(len(beforeLines) - 7, 0):], "\n")
+    + "\n"
+    + join(afterLines[:min(len(afterLines), 7)], "\n");
+  (
+    matchesAny(afterLines[0], [`^[ \t]*(?://.*|\{.*|\(\*.*)?\r?$`])
+    && matchesAny(finding["match"], [
+      `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t]*:=[ \t]*[A-Za-z_][A-Za-z0-9_.()\[\]^]*[ \t]*;$`,
+      `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t]*:[ \t]*(?i:(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:WideString|AnsiString|ShortString|UnicodeString|UTF8String|RawByteString|OpenString|PChar|PAnsiChar|PWideChar|PUTF8Char|OleVariant|Variant|TBytes|TStrings|TStringList|TCaption|TEdit|TObject|Cardinal|LongInt|SmallInt|ShortInt|Int64|UInt64|NativeInt|NativeUInt|LongWord|DWord|Byte|Word|Pointer|Char|AnsiChar|WideChar|TDateTime))[ \t]*;$`
+    ])
+  )
+  || matchesAny(nearbyContext + "\n" + finding["line"], [
+  // Pascal/Delphi compiler directives (excluding template variables like Smarty {$var}).
+  `\{\$(?:[A-Za-z][+-]|(?i:else|endif|ifend|endregion)|(?i:ifdef|ifndef|ifopt|if|elseif|define|undef|include|i|mode|modeswitch|warn|hint|message|region|apptype|scopedenums|minenumsize|align|packrecords|resource|r|link|l|description|optimization)[ \t]+[^}\r\n]+)\}`,
+  // Pascal unit/section headers and block delimiters.
+  `(?im)^[ \t]*unit[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*;`,
+  `(?im)^[ \t]*uses[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*[,;]`,
+  `(?im)^[ \t]*(?:interface|implementation|initialization|finalization|resourcestring|begin|end[;.])[ \t]*(?://.*|\{.*|\(\*.*)?\r?$`,
+  // Pascal routine, property, and structured type declarations.
+  `(?im)^[ \t]*(?:class[ \t]+)?(?:procedure|constructor|destructor)[ \t]+[A-Za-z_][A-Za-z0-9_.]*`,
+  `(?im)^[ \t]*(?:class[ \t]+)?function[ \t]+[A-Za-z_][A-Za-z0-9_.]*(?:\([^){}]*\))?[ \t]*:[ \t]*[A-Za-z_]`,
+  `(?m)^[ \t]*[TI][A-Z][A-Za-z0-9_]*[ \t]*=[ \t]*(?i:(?:packed[ \t]+)?(?:class|record|interface|object))\b`,
+  `(?im)^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(?:packed[ \t]+(?:record|object)|(?:class|interface)[ \t]*\([A-Za-z_][A-Za-z0-9_., \t]*\))`,
+  `(?im)^[ \t]*property[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:`
+])
+);
+let isUnquotedCodeValue = (isCodeFile && isUnquotedAssignment) || isDelphiIncValue;
 
 isUnquotedCodeValue
 || matchesAny(finding["secret"], [
