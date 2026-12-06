@@ -6,6 +6,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/betterleaks/betterleaks/v2/regexp"
+	"github.com/betterleaks/betterleaks/v2/regexp/re2"
+	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/stretchr/testify/require"
 
 	"github.com/betterleaks/betterleaks/v2/config"
@@ -36,4 +39,43 @@ func testConfig(t testing.TB, ids ...string) *config.Config {
 		cfg.Rules = append(cfg.Rules, rules[i])
 	}
 	return cfg
+}
+
+func TestGenericRulesDetectEscapedJSONSecrets(t *testing.T) {
+	const token = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"
+
+	cases := []struct {
+		input string
+		rule  string
+	}{
+		{fmt.Sprintf("{\"password\":\"%s\"}", token), "generic-password"},
+		{fmt.Sprintf("{\"content\":\"{\\\"password\\\":\\\"%s\\\"}\"}", token), "generic-password"},
+		{fmt.Sprintf("{\"content\":\"{\\n  \\\"password\\\": \\\"%s\\\"\\n}\"}", token), "generic-password"},
+		{fmt.Sprintf("{\"api_key\":\"%s\"}", token), "generic-api-key"},
+		{fmt.Sprintf("{\"content\":\"{\\\"api_key\\\":\\\"%s\\\"}\"}", token), "generic-api-key"},
+		{fmt.Sprintf("{\"content\":\"password = '%s'\"}", token), "generic-password"},
+		{fmt.Sprintf("{\"content\":\"password = '%s'\\nnext\"}", token), "generic-password"},
+	}
+	negativeInputs := []string{
+		"{\"password\":\"tiny\"}",
+		"{\"content\":\"{\\\"password\\\":\\\"tiny\\\"}\"}",
+		"{\"api_key\":\"aaaaaaaaaaaaaaaa\"}",
+		"{\"content\":\"{\\\"api_key\\\":\\\"YOUR_API_KEY\\\"}\"}",
+	}
+
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		cfg := testConfig(t, "generic-api-key", "generic-password", "generic-username")
+		scanner, err := scan.New(cfg, scan.WithRegexEngine(engine))
+		require.NoError(t, err)
+
+		for i, tc := range cases {
+			findings := scanner.ScanString(tc.input)
+			require.Len(t, findings, 1, "engine %s, form %d, input %q", engine.Version(), i+1, tc.input)
+			require.Equal(t, tc.rule, findings[0].RuleID, "engine %s, form %d", engine.Version(), i+1)
+			require.Equal(t, token, findings[0].Match.Value, "engine %s, form %d", engine.Version(), i+1)
+		}
+		for _, input := range negativeInputs {
+			require.Empty(t, scanner.ScanString(input), "engine %s, input %q", engine.Version(), input)
+		}
+	}
 }
