@@ -4601,7 +4601,7 @@ let isInstructionalPlaceholder = matchesAny(finding["secret"], [
   `(?i)^(?:password|passwd|pwd)?[ _-]?(?:goes[ _-]?here|replace[ _-]?me|insert[ _-].*here|not[ _-]?set)$`
 ]);
 let isCodeFile = matchesAny(attributes["path"], [
-  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
+  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
 ]);
 let isUnquotedAssignment = matchesAny(finding["match"], [
   `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[^\x22\x27\x60 \t\r\n]`
@@ -4749,10 +4749,12 @@ filter = '''
 // An unquoted value is an ambiguous scalar in configuration, but
 // not a string literal in the source languages recognized below.
 let isCodeFile = matchesAny(attributes["path"], [
-  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
+  `(?i)\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\.(?:example|sample|template))?$`
 ]);
 let isUnquotedCodeValue = isCodeFile && matchesAny(finding["match"], [
   `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[^\x22\x27\x60 \t\r\n]`
+]) && !matchesAny(finding["match"], [
+  `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*[\x22\x27\x60]`
 ]);
 
 isUnquotedCodeValue

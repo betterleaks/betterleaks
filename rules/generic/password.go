@@ -108,7 +108,7 @@ let isInstructionalPlaceholder = matchesAny(finding["secret"], [
   ` + "`(?i)^(?:password|passwd|pwd)?[ _-]?(?:goes[ _-]?here|replace[ _-]?me|insert[ _-].*here|not[ _-]?set)$`" + `
 ]);
 let isCodeFile = matchesAny(attributes["path"], [
-  ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
+  ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
 ]);
 let isUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
@@ -307,6 +307,18 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 32", `"generate-password": "~1.7.1"`),
 		rulebuilder.Match("true positive 30", `"db_password": "^5.2.2"`, "^5.2.2"),
 		rulebuilder.Match("true positive 31", `"@acme/password": "hunter2-prod"`, "hunter2-prod"),
+		{Name: "Delphi .pas type declaration", Input: "Password: WideString;", Attributes: map[string]string{"path": "MainForm.pas"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .pas variable assignment", Input: "Password := edtPassword.Text;", Attributes: map[string]string{"path": "MainForm.pas"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .pas short variable assignment", Input: "Password := _Pass;", Attributes: map[string]string{"path": "MainForm.pas"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .dfm form component", Input: "object edtPassword: TEdit", Attributes: map[string]string{"path": "LoginForm.dfm"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .dpk unquoted assignment", Input: "Password := DefaultPass;", Attributes: map[string]string{"path": "MyPackage.dpk"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .inc type declaration", Input: "Password: WideString;", Attributes: map[string]string{"path": "Types.inc"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Inno Setup .iss unquoted assignment", Input: "Password := WizardForm.PasswordEdit.Text;", Attributes: map[string]string{"path": "Setup.iss"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Inno Setup .isl translation entry", Input: "Password=Contraseña", Attributes: map[string]string{"path": "Spanish.isl"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi uppercase .PAS.template", Input: "Password: WideString;", Attributes: map[string]string{"path": "Auth.PAS.template"}, Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .pas quoted password literal", Input: "Password := 'hunter2';", Attributes: map[string]string{"path": "MainForm.pas"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
+		{Name: "Delphi .dfm quoted password property", Input: "  Password = 'hunter2'", Attributes: map[string]string{"path": "LoginForm.dfm"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
+		{Name: "Inno Setup .iss quoted password literal", Input: "Password := 'hunter2';", Attributes: map[string]string{"path": "Setup.iss"}, Expect: []config.ExpectedFinding{{Secret: "hunter2"}}},
 	}
 	return r
 }
@@ -328,10 +340,12 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr: `// An unquoted value is an ambiguous scalar in configuration, but
 // not a string literal in the source languages recognized below.
 let isCodeFile = matchesAny(attributes["path"], [
-  ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
+  ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|dfm|dpk|ex|exs|fs|fsx|go|gemspec|groovy|inc|isl|iss|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|pas|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
 ]);
 let isUnquotedCodeValue = isCodeFile && matchesAny(finding["match"], [
   ` + "`^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
+]) && !matchesAny(finding["match"], [
+  ` + "`^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[\\x22\\x27\\x60]`" + `
 ]);
 
 isUnquotedCodeValue
@@ -364,5 +378,12 @@ isUnquotedCodeValue
 		rulebuilder.NoMatchComponent("false positive 1", "user: me"),
 		rulebuilder.NoMatchComponent("false positive 2", "username = process.env.USERNAME"),
 		rulebuilder.NoMatchComponent("false positive 3", `username = "your_username"`),
+		{Name: "Delphi .pas type declaration", Input: "Username: WideString;", Attributes: map[string]string{"path": "MainForm.pas"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .dfm form component", Input: "object edt_username: TEdit", Attributes: map[string]string{"path": "LoginForm.dfm"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .dpk unquoted assignment", Input: "Username := DefaultUser;", Attributes: map[string]string{"path": "MyPackage.dpk"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .inc type declaration", Input: "Username: WideString;", Attributes: map[string]string{"path": "Types.inc"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Inno Setup .iss unquoted assignment", Input: "Username := WizardForm.UserEdit.Text;", Attributes: map[string]string{"path": "Setup.iss"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Inno Setup .isl translation entry", Input: "Username=Usuario", Attributes: map[string]string{"path": "Spanish.isl"}, Mode: "match", Expect: []config.ExpectedFinding{}},
+		{Name: "Delphi .pas quoted username literal", Input: "Username := 'alice';", Attributes: map[string]string{"path": "MainForm.pas"}, Mode: "match", Expect: []config.ExpectedFinding{{Secret: "alice"}}},
 	},
 })
