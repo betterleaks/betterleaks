@@ -4,11 +4,6 @@
   <img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
 </p>
 
-<p align="center">
-  <a href="https://discord.gg/GK487sK7QC"><img src="https://img.shields.io/discord/1557459104362930196?style=flat-square&amp;label=discord" alt="Join the Betterleaks Discord" /></a>
-  <a href="https://github.com/betterleaks/betterleaks/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/betterleaks/betterleaks/test.yml?branch=main&amp;style=flat-square&amp;label=build" alt="Build status on main" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
-</p>
 
 Betterleaks is a better secrets scanner. Development supported by
 <a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
@@ -49,24 +44,25 @@ REVOKED
 ### Installation
 
 ```bash
-# Package managers
-brew install betterleaks                         # Homebrew core (v1)
-brew install --cask betterleaks/tap/betterleaks  # Betterleaks tap (v1)
-npm i -g betterleaks@next                        # Betterleaks v2 release candidate
-mise use betterleaks@2.0.0-rc.16                 # Betterleaks release via mise
-sudo dnf install betterleaks                     # Fedora package (v1)
+# Package managers (choose one)
+brew install --cask betterleaks/tap/betterleaks
+npm install -g betterleaks
+pip install betterleaks-cli
+mise use betterleaks@latest
 
 # Containers
-docker pull ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16
+docker pull ghcr.io/betterleaks/betterleaks:v2
 
 # Go
-go install github.com/betterleaks/betterleaks/v2@v2.0.0-rc.16
+go install github.com/betterleaks/betterleaks/v2@latest
 
 # Source
 git clone https://github.com/betterleaks/betterleaks
 cd betterleaks
 make build
 ```
+
+
 
 ### Usage
 
@@ -80,6 +76,9 @@ betterleaks fs /path/to/target -a
 
 # Scan a git repo
 betterleaks git /path/to/repo
+
+# Scan a container image for secrets
+betterleaks container registry.example.com/team/api:1.2.3
 
 # Validate it and resolve identity and permissions
 printf '%s\n' "$GITHUB_TOKEN" | betterleaks analyze --rule github-pat
