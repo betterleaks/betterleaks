@@ -205,12 +205,16 @@ func TestPreCommitHookCommands(t *testing.T) {
 			require.True(t, ok)
 			producerArgs := strings.Fields(producer)
 			require.Equal(t, wantProducer, producerArgs)
-			// A CRLF checkout leaves a carriage return after the shell quote.
+			// A CRLF checkout leaves a carriage return after the trailing dummy $0.
 			scannerArgs = strings.TrimSuffix(scannerArgs, "\r")
 			for name, ending := range map[string]string{"LF": "", "CRLF": "\r"} {
 				t.Run(name, func(t *testing.T) {
-					args := strings.Fields(strings.TrimSuffix(strings.TrimSpace(scannerArgs+ending), "'"))
-					require.Equal(t, []string{"stdin", "--git-diff", "--redact"}, args)
+					scannerScript, dummyArg0, ok := strings.Cut(strings.TrimSpace(scannerArgs+ending), "' ")
+					require.True(t, ok)
+					require.Equal(t, "--", dummyArg0)
+					args := strings.Fields(scannerScript)
+					require.Equal(t, []string{"stdin", "--git-diff", "--redact", `"$@"`}, args)
+					args = args[:len(args)-1]
 					require.NotContains(t, args, "--validate")
 					require.NotContains(t, args, "--analyze")
 					for _, secret := range []bool{false, true} {
