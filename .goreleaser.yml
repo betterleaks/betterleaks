@@ -63,12 +63,11 @@ dockers_v2:
       "org.opencontainers.image.revision": "{{ .FullCommit }}"
 
 homebrew_casks:
-  - name: betterleaks
+  - name: 'betterleaks{{ if .Prerelease }}@next{{ end }}'
     binaries:
       - betterleaks
     homepage: "https://github.com/betterleaks/betterleaks"
     description: "Secrets scanner built on the legacy of gitleaks"
-    skip_upload: auto
     repository:
       owner: betterleaks
       name: homebrew-tap

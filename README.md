@@ -52,6 +52,7 @@ REVOKED
 # Package managers
 brew install betterleaks                         # Homebrew core (v1)
 brew install --cask betterleaks/tap/betterleaks  # Betterleaks tap (v1)
+brew install --cask betterleaks/tap/betterleaks@next  # Betterleaks v2 release candidate
 npm i -g betterleaks@next                        # Betterleaks v2 release candidate
 mise use betterleaks@2.0.0-rc.16                 # Betterleaks release via mise
 sudo dnf install betterleaks                     # Fedora package (v1)
