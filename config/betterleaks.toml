@@ -6633,7 +6633,7 @@ confidence = "high"
 keywords = ["secret"]
 filter = '''
 matchesAny(finding["secret"], [`[\w.-]+:(?:[ \t]*(?:\||>[-+]?)\s+)?[ \t]*(?:\{\{[ \t\w"|$:=,.-]+}}|""|'')`])
-|| matchesAny(finding["match"], [`(kind:(?s:.)+\n---\n(?s:.)+\bdata:|data:(?s:.)+\n---\n(?s:.)+\bkind:)`])
+|| matchesAny(finding["match"], [`(kind:(?s:.)+\n[ \t]*---[ \t]*\n(?s:.)+\bdata:|data:(?s:.)+\n[ \t]*---[ \t]*\n(?s:.)+\bkind:)`])
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
