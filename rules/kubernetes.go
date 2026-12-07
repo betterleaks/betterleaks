@@ -31,7 +31,7 @@ func kubernetesSecret() config.Rule {
 		},
 		// Kubernetes secrets are usually yaml files.
 		Path:       `(?i)\.ya?ml$`,
-		FilterExpr: "matchesAny(finding[\"secret\"], [`[\\w.-]+:(?:[ \\t]*(?:\\||>[-+]?)\\s+)?[ \\t]*(?:\\{\\{[ \\t\\w\"|$:=,.-]+}}|\"\"|'')`])\n|| matchesAny(finding[\"match\"], [`(kind:(?s:.)+\\n[ \\t]*---[ \\t]*\\n(?s:.)+\\bdata:|data:(?s:.)+\\n[ \\t]*---[ \\t]*\\n(?s:.)+\\bkind:)`])",
+		FilterExpr: "matchesAny(finding[\"secret\"], [`[\\w.-]+:(?:[ \\t]*(?:\\||>[-+]?)\\s+)?[ \\t]*(?:\\{\\{[ \\t\\w\"|$:=,.-]+}}|\"\"|'')`])\n|| matchesAny(finding[\"match\"], [`(kind:(?s:.)+\\n(?:---\\n|[ \\t]+---[ \\t]*\\r?\\n[ \\t]*(?:apiVersion|kind)[ \\t]*:)(?s:.)+\\bdata:|data:(?s:.)+\\n(?:---\\n|[ \\t]+---[ \\t]*\\r?\\n[ \\t]*(?:apiVersion|kind)[ \\t]*:)(?s:.)+\\bkind:)`])",
 	}
 	r.Tests = []config.RuleTest{
 		{
@@ -265,6 +265,14 @@ func kubernetesSecret() config.Rule {
 			Input:      "apiVersion: isindir.github.com/v1alpha3\nkind: SopsSecret\nmetadata:\n    name: app1-sopssecret\n    namespace: test\nspec:\n    suspend: false\n    secretTemplates:\n    -   name: ENC[AES256_GCM,data:W3PiZ6lD6bpfAdI=,iv:2qF98ZkchgfWF4tZo8fok6zY0ZLNRV3wFpl8n2iyC7I=,tag:FzoL+CZHkLEqfWKniRApBA==,type:str]\n        labels:\n            app: ENC[AES256_GCM,data:t9ujIQ==,iv:slZBpmKF+DOg/wVBWmq5iTqkRBZUMao0a3MdoxzJs3s=,tag:xJyhdJ4rn/cB/4mxHzmGig==,type:str]\n        stringData:\n            db-password: ENC[AES256_GCM,data:O+5l4g==,iv:c/dS4BCBMbnKsXYuzBuCuVQt8RV9bOv5HgdpL+iwmns=,tag:KkQfh6OymvCt4uC13p318g==,type:str]\nsops:\n    kms: []\n    gcp_kms: []\n    azure_kv: []\n    hc_vault: []\n    lastmodified: '2021-10-21T10:56:37Z'\n    mac: ENC[AES256_GCM,data:Tl1V1PuI5tZ0Hu3qxxzpDNeKQkuW0g/x/Mlp1yM6HaBqDr+r2FukLdYSYqjjJ3A8g+YkpvMib50M7j0V7zoX9sgCvMKEg86pRsWtThv8n/L+bsjClVTqnhJ9nfYlaPOMlvggbiMOE5hXPIuVz8WXYoVYJ2cVNCd/GfwOraUmj7I=,iv:n7HVI13okfbW3FS/ZsJ2GNmibudxc/TlkLa3umQQ+vc=,tag:R4ikep1wlxlDWlODJqFHHw==,type:str]\n    pgp:\n    -   created_at: '2021-10-21T10:56:37Z'\n        enc: |\n            -----BEGIN PGP MESSAGE-----\n\n            hQGMA3muqimBu2IIAQwAkhR19/6roLq06oaD12vqDMes3/8FweAHxa6TLKg+LRjp\n            2/ntiRJHPBP9DYYFZbkTo8lAmIdVF7KfGIqWgPm5JiNhqfVRhyGPCRgBE7+I8qH6\n            EML9Vo/76kJLHtIjs5rOg7OXgwwitaibs1q6uyVY8TuaGXYIOO1iwL9xVtbayIry\n            NMQd1tFcNb6Vb86Plqm+T1VnSOJMUvryxrLelx89UNM0ctepyVu6YY9jpBjV0QLJ\n            NqNkKAGIMv3RNa9bZHTwveo9T0oXtFnk5H33BxH0ky/DGpD+5Ch1YgbzbqVnr+Bm\n            RX0R/GRhS9IDInd+eiyVX6y3LR5di0fc8TuK43+96wTG+2+ck+lbMrkHYsL2UJNv\n            bAjlOWmIcL4UwGlEOj4EzwcEx+xP3dq57pJ+DasfNwVqps2Kk+ofodR7d6gx7ELH\n            UQmLypCtkRic9v8fVSA2vEL8hAlg9bT8tpHLhHMOwe228cL5dTzFD60RoP+ovRar\n            jIU59Pnu1bnM4pXWEVA20l4BzJ8Fd6gj3TfAg/7Mat+dnTaUwnPgRSybFn0ZZHMW\n            RJDBPkMGFfSGRDfLeD37d61mI31360/w/61LaVp1sdDYodBJCRZFA1YzbqZcxnDl\n            YRjRmpcVRnO+o72CnU/P\n            =V4l4\n            -----END PGP MESSAGE-----\n        fp: 73019E949C1D3C3D1BE8B718C7CD51A565AB592C\n    encrypted_suffix: Templates\n    version: 3.6.1",
 			Attributes: map[string]string{"path": "sopssecret.yaml"},
 			Expect:     []config.ExpectedFinding{},
+		},
+		{
+			Name:       "indented separator inside an annotation of the same Secret",
+			Input:      "apiVersion: v1\nkind: Secret\nmetadata:\n  name: example\n  annotations:\n    notes: |\n      before\n      ---\n      after\ndata:\n  credential: V2hpc3BlckluVGhlRGFyaw==\n",
+			Attributes: map[string]string{"path": "annotation-separator.yaml"},
+			Expect: []config.ExpectedFinding{
+				{Secret: "credential: V2hpc3BlckluVGhlRGFyaw=="},
+			},
 		},
 		{
 			Name:       "ExternalSecret template embedding a templated kind: Secret manifest",
