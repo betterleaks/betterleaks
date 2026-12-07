@@ -291,7 +291,9 @@ let _ = setConfidence(level);
 		rulebuilder.NoMatch("AWS idempotency client request token", `"ClientRequestToken": "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"`),
 		rulebuilder.Match("token exchange is not a WAF change token", `exchangeToken = "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"`, "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"),
 		rulebuilder.Match("S3 access key variable is not an object key", `S3_KEY = "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"`, "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"),
-		rulebuilder.Match("AWS field name inside a value", `api_key = "Xk9mP2qR7sT4vW1ChangeTokenZ3aB6cD8"`, "Xk9mP2qR7sT4vW1ChangeTokenZ3aB6cD8"),
+		rulebuilder.Match("AWS field name inside a value", `api_key = "Xk9mP2qR7sT4vW1ChangeToken=Z3aB6cD8"`, "Xk9mP2qR7sT4vW1ChangeToken=Z3aB6cD8"),
+		rulebuilder.Match("custom name ending with an AWS field name", `myS3Key = "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"`, "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"),
+		rulebuilder.NoMatch("namespaced CloudFormation S3Key", `Code.S3Key = "7c1e9a3b5d2f8e4a6b0c9d1f3e5a7b2c4d6e8f0a1b3c5d7e9f2a4b6c8d0e1f3a.zip"`),
 		rulebuilder.Match("longer name starting with an AWS field name", `S3KeySecret = "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"`, "Xk9mP2qR7sT4vW1yZ3aB6cD8eF0gH5jK"),
 	}
 	return r
