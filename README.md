@@ -1,6 +1,14 @@
 # Betterleaks
 
-<img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
+<p align="center">
+  <img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/GK487sK7QC"><img src="https://img.shields.io/discord/1557459104362930196?style=flat-square&amp;label=discord" alt="Join the Betterleaks Discord" /></a>
+  <a href="https://github.com/betterleaks/betterleaks/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/betterleaks/betterleaks/test.yml?branch=main&amp;style=flat-square&amp;label=build" alt="Build status on main" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
+</p>
 
 Betterleaks is a better secrets scanner. Development supported by
 <a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
@@ -267,3 +275,7 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 - [Siemens](https://github.com/siemens)
 - [Veridox](https://veridox.ai)
 - [Webflow](https://github.com/webflow/ctxcop)
+
+---
+
+**Join our community** [Discord](https://discord.gg/GK487sK7QC) | [X.com](https://x.com/lookatcomputer)
