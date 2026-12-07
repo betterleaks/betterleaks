@@ -94,6 +94,58 @@ func textOccurrences(fs []sources.Fragment) map[string]string {
 	return result
 }
 
+func TestSubmoduleGitStorageIsScannable(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "child-source")
+	super := filepath.Join(root, "super")
+	require.NoError(t, os.MkdirAll(child, 0700))
+	require.NoError(t, os.MkdirAll(super, 0700))
+	gitFixture(t, child, "init", "-q", "-b", "main")
+	gitFixture(t, child, "config", "user.name", "Submodule Test")
+	gitFixture(t, child, "config", "user.email", "submodule@example.test")
+	require.NoError(t, os.WriteFile(filepath.Join(child, "secret.txt"), []byte("TOKEN_SUBMODULE\n"), 0600))
+	gitFixture(t, child, "add", ".")
+	gitFixture(t, child, "commit", "-qm", "initial submodule commit")
+	gitFixture(t, super, "init", "-q", "-b", "main")
+	gitFixture(t, super, "config", "user.name", "Superproject Test")
+	gitFixture(t, super, "config", "user.email", "superproject@example.test")
+	gitFixture(t, super, "-c", "protocol.file.allow=always", "submodule", "add", child, "nested")
+	gitFixture(t, super, "commit", "-qam", "add nested submodule")
+
+	submodule := filepath.Join(super, "nested")
+	var fragments []sources.Fragment
+	err := (&Source{RepoPath: submodule}).Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
+		if err != nil {
+			return err
+		}
+		fragments = append(fragments, fragment)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected scanning a registered submodule to succeed, got error: %v", err)
+	}
+	require.Equal(t, map[string]string{"TOKEN_SUBMODULE\n": "secret.txt:1"}, textOccurrences(fragments))
+
+	linkedSuper := filepath.Join(root, "linked-super")
+	linkedWorktree := filepath.Join(root, "linked-worktree")
+	require.NoError(t, os.MkdirAll(linkedSuper, 0700))
+	gitFixture(t, linkedSuper, "init", "-q", "-b", "main")
+	gitFixture(t, linkedSuper, "config", "user.name", "Linked Superproject Test")
+	gitFixture(t, linkedSuper, "config", "user.email", "linked-superproject@example.test")
+	gitFixture(t, linkedSuper, "commit", "--allow-empty", "-qm", "initial commit")
+	gitFixture(t, linkedSuper, "worktree", "add", "-qb", "linked", linkedWorktree)
+	gitFixture(t, linkedWorktree, "-c", "protocol.file.allow=always", "submodule", "add", child, "nested")
+	gitFixture(t, linkedWorktree, "commit", "-qam", "add nested submodule")
+	linkedFragments := collect(t, &Source{RepoPath: filepath.Join(linkedWorktree, "nested")})
+	require.Equal(t, map[string]string{"TOKEN_SUBMODULE\n": "secret.txt:1"}, textOccurrences(linkedFragments))
+
+	// A reciprocal worktree pointer alone is not enough: the superproject must
+	// register this path in .gitmodules as a submodule.
+	require.NoError(t, os.WriteFile(filepath.Join(super, ".gitmodules"), []byte("[submodule \"nested\"]\n\tpath = moved\n\turl = fixture\n"), 0600))
+	_, _, err = (&Source{RepoPath: submodule}).open(t.Context())
+	require.ErrorIs(t, err, ErrExternalStore)
+}
+
 func TestSource(t *testing.T) {
 	repo := newHistory(t)
 	expected := map[string]string{"first\nTOKEN_ROOT\nlast\n": "file.txt:1", "TOKEN_CHANGED\n": "file.txt:2", "TOKEN_SIDE\n": "side.txt:1"}
