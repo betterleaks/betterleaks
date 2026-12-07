@@ -14,6 +14,19 @@ func TestRuleValidateRechecksCurrentData(t *testing.T) {
 	require.ErrorContains(t, rule.Validate(), "|id| is missing or empty")
 }
 
+func TestRuleValidateAssertsRuleIsNotNil(t *testing.T) {
+	var rule *Rule
+	require.ErrorContains(t, rule.Validate(), "rule is required")
+}
+
+func TestRuleValidateBuildsHelpfulErrorWhenMissingID(t *testing.T) {
+	rule := Rule{Description: "test-description", Regex: "test-regex", Path: "test-path"}
+	err := rule.Validate()
+	require.ErrorContains(t, err, "description: test-description")
+	require.ErrorContains(t, err, "regex: test-regex")
+	require.ErrorContains(t, err, "path: test-path")
+}
+
 func TestRuleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
