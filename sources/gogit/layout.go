@@ -178,12 +178,34 @@ func (l layout) registeredSubmodule() (string, bool) {
 	if err != nil || relativeRoot == "." || relativeRoot == ".." || strings.HasPrefix(relativeRoot, ".."+string(filepath.Separator)) {
 		return "", false
 	}
-	worktreeConfig, err := readLimited(storageFS(l.gitDir), "config", 16<<20)
+	sharedConfig, err := readLimited(storageFS(l.common), "config", 16<<20)
 	if err != nil {
 		return "", false
 	}
-	config, err := parseRepositoryConfig(worktreeConfig)
-	if err != nil || config.Raw.Section("core").Option("worktree") == "" || !samePath(resolveFrom(l.gitDir, config.Raw.Section("core").Option("worktree")), root) {
+	config, err := parseRepositoryConfig(sharedConfig)
+	if err != nil {
+		return "", false
+	}
+	worktree := config.Raw.Section("core").Option("worktree")
+	if enabled, err := parseConfigBool(config.Raw.Section("extensions").Option("worktreeconfig")); err == nil && enabled {
+		worktreeConfig, err := readLimited(storageFS(l.gitDir), "config.worktree", 16<<20)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		if err == nil {
+			overlay, err := parseRepositoryConfig(worktreeConfig)
+			if err != nil {
+				return "", false
+			}
+			core := overlay.Raw.Section("core")
+			// A present empty value overrides the shared setting too, and must
+			// not fall back to the shared path during the registration check.
+			if core.HasOption("worktree") {
+				worktree = core.Option("worktree")
+			}
+		}
+	}
+	if worktree == "" || !samePath(resolveFrom(l.gitDir, worktree), root) {
 		return "", false
 	}
 	moduleConfig, err := readLimited(storageFS(superRoot), ".gitmodules", 16<<20)
