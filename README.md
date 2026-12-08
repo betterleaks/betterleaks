@@ -277,4 +277,4 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 
 ---
 
-**Join our community** [Discord](https://discord.gg/GK487sK7QC) | [X.com](https://x.com/lookatcomputer)
+**Join our community** [Discord](https://discord.gg/VMXn6hj3bT) | [X.com](https://x.com/lookatcomputer)
