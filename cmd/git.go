@@ -81,7 +81,7 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 		runtime.fatal("unable to prepare scan", "error", err)
 		return
 	}
-	runner, err := newScanPipeline(runtime, globals, &options.ScanFlags, cfg, scan.WithIgnoredFingerprints(filters.fingerprints...))
+	runner, err := newScanPipeline(runtime, globals, &options.ScanFlags, cfg, scan.WithIgnoredFingerprints(filters.fingerprints...), scan.WithCommitCount())
 	if err != nil {
 		runtime.fatal("unable to prepare scan", "error", err)
 		return

@@ -29,6 +29,7 @@ type scannerOptions struct {
 	minimumConfidence   string
 	allowSignatures     []string
 	ignoredFingerprints []fingerprint.Hash
+	countCommits        bool
 	fingerprintKey      []byte
 	precompile          bool
 	redact              uint
@@ -82,6 +83,17 @@ func WithIgnoredFingerprints(hashes ...fingerprint.Hash) Option {
 	hashes = slices.Clone(hashes)
 	return Option{apply: func(options *scannerOptions) error {
 		options.ignoredFingerprints = append(options.ignoredFingerprints, hashes...)
+		return nil
+	}}
+}
+
+// WithCommitCount makes Scan count the distinct Git commits whose patch
+// fragments it scans, reported as ScanSummary.CommitsScanned. The count keeps
+// one entry per commit until the scan ends, so it suits a scan of one
+// repository. Without it, CommitsScanned stays zero.
+func WithCommitCount() Option {
+	return Option{apply: func(options *scannerOptions) error {
+		options.countCommits = true
 		return nil
 	}}
 }

@@ -74,7 +74,8 @@ func New(scanner *scan.Scanner, analyzer *analyze.Analyzer, options ...Option) (
 // ScanSummary describes completed discovery and provider work.
 type ScanSummary struct {
 	BytesInspected uint64
-	// CommitsScanned counts Git commits whose patches were scanned.
+	// CommitsScanned counts Git commits whose patches were scanned, when the
+	// scanner was built with scan.WithCommitCount.
 	CommitsScanned int
 	// DetectedFindings counts discoveries after local scan filtering.
 	DetectedFindings int
