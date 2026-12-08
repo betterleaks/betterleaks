@@ -344,3 +344,36 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 		}
 	})
 }
+
+func BenchmarkDecode(b *testing.B) {
+	codeLine := "func processRequest(ctx context.Context, req *http.Request) (*Response, error) { return handle(ctx, req.Header, req.URL.Path) }\n"
+	code := strings.Repeat(codeLine, (100<<10)/len(codeLine))
+	codeWithEnc := code[:50000] + "token=bG9uZ2VyLWVuY29kZWQtc2VjcmV0LXRlc3Q=\n" + code[50000:]
+
+	rng := rand.New(rand.NewPCG(7, 11))
+	binBuf := make([]byte, 100<<10)
+	for i := range binBuf {
+		binBuf[i] = byte(rng.Uint32())
+	}
+	binaryData := string(binBuf)
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"SourcePlain", code},
+		{"SourceWithB64_2Pass", codeWithEnc},
+		{"BinaryPack_2Pass", binaryData},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.data)))
+			b.ResetTimer()
+			for range b.N {
+				cur, segs := Decode(tc.data, nil)
+				if len(segs) > 0 {
+					_, _ = Decode(cur, segs)
+				}
+			}
+		})
+	}
+}

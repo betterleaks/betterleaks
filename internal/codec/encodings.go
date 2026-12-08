@@ -8,33 +8,33 @@ import (
 // Lookup tables for byte classification.
 var (
 	isHexChar    [256]bool // 0-9, A-F, a-f
-	isB64Char    [256]bool // 0-9, A-Z, a-z, _, /, +, -  (matches [\w\/+-])
+	isB64Char    [256]byte // 0-9, A-Z, a-z, _, /, +, -  (matches [\w\/+-])
 	isWhitespace [256]bool // space, tab, \n, \r, etc.
 )
 
 func init() {
 	for c := '0'; c <= '9'; c++ {
 		isHexChar[c] = true
-		isB64Char[c] = true
+		isB64Char[c] = 1
 	}
 	for c := 'A'; c <= 'F'; c++ {
 		isHexChar[c] = true
-		isB64Char[c] = true
+		isB64Char[c] = 1
 	}
 	for c := 'a'; c <= 'f'; c++ {
 		isHexChar[c] = true
-		isB64Char[c] = true
+		isB64Char[c] = 1
 	}
 	for c := 'G'; c <= 'Z'; c++ {
-		isB64Char[c] = true
+		isB64Char[c] = 1
 	}
 	for c := 'g'; c <= 'z'; c++ {
-		isB64Char[c] = true
+		isB64Char[c] = 1
 	}
-	isB64Char['_'] = true
-	isB64Char['/'] = true
-	isB64Char['+'] = true
-	isB64Char['-'] = true
+	isB64Char['_'] = 1
+	isB64Char['/'] = 1
+	isB64Char['+'] = 1
+	isB64Char['-'] = 1
 
 	isWhitespace[' '] = true
 	isWhitespace['\t'] = true
@@ -136,22 +136,32 @@ type encodingMarkers struct {
 }
 
 func (m *encodingMarkers) next(data string, from int) int {
-	if m.percent <= from {
+	if m.percent < from {
 		m.percent = len(data)
 		if j := strings.IndexByte(data[from:], '%'); j >= 0 {
 			m.percent = from + j
 		}
 	}
-	if m.backslash <= from {
+	if m.backslash < from {
 		m.backslash = len(data)
 		if j := strings.IndexByte(data[from:], '\\'); j >= 0 {
 			m.backslash = from + j
 		}
 	}
-	if m.codePoint <= from {
+	if m.codePoint < from {
 		m.codePoint = len(data)
-		if j := strings.Index(data[from:], "U+"); j >= 0 {
-			m.codePoint = from + j
+		// IndexByte uses SIMD and '+' is rarer than 'U' in source code.
+		for pos := from + 1; pos < len(data); {
+			j := strings.IndexByte(data[pos:], '+')
+			if j < 0 {
+				break
+			}
+			pos += j
+			if data[pos-1] == 'U' {
+				m.codePoint = pos - 1
+				break
+			}
+			pos++
 		}
 	}
 	return min(m.percent, m.backslash, m.codePoint)
@@ -159,30 +169,38 @@ func (m *encodingMarkers) next(data string, from int) int {
 
 // findEncodingMatches finds the encoding candidates for one decode pass.
 func findEncodingMatches(data string) []encodingMatch {
+	return appendEncodingMatches(nil, data)
+}
+
+func appendEncodingMatches(all []encodingMatch, data string) []encodingMatch {
 	n := len(data)
 	if n == 0 {
-		return nil
+		return all
 	}
 
-	var all []encodingMatch
+	baseLen := len(all)
 	i := 0
-	var markers encodingMarkers
+	markers := encodingMarkers{percent: -1, backslash: -1, codePoint: -1}
 	marker := n
 	if n >= minBase64Run {
-		marker = 0
+		marker = -1
 	}
 
 	for i < n {
-		if i >= marker {
+		if i > marker {
 			marker = markers.next(data, i)
 		}
-		// Look back from the sixteenth byte. A delimiter proves that every
+		// Look back from every sixteenth byte. A delimiter proves that every
 		// run through that delimiter is too short, and gives the next token
 		// a real boundary even if it contains a U+ sequence.
-		for marker-i >= minBase64Run {
+		seg := data[:marker]
+		for i+minBase64Run <= len(seg) {
 			j := i + minBase64Run - 1
-			for j >= i && isB64Char[data[j]] {
-				j--
+			if isB64Char[seg[j]] == 0 {
+				i = j + 1
+				continue
+			}
+			for j--; j >= i && isB64Char[seg[j]] != 0; j-- {
 			}
 			if j < i {
 				break
@@ -357,7 +375,7 @@ func findEncodingMatches(data string) []encodingMatch {
 		}
 
 		// --- Hex / Base64 runs ---
-		if isB64Char[c] {
+		if isB64Char[c] != 0 {
 			start := i
 			allHex := isHexChar[c]
 			i++
@@ -368,9 +386,9 @@ func findEncodingMatches(data string) []encodingMatch {
 					i++
 				}
 			}
-			if i < n && isB64Char[data[i]] {
+			if i < n && isB64Char[data[i]] != 0 {
 				allHex = false
-				for i < n && isB64Char[data[i]] {
+				for i < n && isB64Char[data[i]] != 0 {
 					i++
 				}
 			}
@@ -405,22 +423,23 @@ func findEncodingMatches(data string) []encodingMatch {
 		i++
 	}
 
-	totalMatches := len(all)
+	added := all[baseLen:]
+	totalMatches := len(added)
 	if totalMatches <= 1 {
 		return all
 	}
 
 	// Compact after checking neighbors; writes cannot reach an unread match.
-	filtered := all[:0]
-	for i, m := range all {
+	filtered := added[:0]
+	for i, m := range added {
 		if i > 0 {
-			prev := all[i-1]
+			prev := added[i-1]
 			if m.overlaps(prev.startEnd) && prev.encoding.precedence > m.encoding.precedence {
 				continue // skip this one
 			}
 		}
 		if i+1 < totalMatches {
-			next := all[i+1]
+			next := added[i+1]
 			if m.overlaps(next.startEnd) && next.encoding.precedence > m.encoding.precedence {
 				continue // skip this one
 			}
@@ -428,5 +447,5 @@ func findEncodingMatches(data string) []encodingMatch {
 		filtered = append(filtered, m)
 	}
 
-	return filtered
+	return all[:baseLen+len(filtered)]
 }

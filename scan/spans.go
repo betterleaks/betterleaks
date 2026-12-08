@@ -50,10 +50,10 @@ func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, w
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.workerSlots.Acquire(ctx, 1); err != nil {
+	if err := s.workerSlots.Acquire(ctx); err != nil {
 		return spanCollector{}, err
 	}
-	defer s.workerSlots.Release(1)
+	defer s.workerSlots.Release()
 	collector := spanCollector{withValues: withValues}
 	_, err := s.detect(ctx, fragment, nil, &collector)
 	if err != nil {

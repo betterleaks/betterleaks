@@ -92,10 +92,7 @@ func TestContextGuardsPreserveGeneratedMatches(t *testing.T) {
 			_, ok := narrowed.rulesBySpecificity[0].guard.(*contextGuard)
 			require.True(t, ok)
 			original := mustNew(t, isolated)
-			original.rulesBySpecificity[0].guard = nil
-			original.rulesBySpecificity[0].span = nil
-			original.rulesBySpecificity[0].searchAnchors = nil
-			clear(original.anchorRuleIndexes)
+			clearNarrowing(original)
 
 			generator, err := reggen.NewGenerator(rule.Regex)
 			require.NoError(t, err)
@@ -124,10 +121,7 @@ func TestContextGuardKeepsWindowsOfRejectedHits(t *testing.T) {
 	_, ok := narrowed.rulesBySpecificity[0].guard.(*contextGuard)
 	require.True(t, ok)
 	original := mustNew(t, cfg)
-	original.rulesBySpecificity[0].guard = nil
-	original.rulesBySpecificity[0].span = nil
-	original.rulesBySpecificity[0].searchAnchors = nil
-	clear(original.anchorRuleIndexes)
+	clearNarrowing(original)
 	for _, raw := range []string{
 		"token.production_secret=a",
 		strings.Repeat("filler\n", 100) + "token_production_secret=b\n" + strings.Repeat("x", 100),
@@ -137,4 +131,41 @@ func TestContextGuardKeepsWindowsOfRejectedHits(t *testing.T) {
 		require.Len(t, want, 1, raw)
 		require.Equal(t, want, narrowed.detectFragment(t.Context(), fragment), raw)
 	}
+}
+
+// Every default rule that uses anchor guards, literal guards, local matchers,
+// or required literals must report the exact same findings as an unnarrowed scan.
+func TestAllRuleNarrowingPreservesGeneratedMatches(t *testing.T) {
+	cfg, err := config.Default()
+	require.NoError(t, err)
+	checked := 0
+	for _, rule := range cfg.Rules {
+		if rule.Regex == "" {
+			continue
+		}
+		isolated := &config.Config{Rules: []config.Rule{{
+			ID: rule.ID, Regex: rule.Regex, Keywords: rule.Keywords, ValueGroup: rule.ValueGroup,
+		}}}
+		narrowed := mustNew(t, isolated)
+		r := &narrowed.rulesBySpecificity[0]
+		if r.anchorGuard == nil && r.literalGuard == nil && len(r.requiredExact) == 0 && len(r.requiredFolded) == 0 {
+			continue
+		}
+		checked++
+		t.Run(rule.ID, func(t *testing.T) {
+			original := mustNew(t, isolated)
+			clearNarrowing(original)
+			generator, err := reggen.NewGenerator(rule.Regex)
+			require.NoError(t, err)
+			generator.SetSeed(1)
+			for range 15 {
+				value := generator.Generate(16)
+				raw := strings.Repeat("ordinary text\n", 40) + value + "\n" + strings.Repeat("other text\n", 40) + value
+				fragment := sources.Fragment{Raw: raw, StartLine: 1}
+				require.Equal(t, original.detectFragment(t.Context(), fragment), narrowed.detectFragment(t.Context(), fragment), "generated %q", value)
+			}
+		})
+	}
+	require.NotZero(t, checked)
+	t.Logf("verified extended narrowing for %d default rules", checked)
 }
