@@ -158,12 +158,6 @@ func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) erro
 	})
 }
 
-// FragmentsOwned implements chunkpool.OwnedSource for zero-copy chunk delivery
-// directly into scan.Scanner.
-func (s *Files) FragmentsOwned(ctx context.Context, yield func(sources.Fragment, *[]byte, error) error) error {
-	return s.fragments(ctx, true, yield)
-}
-
 func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) error {
 	g, groupCtx := errgroup.WithContext(ctx)
 	// Extra readers retain buffers and decompressor workspaces while detection catches up.

@@ -27,6 +27,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/ownedsource"
 	"github.com/betterleaks/betterleaks/v2/internal/regexspan"
 	"github.com/betterleaks/betterleaks/v2/internal/ruletiming"
 	"github.com/betterleaks/betterleaks/v2/internal/tokenizer"
@@ -614,15 +615,13 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			return nil
 		}
 
-		// Concrete-type opt-in: only built-in sources that implement
-		// FragmentsOwned transfer pooled buffers directly to Scanner.run.
-		// External sources and decorators always fall through to Fragments.
-		type ownedFragmentSource interface {
-			FragmentsOwned(ctx context.Context, yield func(sources.Fragment, *[]byte, error) error) error
-		}
+		// Exact-type opt-in: only built-in concrete sources registered with
+		// ownedsource transfer pooled buffers directly to Scanner.run.
+		// External sources and decorators (including struct-embedding
+		// decorators) always fall through to source.Fragments.
 		var sourceErr error
-		if owned, ok := source.(ownedFragmentSource); ok {
-			sourceErr = owned.FragmentsOwned(runCtx, dispatch)
+		if runOwned := ownedsource.Lookup(source); runOwned != nil {
+			sourceErr = runOwned(runCtx, source, dispatch)
 		} else {
 			sourceErr = source.Fragments(runCtx, func(fragment sources.Fragment, fragmentErr error) error {
 				return dispatch(fragment, nil, fragmentErr)

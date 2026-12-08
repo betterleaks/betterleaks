@@ -13,6 +13,7 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/ownedsource"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
 	"github.com/mholt/archives"
@@ -61,19 +62,22 @@ type File struct {
 	decompressed bool
 }
 
-type ownedYieldFunc func(sources.Fragment, *[]byte, error) error
+type ownedYieldFunc = ownedsource.YieldFunc
+
+func init() {
+	ownedsource.Register(func(ctx context.Context, s *File, yield ownedsource.YieldFunc) error {
+		return s.fragments(ctx, true, yield)
+	})
+	ownedsource.Register(func(ctx context.Context, s *Files, yield ownedsource.YieldFunc) error {
+		return s.fragments(ctx, true, yield)
+	})
+}
 
 // Fragments yields fragments for the this source
 func (s *File) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
 	return s.fragments(ctx, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
 		return yield(fragment, err)
 	})
-}
-
-// FragmentsOwned implements chunkpool.OwnedSource for zero-copy chunk delivery
-// directly into scan.Scanner.
-func (s *File) FragmentsOwned(ctx context.Context, yield func(sources.Fragment, *[]byte, error) error) error {
-	return s.fragments(ctx, true, yield)
 }
 
 func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) (err error) {

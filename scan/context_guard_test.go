@@ -135,6 +135,8 @@ func TestContextGuardKeepsWindowsOfRejectedHits(t *testing.T) {
 
 // Every default rule that uses anchor guards, literal guards, local matchers,
 // or required literals must report the exact same findings as an unnarrowed scan.
+//
+//nolint:exhaustruct // Isolate the rule's regex and keywords from unrelated filters and metadata.
 func TestAllRuleNarrowingPreservesGeneratedMatches(t *testing.T) {
 	cfg, err := config.Default()
 	require.NoError(t, err)

@@ -123,7 +123,7 @@ func findEncodedSegments(data string, predecessors []*EncodedSegment) []*Encoded
 	return segments
 }
 
-// findEncodingMatchesAfterPass restricts pass 2+ discovery to lines modified by
+// appendEncodingMatchesAfterPass restricts pass 2+ discovery to lines modified by
 // predecessors. Unmodified lines already ran through findEncodingMatches in the
 // prior pass and produced no decodable segments (percent, \uXXXX, hex, and
 // base64 cannot cross '\n'; if a dirty line contains "U+" we fall back to a
@@ -136,23 +136,33 @@ func appendEncodingMatchesAfterPass(all []encodingMatch, data string, predecesso
 	var ranges [8]startEnd
 	dirty := ranges[:0]
 	dirtyBytes := 0
+	coveredEnd := 0
 	for _, p := range predecessors {
-		lo := strings.LastIndexByte(data[:p.decoded.start], '\n') + 1
+		// Predecessors are ordered. At equality the segment ends just after
+		// a newline, so decoding may also expose a token on the next line.
+		if p.decoded.end < coveredEnd {
+			continue
+		}
+		lo := coveredEnd
+		if p.decoded.start > coveredEnd {
+			lo += strings.LastIndexByte(data[coveredEnd:p.decoded.start], '\n') + 1
+		}
 		hi := n
 		if nl := strings.IndexByte(data[p.decoded.end:], '\n'); nl >= 0 {
 			hi = p.decoded.end + nl + 1
 		}
-		if len(dirty) > 0 && lo <= dirty[len(dirty)-1].end {
-			if hi > dirty[len(dirty)-1].end {
-				dirtyBytes += hi - dirty[len(dirty)-1].end
-				dirty[len(dirty)-1].end = hi
-			}
+		if len(dirty) > 0 && lo == coveredEnd {
+			dirty[len(dirty)-1].end = hi
 		} else {
 			dirty = append(dirty, startEnd{lo, hi})
-			dirtyBytes += hi - lo
 		}
+		dirtyBytes += hi - lo
 		if dirtyBytes >= n/2 {
 			return appendEncodingMatches(all, data)
+		}
+		coveredEnd = hi
+		if coveredEnd == n {
+			break
 		}
 	}
 	baseLen := len(all)

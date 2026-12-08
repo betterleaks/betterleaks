@@ -151,3 +151,106 @@ func TestDecoratorWrappingFilesGetsIndependentStrings(t *testing.T) {
 		require.True(t, wantContents[raw], "decorator retained fragment was mutated or corrupted")
 	}
 }
+
+type embeddedFilesDecorator struct {
+	*filesystem.Files
+	mu      sync.Mutex
+	visited int
+	raws    []string
+}
+
+func (d *embeddedFilesDecorator) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	return d.Files.Fragments(ctx, func(fragment sources.Fragment, err error) error {
+		if err == nil {
+			d.mu.Lock()
+			d.visited++
+			d.raws = append(d.raws, fragment.Raw)
+			d.mu.Unlock()
+			if strings.HasSuffix(fragment.Attributes[sources.AttrPath], "skip.txt") {
+				return nil
+			}
+			attrs := make(map[string]string, len(fragment.Attributes)+1)
+			for k, v := range fragment.Attributes {
+				attrs[k] = v
+			}
+			attrs["custom.tag"] = "from-embedded-decorator"
+			fragment.Attributes = attrs
+		}
+		return yield(fragment, err)
+	})
+}
+
+type embeddedFileDecorator struct {
+	*filesystem.File
+	visited int
+	raws    []string
+}
+
+func (d *embeddedFileDecorator) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	return d.File.Fragments(ctx, func(fragment sources.Fragment, err error) error {
+		if err == nil {
+			d.visited++
+			d.raws = append(d.raws, fragment.Raw)
+			fragment.Raw = strings.ReplaceAll(fragment.Raw, "tok_before123456", "tok_mutated12345")
+		}
+		return yield(fragment, err)
+	})
+}
+
+func TestEmbeddedDecoratorsDoNotBypassFragments(t *testing.T) {
+	cfg := &config.Config{
+		Rules: []config.Rule{
+			{ID: "token", Regex: `tok_[a-z0-9]{12}`, Keywords: []string{"tok_"}},
+		},
+	}
+	scanner, err := scan.New(cfg, scan.WithWorkers(4))
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	pad := strings.Repeat("filler line with ordinary source content\n", 500)
+	keepBody := pad + "keep = tok_keep12345678\n"
+	skipBody := pad + "skip = tok_skip12345678\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "keep.txt"), []byte(keepBody), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "skip.txt"), []byte(skipBody), 0o600))
+
+	filesDec := &embeddedFilesDecorator{Files: &filesystem.Files{Path: dir}}
+	var filesFindings []report.Finding
+	_, err = scanner.Scan(t.Context(), filesDec, func(f report.Finding) error {
+		filesFindings = append(filesFindings, f)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, filesDec.visited, "embedded *filesystem.Files decorator's Fragments must be called")
+	require.Len(t, filesFindings, 1, "decorator filtering of skip.txt must take effect")
+	require.Equal(t, "tok_keep12345678", filesFindings[0].Match.Value)
+	require.Equal(t, "from-embedded-decorator", filesFindings[0].Attributes["custom.tag"])
+
+	// Force chunkpool reuse and verify retained decorator strings remain intact.
+	overwriteDir := t.TempDir()
+	overwrite := strings.Repeat("YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY\n", 3000)
+	for i := range 4 {
+		require.NoError(t, os.WriteFile(filepath.Join(overwriteDir, fmt.Sprintf("ow-%d.txt", i)), []byte(overwrite), 0o600))
+	}
+	_, err = scanner.Scan(t.Context(), &filesystem.Files{Path: overwriteDir}, func(report.Finding) error { return nil })
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{keepBody, skipBody}, filesDec.raws)
+
+	// Also verify struct-embedding *filesystem.File.
+	fileBody := pad + "val = tok_before123456\n"
+	fileDec := &embeddedFileDecorator{
+		File: &filesystem.File{
+			Content: strings.NewReader(fileBody),
+			Path:    "single.txt",
+		},
+	}
+	var fileFindings []report.Finding
+	_, err = scanner.Scan(t.Context(), fileDec, func(f report.Finding) error {
+		fileFindings = append(fileFindings, f)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, fileDec.visited, "embedded *filesystem.File decorator's Fragments must be called")
+	require.Len(t, fileFindings, 1)
+	require.Equal(t, "tok_mutated12345", fileFindings[0].Match.Value)
+	require.Equal(t, []string{fileBody}, fileDec.raws)
+}

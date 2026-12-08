@@ -188,7 +188,7 @@ func TestWindows(t *testing.T) {
 		{`\A.*foo`, []string{"foo"}, strings.Repeat("filler\n", 20) + "second foo\nthird foo"},
 		{`(?m)^.*foo`, []string{"foo"}, strings.Repeat("filler\n", 20) + "line foo\nsecond foo"},
 		{`(?:[^\n]*\n){0,2}[^\n]*foo`, []string{"foo"}, "a\nb\ncfoo\n" + strings.Repeat("x\n", 20) + "y\nz\nwfoo"},
-		{`ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?`, []string{".ey"}, strings.Repeat("filler\n", 50) + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghij\n"},
+		{`ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?`, []string{".ey"}, strings.Repeat("filler\n", 50) + "ey" + strings.Repeat("a", 17) + ".ey" + strings.Repeat("b", 17) + ".abcdefghij\n"},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			if compilePattern(tc.pattern, tc.keys) == nil {

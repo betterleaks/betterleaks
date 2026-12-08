@@ -359,6 +359,7 @@ func TestFindingCollectorSkipsReportBeforeFilesOpenIt(t *testing.T) {
 	require.Empty(t, findings)
 }
 
+//nolint:exhaustruct // Only symlink traversal and the report prefilter matter to this scan.
 func TestFindingCollectorSkipsReportSymlinkAndHardLink(t *testing.T) {
 	directory := t.TempDir()
 	inputPath := filepath.Join(directory, "input.txt")
