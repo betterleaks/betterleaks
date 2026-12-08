@@ -74,6 +74,8 @@ func New(scanner *scan.Scanner, analyzer *analyze.Analyzer, options ...Option) (
 // ScanSummary describes completed discovery and provider work.
 type ScanSummary struct {
 	BytesInspected uint64
+	// CommitsScanned counts Git commits whose patches were scanned.
+	CommitsScanned int
 	// DetectedFindings counts discoveries after local scan filtering.
 	DetectedFindings int
 	// EmittedFindings counts findings delivered after status filtering.
@@ -134,6 +136,7 @@ func (p *Pipeline) Scan(ctx context.Context, source sources.Source, handler func
 		}
 	}
 	summary.BytesInspected = scanned.BytesInspected
+	summary.CommitsScanned = scanned.CommitsScanned
 	summary.DetectedFindings = scanned.Findings
 	return summary, err
 }

@@ -386,6 +386,10 @@ func (s *Scanner) tokenCounterInstance() *tokenizer.Counter {
 type ScanSummary struct {
 	// BytesInspected counts fragment bytes after source and path exclusions.
 	BytesInspected uint64
+	// CommitsScanned counts the Git commits that contributed at least one
+	// git.patch_content fragment after source and path exclusions. Commit
+	// message fragments are not counted.
+	CommitsScanned int
 	// Findings is the number of findings that passed local detection filters.
 	Findings int
 }
@@ -437,6 +441,26 @@ type scanState struct {
 	bytes       atomic.Uint64
 	summary     ScanSummary
 	ruleTimings *ruletiming.Collector
+	// commits holds the commits whose patches were scanned. Detection workers
+	// add to it concurrently.
+	commitsMu sync.Mutex
+	commits   map[string]struct{}
+}
+
+func (state *scanState) countCommit(fragment sources.Fragment) {
+	if fragment.Attr(sources.AttrResource) != sources.ResourceGitPatchContent {
+		return
+	}
+	sha := fragment.Attr(sources.AttrGitSHA)
+	if sha == "" {
+		return
+	}
+	state.commitsMu.Lock()
+	defer state.commitsMu.Unlock()
+	if state.commits == nil {
+		state.commits = make(map[string]struct{})
+	}
+	state.commits[sha] = struct{}{}
 }
 
 type fragmentResult struct {
@@ -471,6 +495,9 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			resultSlots.Release()
 		}
 		state.summary.BytesInspected = state.bytes.Load()
+		state.commitsMu.Lock()
+		state.summary.CommitsScanned = len(state.commits)
+		state.commitsMu.Unlock()
 		summary = state.summary
 	}()
 
@@ -511,6 +538,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 
 		runJob := func(job detectionJob, candidates *ruleCandidates) {
 			state.bytes.Add(uint64(len(job.fragment.Raw)))
+			state.countCommit(job.fragment)
 			findings, err := s.detectWithScratch(runCtx, job.fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
 			if job.ownedBuf != nil {
 				chunkpool.Put(job.ownedBuf)
@@ -594,6 +622,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			if ownedBuf == nil && len(fragment.Raw) <= inlineFragmentThreshold && multiProducer.Load() {
 				candidates := s.candidatePool.Get().(*ruleCandidates)
 				state.bytes.Add(uint64(len(fragment.Raw)))
+				state.countCommit(fragment)
 				findings, err := s.detectWithScratch(runCtx, fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
 				candidates.reset()
 				s.candidatePool.Put(candidates)

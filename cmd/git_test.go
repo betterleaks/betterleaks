@@ -90,6 +90,58 @@ func TestGitSkippedBlobDoesNotFailScan(t *testing.T) {
 	require.NotContains(t, stderr.String(), "ERR")
 }
 
+// The scan log reports how many commits had a patch scanned, with the
+// Gitleaks format string "%d commits scanned.". An empty commit is not
+// counted, even when its message is scanned.
+func TestGitLogsCommitsScanned(t *testing.T) {
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q", "-b", "main")
+	gitCmdT(t, repo, "config", "user.name", "Count Test")
+	gitCmdT(t, repo, "config", "user.email", "count@example.test")
+	for _, name := range []string{"one", "two", "three"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name+".txt"), []byte("SECRET_"+strings.ToUpper(name)+"\n"), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", name)
+	}
+	gitCmdT(t, repo, "commit", "-q", "--allow-empty", "-m", "SECRET_EMPTY")
+	configPath := writeTestConfig(t, "[[rules]]\nid='count-secret'\nregex='SECRET_[A-Z]+'\n")
+
+	for _, tc := range []struct {
+		name     string
+		flag     string
+		want     string
+		findings int
+	}{
+		{"default", "", "3 commits scanned.", 3},
+		{"commit messages", "--include=commit-messages", "3 commits scanned.", 4},
+		{"max commits", "--max-commits=2", "1 commits scanned.", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, stdout := newTestCLI(t)
+			var stderr bytes.Buffer
+			root.runtime.stderr = &stderr
+			args := []string{"git", repo, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			root.SetArgs(args)
+			require.NoError(t, root.Execute())
+			require.Contains(t, stderr.String(), tc.want)
+			_, findings := decodeScanJSON(t, stdout.Bytes())
+			require.Len(t, findings, tc.findings)
+		})
+	}
+
+	t.Run("filesystem", func(t *testing.T) {
+		root, _ := newTestCLI(t)
+		var stderr bytes.Buffer
+		root.runtime.stderr = &stderr
+		root.SetArgs([]string{"filesystem", repo, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		require.NotContains(t, stderr.String(), "commits scanned")
+	})
+}
+
 func TestGitFindingURLs(t *testing.T) {
 	repo := t.TempDir()
 	gitCmdT(t, repo, "init", "-q", "-b", "main")

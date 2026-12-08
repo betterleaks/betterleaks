@@ -109,6 +109,8 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}
 
+	// Same format string as the Gitleaks line.
+	runtime.Logger().Info(fmt.Sprintf("%d commits scanned.", summary.CommitsScanned))
 	findingSummaryAndExit(runtime, summary, runner.ValidationEnabled(), findings, options.ExitCode, start, err)
 }
 
