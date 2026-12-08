@@ -4,7 +4,6 @@ import (
 	"container/list"
 	"io"
 	"os"
-	"reflect"
 	"strings"
 	"sync"
 
@@ -16,7 +15,7 @@ import (
 // to traverse the same commits. Each tier favors objects that took the most
 // work to reconstruct for their size, such as the deep ends of delta chains.
 type objectCache struct {
-	large *gitobj.ObjectCache
+	large [4]*gitobj.ObjectCache
 	small [16]*gitobj.ObjectCache
 }
 
@@ -29,8 +28,22 @@ func newObjectCache(budget gitobj.FileSize) *objectCache {
 		}
 		budget -= shardSize * gitobj.FileSize(len(c.small))
 	}
-	c.large = gitobj.NewObjectCache(budget)
+	if budget >= 256<<20 {
+		shardSize := budget / gitobj.FileSize(len(c.large))
+		for i := range c.large {
+			c.large[i] = gitobj.NewObjectCache(shardSize)
+		}
+	} else {
+		c.large[0] = gitobj.NewObjectCache(budget)
+	}
 	return c
+}
+
+func (c *objectCache) largeShard(id gitobj.Hash) *gitobj.ObjectCache {
+	if c.large[1] == nil {
+		return c.large[0]
+	}
+	return c.large[int(id.Bytes()[1])%len(c.large)]
 }
 
 func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
@@ -39,7 +52,7 @@ func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
 			return o, true
 		}
 	}
-	return c.large.Get(id)
+	return c.largeShard(id).Get(id)
 }
 
 func (c *objectCache) Put(o gitobj.EncodedObject) {
@@ -51,7 +64,7 @@ func (c *objectCache) Put(o gitobj.EncodedObject) {
 		c.small[int(o.Hash().Bytes()[0])%len(c.small)].Put(o, work)
 		return
 	}
-	c.large.Put(o, work)
+	c.largeShard(o.Hash()).Put(o, work)
 }
 
 // Reconstruction work is counted in bytes copied. Inflating costs about
@@ -64,66 +77,11 @@ func (c *objectCache) Clear() {
 			s.Clear()
 		}
 	}
-	c.large.Clear()
-}
-
-// The decoded-tree budget includes entries, names, and cache overhead.
-type treeCache struct {
-	r      *repository
-	shards [4]treeCacheShard
-}
-type treeCacheShard struct {
-	mu      sync.Mutex
-	entries map[gitobj.Hash]*list.Element
-	lru     list.List
-	bytes   int
-}
-type cachedTree struct {
-	id    gitobj.Hash
-	tree  *gitobj.Tree
-	bytes int
-}
-
-func (cache *treeCache) get(id gitobj.Hash) (*gitobj.Tree, error) {
-	c := &cache.shards[int(id.Bytes()[0])%len(cache.shards)]
-	c.mu.Lock()
-	if e := c.entries[id]; e != nil {
-		c.lru.MoveToFront(e)
-		t := e.Value.(*cachedTree).tree
-		c.mu.Unlock()
-		return t, nil
+	for _, l := range c.large {
+		if l != nil {
+			l.Clear()
+		}
 	}
-	c.mu.Unlock()
-	t, err := cache.r.TreeObject(id)
-	if err != nil {
-		return nil, err
-	}
-	// Count allocated slice capacity, not only its populated entries. Go's
-	// append growth can otherwise undercharge large decoded trees substantially.
-	size := 256 + t.RawSize + cap(t.Entries)*int(reflect.TypeFor[gitobj.TreeEntry]().Size())
-	const shardBudget = (32 << 20) / len(cache.shards)
-	if size > shardBudget {
-		return t, nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[gitobj.Hash]*list.Element)
-	}
-	if e := c.entries[id]; e != nil {
-		c.lru.MoveToFront(e)
-		return e.Value.(*cachedTree).tree, nil
-	}
-	c.entries[id] = c.lru.PushFront(&cachedTree{id, t, size})
-	c.bytes += size
-	for c.bytes > shardBudget {
-		e := c.lru.Back()
-		value := e.Value.(*cachedTree)
-		delete(c.entries, value.id)
-		c.bytes -= value.bytes
-		c.lru.Remove(e)
-	}
-	return t, nil
 }
 
 // Merge commits and branch histories often compare the same pair of blobs.

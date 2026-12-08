@@ -746,7 +746,7 @@ func TestTreeExpansionBudget(t *testing.T) {
 			require.NoError(t, err)
 			defer cleanup()
 
-			changes, err := rawTreeChanges(t.Context(), &treeCache{r: repo}, &gitobj.Commit{TreeHash: id}, gitobj.ZeroHash)
+			changes, err := rawTreeChanges(t.Context(), repo, &gitobj.Commit{TreeHash: id}, gitobj.ZeroHash)
 			require.True(t, isLimit(err), "%v", err)
 			require.Empty(t, changes, "an incomplete comparison must not yield partial patches")
 		})

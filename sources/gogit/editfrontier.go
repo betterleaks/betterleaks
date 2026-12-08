@@ -20,7 +20,7 @@ func (s *editSearch) wideSplit(a, b []rune, distance int) []edit {
 	ids := make(map[rune]rune)
 	current := make([]rune, len(b))
 	for i, t := range b {
-		if i%16384 == 0 && s.expired() {
+		if i&16383 == 16383 && s.expired() {
 			return nil
 		}
 		id := ids[t]
@@ -32,7 +32,7 @@ func (s *editSearch) wideSplit(a, b []rune, distance int) []edit {
 	}
 	old := make([]rune, len(a))
 	for i, t := range a {
-		if i%16384 == 0 && s.expired() {
+		if i&16383 == 16383 && s.expired() {
 			return nil
 		}
 		old[i] = ids[t]
@@ -112,7 +112,7 @@ func (s *editSearch) lcsFrontier(a, b []rune, masks []uint64, frontier []int32) 
 		}
 		var row uint64
 		for i, id := range a {
-			if i%16384 == 0 && s.expired() {
+			if i&16383 == 16383 && s.expired() {
 				return 0
 			}
 			above := row

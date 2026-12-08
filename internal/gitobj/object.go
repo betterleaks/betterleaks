@@ -202,6 +202,46 @@ func parseType(s string) (ObjectType, error) {
 	return AnyObject, fmt.Errorf("invalid Git object type %q", s)
 }
 
+// NewTreeRef creates a lightweight Tree carrying only its object ID and reader
+// for rename detection without decoding its entry list.
+func NewTreeRef(store ObjectReader, id Hash) *Tree {
+	return &Tree{Hash: id, store: store}
+}
+
+// ParseTreeEntry decodes one raw Git tree entry from the start of raw and
+// returns the entry along with the remaining bytes.
+func ParseTreeEntry(raw string, hashSize int, sha256 bool) (TreeEntry, string, error) {
+	sp := strings.IndexByte(raw, ' ')
+	if sp < 0 {
+		return TreeEntry{}, "", errors.New("malformed Git tree mode")
+	}
+	mode := raw[:sp]
+	rest := raw[sp+1:]
+	nul := strings.IndexByte(rest, 0)
+	if nul <= 0 || len(rest)-nul-1 < hashSize {
+		return TreeEntry{}, "", errors.New("malformed Git tree entry")
+	}
+	name := rest[:nul]
+	var entryMode filemode.FileMode
+	switch mode {
+	case "100644":
+		entryMode = filemode.Regular
+	case "40000":
+		entryMode = filemode.Dir
+	case "100755":
+		entryMode = filemode.Executable
+	default:
+		n, err := strconv.ParseUint(mode, 8, 32)
+		if err != nil {
+			return TreeEntry{}, "", err
+		}
+		entryMode = canonicalMode(filemode.FileMode(n))
+	}
+	id := Hash{sha256: sha256}
+	copy(id.data[:hashSize], rest[nul+1:nul+1+hashSize])
+	return TreeEntry{Name: name, Mode: entryMode, Hash: id}, rest[nul+1+hashSize:], nil
+}
+
 func DecodeTree(store ObjectReader, o EncodedObject) (*Tree, error) {
 	if o.Type() != TreeObject {
 		return nil, ErrObjectNotFound

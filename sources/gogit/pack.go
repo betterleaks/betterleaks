@@ -140,9 +140,11 @@ var packInflaters = sync.Pool{New: func() any {
 // link. Large intermediate versions borrow ranges between checkpoints.
 func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) (*storedObject, error) {
 	type link struct {
-		id     gitobj.Hash
-		pack   *objectPack
-		offset int64
+		id         gitobj.Hash
+		pack       *objectPack
+		offset     int64
+		dataOffset int64
+		size       int64
 	}
 	var chain []link
 	var base *storedObject
@@ -161,12 +163,46 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 			base = o
 			break
 		}
-		e, err := s.inflate(p, offset, false)
-		if err != nil {
-			return nil, fmt.Errorf("pack object %s: %w", id, err)
+		var (
+			kind       gitobj.ObjectType
+			baseOffset int64
+			baseID     gitobj.Hash
+			dataOffset int64
+			size       int64
+			raw        string
+			err        error
+		)
+		if p.data != nil {
+			if offset < 12 || offset >= p.end {
+				return nil, fmt.Errorf("pack object %s: git pack offset out of bounds", id)
+			}
+			var header gitpack.Header
+			var headerLen int
+			header, headerLen, err = gitpack.ReadHeaderBytes(p.data[offset:p.end], offset, p.hashSize, s.limit)
+			if errors.Is(err, gitpack.ErrLimit) {
+				err = limitf("%s", err)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("pack object %s: %w", id, err)
+			}
+			kind, baseOffset, baseID, size = header.Type, header.BaseOffset, header.BaseID, header.Size
+			dataOffset = offset + int64(headerLen)
+			if !kind.IsDelta() {
+				raw, err = s.inflateMappedBody(p, dataOffset, size)
+				if err != nil {
+					return nil, fmt.Errorf("pack object %s: %w", id, err)
+				}
+			}
+		} else {
+			var e packEntry
+			e, err = s.inflate(p, offset, false)
+			if err != nil {
+				return nil, fmt.Errorf("pack object %s: %w", id, err)
+			}
+			kind, baseOffset, baseID, raw = e.kind, e.baseOffset, e.baseID, e.raw
 		}
-		if !e.kind.IsDelta() {
-			base = &storedObject{id: id, kind: e.kind, raw: e.raw, work: inflateWork * float64(len(e.raw))}
+		if !kind.IsDelta() {
+			base = &storedObject{id: id, kind: kind, raw: raw, work: inflateWork * float64(len(raw))}
 			s.keep(base)
 			work = base.work
 			break
@@ -174,15 +210,15 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 		if len(chain) == maxDeltaChain {
 			return nil, fmt.Errorf("git delta chain for %s exceeds %d links", chain[0].id, maxDeltaChain)
 		}
-		chain = append(chain, link{id, p, offset})
-		if e.kind == gitobj.OFSDeltaObject {
-			offset = e.baseOffset
+		chain = append(chain, link{id: id, pack: p, offset: offset, dataOffset: dataOffset, size: size})
+		if kind == gitobj.OFSDeltaObject {
+			offset = baseOffset
 			if id, err = p.index.FindHash(offset); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		id = e.baseID
+		id = baseID
 		next, nextOffset, err := s.locate(id)
 		if err != nil {
 			return nil, err
@@ -199,6 +235,12 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 	if len(chain) == 0 {
 		return base, nil
 	}
+	inflater := packInflaters.Get().(*packInflater)
+	defer func() {
+		inflater.input.Reset(nil)
+		inflater.mapped.Reset(nil)
+		packInflaters.Put(inflater)
+	}()
 	var versions gitpack.DeltaChain
 	versions.Reset(base.raw)
 	for i := len(chain) - 1; i >= 0; i-- {
@@ -211,21 +253,29 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash) 
 				continue
 			}
 		}
-		e, err := s.inflate(l.pack, l.offset, true)
+		var deltaRaw string
+		var err error
+		if l.dataOffset > 0 {
+			deltaRaw, err = s.inflateMappedBodyWith(inflater, l.pack, l.dataOffset, l.size)
+		} else {
+			var e packEntry
+			e, err = s.inflateWith(inflater, l.pack, l.offset, true)
+			deltaRaw = e.raw
+		}
 		if err != nil {
 			return nil, fmt.Errorf("pack object %s: %w", l.id, err)
 		}
 		// Materializing every large intermediate can evict the very bases
 		// neighboring commits need. Bound borrowed inputs to eight deltas.
 		checkpoint := i%8 == 0 || s.disk != nil
-		err = versions.Apply(s.ctx, e.raw, s.limit, checkpoint)
+		err = versions.Apply(s.ctx, deltaRaw, s.limit, checkpoint)
 		if errors.Is(err, gitpack.ErrLimit) {
 			err = limitf("%s", err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("delta %s: %w", l.id, err)
 		}
-		work += inflateWork * float64(len(e.raw))
+		work += inflateWork * float64(len(deltaRaw))
 		if raw, ready := versions.Text(); ready {
 			work += float64(len(raw))
 			base = &storedObject{id: l.id, kind: base.kind, raw: raw, work: work}
@@ -246,19 +296,50 @@ type packEntry struct {
 	raw        string
 }
 
+func (s *objectStorage) inflateMappedBody(p *objectPack, dataOffset, size int64) (string, error) {
+	inflater := packInflaters.Get().(*packInflater)
+	defer func() {
+		inflater.mapped.Reset(nil)
+		packInflaters.Put(inflater)
+	}()
+	return s.inflateMappedBodyWith(inflater, p, dataOffset, size)
+}
+
+func (s *objectStorage) inflateMappedBodyWith(inflater *packInflater, p *objectPack, dataOffset, size int64) (string, error) {
+	inflater.mapped.Reset(p.data[dataOffset:p.end])
+	var err error
+	if inflater.reader == nil {
+		inflater.reader, err = zlib.NewReader(&inflater.mapped)
+	} else {
+		err = inflater.reader.(zlib.Resetter).Reset(&inflater.mapped, nil)
+	}
+	if err != nil {
+		return "", err
+	}
+	raw, err := inflater.readBody(s.ctx, int(size))
+	if closeErr := inflater.reader.Close(); err == nil {
+		err = closeErr
+	}
+	return raw, err
+}
+
 // inflate reads the record at offset. A delta's instructions are inflated only
 // when deltas is set; otherwise its header is enough to find the base.
 func (s *objectStorage) inflate(p *objectPack, offset int64, deltas bool) (packEntry, error) {
-	var e packEntry
-	if offset < 12 || offset >= p.end {
-		return e, errors.New("git pack offset out of bounds")
-	}
 	inflater := packInflaters.Get().(*packInflater)
 	defer func() {
 		inflater.input.Reset(nil)
 		inflater.mapped.Reset(nil)
 		packInflaters.Put(inflater)
 	}()
+	return s.inflateWith(inflater, p, offset, deltas)
+}
+
+func (s *objectStorage) inflateWith(inflater *packInflater, p *objectPack, offset int64, deltas bool) (packEntry, error) {
+	var e packEntry
+	if offset < 12 || offset >= p.end {
+		return e, errors.New("git pack offset out of bounds")
+	}
 	var r interface {
 		io.Reader
 		io.ByteReader

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -106,7 +107,7 @@ func (p deltaProgram) walk(ctx context.Context, emit func(offset, size int, lite
 	return nil
 }
 
-func writeDeltaBytes(ctx context.Context, out *strings.Builder, data string) error {
+func writeDeltaChunked(ctx context.Context, out *strings.Builder, data string) error {
 	for len(data) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -118,8 +119,8 @@ func writeDeltaBytes(ctx context.Context, out *strings.Builder, data string) err
 	return nil
 }
 
-// ApplyDelta validates the complete instruction stream before allocating its
-// declared result, then copies directly from the immutable base and literals.
+// ApplyDelta validates the complete instruction stream before allocating large
+// outputs, then copies directly from the immutable base and literals.
 func ApplyDelta(ctx context.Context, base, delta string, limit int64) (string, error) {
 	p, err := parseDelta(len(base), delta, limit)
 	if err != nil {
@@ -129,27 +130,135 @@ func ApplyDelta(ctx context.Context, base, delta string, limit int64) (string, e
 }
 
 func (p deltaProgram) apply(ctx context.Context, base string, pieces []deltaPiece) (string, error) {
-	if err := p.walk(ctx, nil); err != nil {
-		return "", err
+	// Pre-validate large declared outputs before allocating so corrupt deltas
+	// cannot force multi-megabyte allocations.
+	if p.target > 256<<10 {
+		if err := p.walk(ctx, nil); err != nil {
+			return "", err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if p.target == 0 {
+		if len(p.code) != 0 {
+			return "", errors.New("git delta result size mismatch")
+		}
+		return "", nil
+	}
+	// strings.Builder.Grow allocates via bytealg.MakeNoZero, avoiding zeroing
+	// the entire output buffer before every byte is overwritten.
 	var out strings.Builder
 	out.Grow(p.target)
-	write := func(text string) error { return writeDeltaBytes(ctx, &out, text) }
-	err := p.walk(ctx, func(offset, size int, literal string) error {
-		if literal != "" {
-			out.WriteString(literal)
-			return nil
+	remaining := uint64(p.target)
+	code := p.code
+	hasPieces := len(pieces) != 0
+	for ops := 0; len(code) > 0; ops++ {
+		if ops&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 		}
-		if len(pieces) != 0 {
-			return visitRange(pieces, offset, size, write)
+		cmd := code[0]
+		code = code[1:]
+		if cmd&128 != 0 {
+			var offset, size uint64
+			if cmd&0x01 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				offset = uint64(code[0])
+				code = code[1:]
+			}
+			if cmd&0x02 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				offset |= uint64(code[0]) << 8
+				code = code[1:]
+			}
+			if cmd&0x04 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				offset |= uint64(code[0]) << 16
+				code = code[1:]
+			}
+			if cmd&0x08 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				offset |= uint64(code[0]) << 24
+				code = code[1:]
+			}
+			if cmd&0x10 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				size = uint64(code[0])
+				code = code[1:]
+			}
+			if cmd&0x20 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				size |= uint64(code[0]) << 8
+				code = code[1:]
+			}
+			if cmd&0x40 != 0 {
+				if len(code) == 0 {
+					return "", errors.New("truncated Git delta copy")
+				}
+				size |= uint64(code[0]) << 16
+				code = code[1:]
+			}
+			if size == 0 {
+				size = 65536
+			}
+			if size > remaining || offset > uint64(p.source) || size > uint64(p.source)-offset {
+				return "", errors.New("git delta copy out of bounds")
+			}
+			n := int(size)
+			if !hasPieces {
+				src := base[offset : offset+size]
+				if n <= 32<<10 {
+					out.WriteString(src)
+				} else if err := writeDeltaChunked(ctx, &out, src); err != nil {
+					return "", err
+				}
+			} else {
+				off := int(offset)
+				i := sort.Search(len(pieces), func(i int) bool { return pieces[i].end > off })
+				remCopy := n
+				for remCopy > 0 {
+					piece := pieces[i]
+					start := off - (piece.end - len(piece.text))
+					count := min(remCopy, len(piece.text)-start)
+					src := piece.text[start : start+count]
+					if count <= 32<<10 {
+						out.WriteString(src)
+					} else if err := writeDeltaChunked(ctx, &out, src); err != nil {
+						return "", err
+					}
+					off += count
+					remCopy -= count
+					i++
+				}
+			}
+			remaining -= size
+		} else {
+			size := uint64(cmd)
+			if size == 0 || size > uint64(len(code)) || size > remaining {
+				return "", errors.New("invalid Git delta literal")
+			}
+			n := int(size)
+			out.WriteString(code[:n])
+			code = code[n:]
+			remaining -= size
 		}
-		return write(base[offset : offset+size])
-	})
-	if err != nil {
-		return "", err
+	}
+	if remaining != 0 {
+		return "", errors.New("git delta result size mismatch")
 	}
 	return out.String(), nil
 }

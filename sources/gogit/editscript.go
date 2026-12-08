@@ -162,11 +162,14 @@ func (s *editSearch) halfMatch(text1, text2 []rune) (halfSplit, bool) {
 // halfMatchAt extends every occurrence in short of the quarter-length seed at
 // long[i:], reporting positions in long first.
 func (s *editSearch) halfMatchAt(long, short []rune, i int) (halfSplit, bool) {
+	if s.expired() {
+		return noSplit, false
+	}
 	seed := long[i : i+len(long)/4]
 	var best halfSplit
 	bestLen := 0
 	for j, matches := s.indexRunes(short, seed, 0), 0; j != -1; j, matches = s.indexRunes(short, seed, j+1), matches+1 {
-		if matches%64 == 63 && s.expired() {
+		if matches&63 == 63 && s.expired() {
 			return noSplit, false
 		}
 		// A later seed can improve the split only if there is room for a
@@ -201,30 +204,31 @@ func (s *editSearch) bisect(text1, text2 []rune, distance int) []edit {
 		return s.wideSplit(text1, text2, distance)
 	}
 	maxD := (n1 + n2 + 1) / 2
-	// Leave a sentinel on both sides of the widest frontier. A diagonal
-	// outside the previous frontier is -1, so picking the furthest reachable
-	// x also handles both ends without branches in the inner loops.
-	vOffset, vLength := maxD, 2*maxD+1
+	// Leave one sentinel past both ends of the widest frontier. Instead of
+	// filling all 2*vLength slots with -1 up front (O(n1+n2)), initialize only
+	// the two newly exposed outer sentinels per edit depth d (O(d)).
+	vOffset, vLength := maxD+1, 2*maxD+3
 	if cap(s.v) < 2*vLength {
 		s.v = make([]int32, 2*vLength)
 	}
-	v1, v2 := s.v[:vLength], s.v[vLength:2*vLength]
-	for i := range v1 {
-		v1[i] = -1
-		v2[i] = -1
-	}
-	v1[vOffset+1], v2[vOffset+1] = 0, 0
+	v1, v2 := s.v[:vLength:vLength], s.v[vLength:2*vLength:2*vLength]
+	v1[vOffset-1], v1[vOffset+1] = -1, 0
+	v2[vOffset-1], v2[vOffset+1] = -1, 0
 	delta := n1 - n2
 	// With an odd total, the forward path collides with the reverse path.
 	front := delta%2 != 0
 	// Bounds on k that keep paths inside the edit graph.
 	k1start, k1end, k2start, k2end := 0, 0, 0, 0
 	for d := range maxD {
-		if distance < 0 && d%256 == 0 && wideFrontier(d, n1, n2) {
+		if distance < 0 && d > 0 && d&255 == 0 && wideFrontier(d, n1, n2) {
 			return s.wideSplit(text1, text2, distance)
 		}
-		if d%16 == 0 && s.expired() {
+		if d&63 == 63 && s.expired() {
 			return nil
+		}
+		if d > 0 {
+			v1[vOffset-d-1] = -1
+			v1[vOffset+d+1] = -1
 		}
 		for k1 := -d + k1start; k1 <= d-k1end; k1 += 2 {
 			k1Offset := vOffset + k1
@@ -241,13 +245,17 @@ func (s *editSearch) bisect(text1, text2 []rune, distance int) []edit {
 			case y1 > n2:
 				k1start += 2
 			case front:
-				k2Offset := vOffset + delta - k1
-				if uint(k2Offset) < uint(vLength) {
-					if x1 >= n1-int(v2[k2Offset]) {
+				k2 := delta - k1
+				if k2 >= -(d-1) && k2 <= d-1 {
+					if x1 >= n1-int(v2[vOffset+k2]) {
 						return s.split(text1, text2, x1, y1, 2*d-1)
 					}
 				}
 			}
+		}
+		if d > 0 {
+			v2[vOffset-d-1] = -1
+			v2[vOffset+d+1] = -1
 		}
 		for k2 := -d + k2start; k2 <= d-k2end; k2 += 2 {
 			k2Offset := vOffset + k2
@@ -264,11 +272,10 @@ func (s *editSearch) bisect(text1, text2 []rune, distance int) []edit {
 			case y2 > n2:
 				k2start += 2
 			case !front:
-				k1Offset := vOffset + delta - k2
-				if uint(k1Offset) < uint(vLength) {
-					x1 := int(v1[k1Offset])
-					// diffmatchpatch derives y from the offset, as here.
-					y1 := vOffset + x1 - k1Offset
+				k1 := delta - k2
+				if k1 >= -d && k1 <= d {
+					x1 := int(v1[vOffset+k1])
+					y1 := x1 - k1
 					if x1 >= n1-x2 {
 						return s.split(text1, text2, x1, y1, 2*d)
 					}
@@ -295,7 +302,7 @@ func (s *editSearch) cleanupMerge(diffs []edit, text1, text2 []rune) []edit {
 	lenDelete, lenInsert := 0, 0
 	at1, at2 := 0, 0 // where diffs[pointer] begins
 	for steps := 0; pointer < len(diffs); steps++ {
-		if steps%64 == 63 && s.expired() {
+		if steps&1023 == 1023 && s.expired() {
 			return nil
 		}
 		switch n := diffs[pointer].n; diffs[pointer].op {
@@ -363,7 +370,7 @@ func (s *editSearch) cleanupMerge(diffs []edit, text1, text2 []rune) []edit {
 	changes := false
 	at1, at2 = 0, 0 // where diffs[pointer-1] begins
 	for pointer = 1; pointer < len(diffs)-1; pointer++ {
-		if pointer%64 == 63 && s.expired() {
+		if pointer&1023 == 1023 && s.expired() {
 			return nil
 		}
 		prev, cur, next := diffs[pointer-1], diffs[pointer], diffs[pointer+1]
@@ -442,8 +449,9 @@ func (s *editSearch) indexRunes(target, pattern []rune, from int) int {
 		return from
 	}
 	first := pattern[0]
-	for i := from; i <= len(target)-len(pattern); i++ {
-		if i%64 == 63 && s.expired() {
+	limit := len(target) - len(pattern)
+	for i := from; i <= limit; i++ {
+		if i&4095 == 4095 && s.expired() {
 			return -1
 		}
 		if target[i] == first && slices.Equal(target[i+1:i+len(pattern)], pattern[1:]) {
