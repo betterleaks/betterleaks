@@ -26,21 +26,25 @@ const cohereAnalyzeExpr = `let input = validation.analysis;
   "capabilities": []
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "cohere-api-token",
 	Confidence:  "medium",
 	Description: "Identified a Cohere Token, posing a risk of unauthorized access to AI services and data manipulation.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"cohere", "CO_API_KEY"}, []string{"cohere", "co_api_key"}, []string{"api_key", "key", "token"}, `[a-zA-Z0-9]{40}`),
 	Keywords: []string{
 		"cohere",
 		"co_api_key",
 	},
 	ValidateExpr: cohereValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"cohere", "co_api_key"}, []string{"api_key", "key", "token"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	AnalyzeExpr:  cohereAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `cohere_api_token = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"`, "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),
 		rulebuilder.Match("https://github.com/cohere-ai/cohere-go/blob/abe8044073ed498ffbb206a602d03c2414b64512/client/client.go#L38C30-L38C40", "export CO_API_KEY=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k", "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),
 		rulebuilder.NoMatch("false positive 1", "CO_API_KEY=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"cohere", "CO_API_KEY"},
+	Owners:  []string{"cohere", "co_api_key"},
+	Fields:  []string{"api_key", "key", "token"},
+	Pattern: `[a-zA-Z0-9]{40}`,
+}))

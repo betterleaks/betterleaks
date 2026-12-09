@@ -119,18 +119,21 @@ let member = type(body?._member) == "map" && body._member?._id == input["member_
   "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "launchdarkly-access-token",
 	Confidence:  "high",
 	Description: "Uncovered a Launchdarkly Access Token, potentially compromising feature flag management and application functionality.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"launchdarkly"}, []string{"launchdarkly"}, []string{"sdk_key", "api_key", "access_token", "token"}, `(?i)[a-z0-9=_\-]{40}`),
 	Keywords: []string{
 		"launchdarkly",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"launchdarkly"}, []string{"sdk_key", "api_key", "access_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	ValidateExpr: launchdarklyValidateExpr,
 	AnalyzeExpr:  launchdarklyAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `launchdarklyToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"launchdarkly"},
+	Fields:  []string{"sdk_key", "api_key", "access_token", "token"},
+	Pattern: `(?i)[a-z0-9=_\-]{40}`,
+}))

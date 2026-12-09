@@ -5,11 +5,10 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "zai-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Z.ai API key, which may expose GLM model access and usage to unauthorized parties.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"zai", "z_ai", `z\.ai`, "glm", "zlm"}, []string{"zai", "z_ai", "z.ai", "glm", "zlm"}, []string{"api_key"}, `(?i)[a-f0-9]{32}\.[a-z0-9]{16}`),
 	Keywords:    []string{"zai", "z_ai", "z.ai", "glm", "zlm"},
 	ValidateExpr: `let r = http.post("https://api.z.ai/api/paas/v4/tokenizer", {
     "Authorization": "Bearer " + finding["secret"],
@@ -28,8 +27,13 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"zai", "z_ai", "z.ai", "glm", "zlm"}, []string{"api_key"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: `entropy(finding["secret"]) <= 3.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `zaiToken = "cbe5985d07804065b46efaf1daa82834.ZLV4IOHGbEEHPDt5"`, "cbe5985d07804065b46efaf1daa82834.ZLV4IOHGbEEHPDt5"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"zai", "z_ai", `z\.ai`, "glm", "zlm"},
+	Owners:  []string{"zai", "z_ai", "z.ai", "glm", "zlm"},
+	Fields:  []string{"api_key"},
+	Pattern: `(?i)[a-f0-9]{32}\.[a-z0-9]{16}`,
+}))

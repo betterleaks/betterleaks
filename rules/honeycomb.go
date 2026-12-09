@@ -52,17 +52,20 @@ let can_write = any([
   "capabilities": analysis.capabilities({"read": can_read, "write": can_write})
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:           "honeycomb-api-key",
 	Confidence:   "medium",
 	Description:  "Detected a Honeycomb API key, which may expose Honeycomb telemetry and environment data.",
-	Regex:        rulebuilder.ScopedAssignment([]string{"honeycomb"}, []string{"honeycomb"}, []string{"api_key", "write_key", "key"}, `(?i)(?:[a-f0-9]{32}|[a-z0-9]{22})`),
 	Keywords:     []string{"honeycomb"},
 	ValidateExpr: honeycombValidateExpr,
 	AnalyzeExpr:  honeycombAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"honeycomb"}, []string{"api_key", "write_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "honeycomb_secret_key=8f14e45fceea167a5a36dedd4bea2543", "8f14e45fceea167a5a36dedd4bea2543"),
 		rulebuilder.Match("true positive 2", "honeycomb_token=z0d1f2bcaloumn3456789P", "z0d1f2bcaloumn3456789P"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"honeycomb"},
+	Fields:  []string{"api_key", "write_key", "key"},
+	Pattern: `(?i)(?:[a-f0-9]{32}|[a-z0-9]{22})`,
+}))

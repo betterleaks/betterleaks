@@ -34,17 +34,20 @@ let scopes = input["scopes"] ?? [];
   })
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Uncovered a possible Airtable API Key, potentially compromising database access and leading to data leakage or alteration.",
 	ID:          "airtable-api-key",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"airtable"}, []string{"airtable"}, []string{"api_key", "key"}, `(?i)[a-z0-9]{17}`),
 	Keywords:    []string{"airtable"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"airtable"}, []string{"api_key", "key"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `airtableToken = "5fbbd6p84oe7ut4qr"`, "5fbbd6p84oe7ut4qr"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"airtable"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)[a-z0-9]{17}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	Description:  "Uncovered a possible Airtable Personal AccessToken, potentially compromising database access and leading to data leakage or alteration.",
@@ -60,18 +63,21 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description:  "Detected an Airtable OAuth token, which may allow unauthorized access to Airtable resources granted to an OAuth integration.",
 	ID:           "airtable-oauth-token",
 	Confidence:   "high",
-	Regex:        rulebuilder.ScopedAssignment([]string{"airtable"}, []string{"airtable"}, []string{"oauth_token", "access_token", "token"}, `(?i)[A-Z0-9]+\.v1\.[A-Z0-9_-]+\.[a-f0-9]+`),
 	Keywords:     []string{"airtable"},
 	ValidateExpr: airtableValidateExpr,
 	AnalyzeExpr:  airtableAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"airtable"}, []string{"oauth_token", "access_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `airtable_oauth_token = "APP7F9K2M4P6Q8R1.v1.XYZ123_ABC-DEF456_GHI789.abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"`, "APP7F9K2M4P6Q8R1.v1.XYZ123_ABC-DEF456_GHI789.abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"),
 		rulebuilder.NoMatch("false positive 1", `airtable_oauth_token = "EXAMPLE.v2.XYZ123_ABC.abcdef123456"`),
 		rulebuilder.NoMatch("false positive 2", `oauth_token = "APP7F9K2M4P6Q8R1.v1.XYZ123_ABC-DEF456_GHI789.abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"`),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"airtable"},
+	Fields:  []string{"oauth_token", "access_token", "token"},
+	Pattern: `(?i)[A-Z0-9]+\.v1\.[A-Z0-9_-]+\.[a-f0-9]+`,
+}))

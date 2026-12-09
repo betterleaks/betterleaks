@@ -100,13 +100,12 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "cloudflare-global-api-key",
 	Confidence:  "high",
 	Description: "Detected a Cloudflare Global API Key, potentially compromising cloud application deployments and operational security.",
-	Regex:       rulebuilder.ScopedAssignment(cloudflareIdentifiers, []string{"cloudflare"}, []string{"global_api_key", "api_key", "key"}, `(?i)[a-f0-9]{37}`),
 	Keywords:    cloudflareIdentifiers,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudflare"}, []string{"global_api_key", "api_key", "key"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `cloudflareToken = "1f7b169c846f218ab552fa82fbf86758bf5c9"`, "1f7b169c846f218ab552fa82fbf86758bf5c9"),
 		rulebuilder.Match("true positive 1", `cloudflare_global_api_key = "d3d1443e0adc9c24564c6c5676d679d47e2ca"`, "d3d1443e0adc9c24564c6c5676d679d47e2ca"),
@@ -118,17 +117,21 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 4", "CLOUDFLARE_ORIGIN_CA: v1.0-aaa334dc886f30631ba0a610-0d98ef66290d7e50aac7c27b5986c99e6f3f1084c881d8ac0eae5de1d1aa0644076ff57022069b3237d19afe60ad045f207ef2b16387ee37b749441b2ae2e9ebe5b4606e846475d4a5"),
 		rulebuilder.NoMatch("false positive 5", "CLOUDFLARE_ORIGIN_CA: v1.0-15d20c7fccb4234ac5cdd756-d5c2630d1b606535cf9320ae7456b090e0896cec64169a92fae4e931ab0f72f111b2e4ffed5b2bb40f6fba6b2214df23b188a23693d59ce3fb0d28f7e89a2206d98271b002dac695ed"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   cloudflareIdentifiers,
+	Owners:  []string{"cloudflare"},
+	Fields:  []string{"global_api_key", "api_key", "key"},
+	Pattern: `(?i)[a-f0-9]{37}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:           "cloudflare-api-key.1",
 	Confidence:   "high",
 	Description:  "Detected a Cloudflare API key version 1 (legacy format), potentially compromising cloud application deployments and operational security.",
-	Regex:        rulebuilder.ScopedAssignment(cloudflareIdentifiers, []string{"cloudflare"}, []string{"api_token", "api_key", "token", "key"}, `(?i)[a-z0-9_-]{40}`),
 	Keywords:     cloudflareIdentifiers,
 	ValidateExpr: cloudflareAPITokenValidateExpr,
 	AnalyzeExpr:  cloudflareAPITokenAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"cloudflare"}, []string{"api_token", "api_key", "token", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `cloudflareToken = "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"`, "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"),
 		rulebuilder.Match("true positive 1", `cloudflare_api_key = "Bu0rrK-lerk6y0Suqo1qSqlDDajOk61wZchCkje4"`, "Bu0rrK-lerk6y0Suqo1qSqlDDajOk61wZchCkje4"),
@@ -140,7 +143,12 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 4", "CLOUDFLARE_ORIGIN_CA: v1.0-aaa334dc886f30631ba0a610-0d98ef66290d7e50aac7c27b5986c99e6f3f1084c881d8ac0eae5de1d1aa0644076ff57022069b3237d19afe60ad045f207ef2b16387ee37b749441b2ae2e9ebe5b4606e846475d4a5"),
 		rulebuilder.NoMatch("false positive 5", "CLOUDFLARE_ORIGIN_CA: v1.0-15d20c7fccb4234ac5cdd756-d5c2630d1b606535cf9320ae7456b090e0896cec64169a92fae4e931ab0f72f111b2e4ffed5b2bb40f6fba6b2214df23b188a23693d59ce3fb0d28f7e89a2206d98271b002dac695ed"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   cloudflareIdentifiers,
+	Owners:  []string{"cloudflare"},
+	Fields:  []string{"api_token", "api_key", "token", "key"},
+	Pattern: `(?i)[a-z0-9_-]{40}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "cloudflare-api-key.2",

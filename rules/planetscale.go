@@ -23,20 +23,24 @@ var _ = rulebuilder.Add(config.Rule{
 
 // PlanetScaleID detects PlanetScale service token IDs.
 // This is a dependency rule for PlanetScaleAPIToken and is not reported on its own.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "planetscale-id",
 	Confidence:  "high",
 	Description: "Found a PlanetScale service token ID.",
-	Regex:       rulebuilder.ScopedPattern(`(?i)(?:pscale|planetscale)(?:.|[\n\r]){0,16}?(?:USER|ID|NAME)(?:.|[\n\r]){0,16}?([a-z0-9]{12})`, []string{"pscale", "planetscale"}, []string{"token_id", "service_token_id", "username", "user", "id"}, `(?i)[a-z0-9]{12}`),
 	Keywords:    []string{"pscale", "planetscale"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"pscale", "planetscale"}, []string{"token_id", "service_token_id", "username", "user", "id"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "pscale_user = 0dm7fw8prpel", "0dm7fw8prpel"),
 		rulebuilder.MatchComponent("true positive 2", "planetscale_id: 0dm7fw8prpel", "0dm7fw8prpel"),
 		rulebuilder.MatchComponent("true positive 3", "PSCALE_USER_NAME = 5fbbd6p84oe7", "5fbbd6p84oe7"),
 	},
-})
+}, rulebuilder.Scope{
+	DirectRegex: `(?i)(?:pscale|planetscale)(?:.|[\n\r]){0,16}?(?:USER|ID|NAME)(?:.|[\n\r]){0,16}?([a-z0-9]{12})`,
+	Owners:      []string{"pscale", "planetscale"},
+	Fields:      []string{"token_id", "service_token_id", "username", "user", "id"},
+	Pattern:     `(?i)[a-z0-9]{12}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "planetscale-api-token",

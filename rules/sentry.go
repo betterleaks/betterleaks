@@ -36,21 +36,24 @@ let capabilities = analysis.capabilities({
   "metadata": {"scopes": scopes}, "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "sentry-access-token",
 	Confidence:  "medium",
 	Description: "Found a Sentry.io Access Token (old format), risking unauthorized access to error tracking services and sensitive application data.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"sentry"}, []string{"sentry"}, []string{"auth_token", "access_token", "api_token", "token"}, `(?i)[a-f0-9]{64}`),
 	Keywords: []string{
 		"sentry",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"sentry"}, []string{"auth_token", "access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	ValidateExpr: sentryValidateExpr,
 	AnalyzeExpr:  sentryAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sentryToken = "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"sentry"},
+	Fields:  []string{"auth_token", "access_token", "api_token", "token"},
+	Pattern: `(?i)[a-f0-9]{64}`,
+}))
 
 // format: sntrys_[base64_json]_[base64_secret]
 // the json contains the following fields : {"iat": ,"url": ,"region_url": ,"org": }

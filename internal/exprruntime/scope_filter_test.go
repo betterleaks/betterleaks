@@ -662,6 +662,159 @@ func TestInScopeStructuredValueRecordsUnit(t *testing.T) {
 			fields: dgFields,
 			want:   true,
 		},
+		// Sibling provider/domain attribution across Markdown, JSON, YAML, TOML, XML, SDK objects, and flat KV blocks.
+		{
+			name:   "Markdown bullet list with Auth0 domain sibling accepted",
+			raw:    "   - Domain: `test1234.auth0.com`\n   - Client ID: `t6X8L2465bNePWLOvt9yi41i`\n   - Client Secret: `" + sec + "`",
+			match:  "auth0.com`\n   - Client ID: `t6X8L2465bNePWLOvt9yi41i`\n   - Client Secret: `" + sec + "`",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "Markdown bold bullet list with domain sibling accepted",
+			raw:    "- **Domain**: `test1234.auth0.com`\n- **Client Secret**: `" + sec + "`",
+			match:  "auth0.com`\n- **Client Secret**: `" + sec + "`",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "Markdown bullet list separated by blank line rejected",
+			raw:    "- Domain: `test1234.auth0.com`\n\n- Client Secret: `" + sec + "`",
+			match:  "auth0.com`\n\n- Client Secret: `" + sec + "`",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   false,
+		},
+		{
+			name:   "Markdown bullet list with conflicting later domain rejected",
+			raw:    "- Domain: `test1234.auth0.com`\n- Domain: `other.example.com`\n- Client Secret: `" + sec + "`",
+			match:  "auth0.com`\n- Domain: `other.example.com`\n- Client Secret: `" + sec + "`",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   false,
+		},
+		{
+			name:   "SDK object literal with Auth0 domain sibling accepted",
+			raw:    `new AuthenticationClient({ domain: "tenant.us.auth0.com", clientSecret: "` + sec + `" })`,
+			match:  `auth0.com", clientSecret: "` + sec + `"`,
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "JSON provider sibling accepted",
+			raw:    `{"provider": "deepgram", "api_key": "` + sec + `"}`,
+			match:  `deepgram", "api_key": "` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   true,
+		},
+		{
+			name:   "JSON endpoint URL sibling accepted",
+			raw:    `{"base_url": "https://api.deepgram.com/v1/listen", "api_key": "` + sec + `"}`,
+			match:  `deepgram.com/v1/listen", "api_key": "` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   true,
+		},
+		{
+			name:   "JSON spoofed domain evil-auth0.com rejected",
+			raw:    `{"domain": "evil-auth0.com", "client_secret": "` + sec + `"}`,
+			match:  `auth0.com", "client_secret": "` + sec + `"`,
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   false,
+		},
+		{
+			name:   "JSON spoofed subdomain example.auth0.com.evil.example rejected",
+			raw:    `{"domain": "example.auth0.com.evil.example", "client_secret": "` + sec + `"}`,
+			match:  `auth0.com.evil.example", "client_secret": "` + sec + `"`,
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   false,
+		},
+		{
+			name:   "JSON URL path mention on github.com rejected",
+			raw:    `{"url": "https://github.com/deepgram/deepgram-go-sdk", "api_key": "` + sec + `"}`,
+			match:  `deepgram/deepgram-go-sdk", "api_key": "` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   false,
+		},
+		{
+			name:   "JSON conflicting later provider overrides earlier provider",
+			raw:    `{"provider": "deepgram", "provider": "other", "api_key": "` + sec + `"}`,
+			match:  `deepgram", "provider": "other", "api_key": "` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   false,
+		},
+		{
+			name:   "JSON prose in name field rejected",
+			raw:    `{"name": "Compare deepgram vs whisper", "api_key": "` + sec + `"}`,
+			match:  `deepgram vs whisper", "api_key": "` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   false,
+		},
+		{
+			name:   "commented domain sibling inside object rejected",
+			raw:    "{\n  // domain: \"test1234.auth0.com\"\n  client_secret: \"" + sec + "\"\n}",
+			match:  "auth0.com\"\n  client_secret: \"" + sec + "\"",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   false,
+		},
+		{
+			name:   "TOML section with domain sibling accepted",
+			raw:    "[sso]\ndomain = \"test1234.auth0.com\"\nclient_secret = \"" + sec + "\"",
+			match:  "auth0.com\"\nclient_secret = \"" + sec + "\"",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "YAML mapping with domain sibling accepted",
+			raw:    "auth:\n  domain: test1234.auth0.com\n  client_secret: \"" + sec + "\"",
+			match:  "auth0.com\n  client_secret: \"" + sec + "\"",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "YAML separate list items do not leak provider sibling",
+			raw:    "providers:\n  - provider: deepgram\n    api_key: \"0000\"\n  - provider: other\n    api_key: \"" + sec + "\"",
+			match:  "deepgram\n    api_key: \"0000\"\n  - provider: other\n    api_key: \"" + sec + "\"",
+			owners: dgOwners,
+			fields: dgFields,
+			want:   false,
+		},
+		{
+			name:   "XML sibling domain element accepted",
+			raw:    "<oauth><domain>test1234.auth0.com</domain><client_secret>" + sec + "</client_secret></oauth>",
+			match:  "auth0.com</domain><client_secret>" + sec + "<",
+			owners: []string{"auth0"},
+			fields: []string{"client_secret", "secret"},
+			want:   true,
+		},
+		{
+			name:   "XML parent provider attribute accepted",
+			raw:    `<provider name="deepgram"><api_key>` + sec + `</api_key></provider>`,
+			match:  `deepgram"><api_key>` + sec + `<`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   true,
+		},
+		{
+			name:   "XML same-tag provider attribute accepted",
+			raw:    `<service provider="deepgram" api_key="` + sec + `"/>`,
+			match:  `deepgram" api_key="` + sec + `"`,
+			owners: dgOwners,
+			fields: dgFields,
+			want:   true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -709,4 +862,91 @@ func TestInScopeCompiledFilterExpr(t *testing.T) {
 	filtered, err = rt.EvalFilter(prog3, kvBadFinding, nil)
 	require.NoError(t, err)
 	assert.True(t, filtered, "non-credential JSON key/value record should be filtered")
+
+	// Verify scope(finding) and hasWord(...) Expr bindings directly for custom rule filters.
+	progScope, err := rt.CompileFilter(`!(scope(finding)["key"] == "apikey" && ("deepgram" in scope(finding)["owner"]))`, nil)
+	require.NoError(t, err)
+	filtered, err = rt.EvalFilter(progScope, inScopeFinding, nil)
+	require.NoError(t, err)
+	assert.False(t, filtered, "scope(finding) Expr binding should accept DeepgramClient api_key")
+	filtered, err = rt.EvalFilter(progScope, outScopeFinding, nil)
+	require.NoError(t, err)
+	assert.True(t, filtered, "scope(finding) Expr binding should reject OtherClient api_key")
+
+	progWord, err := rt.CompileFilter(`!(hasWord(scope(finding)["label"], ["deepgram"]) && hasWord(scope(finding)["label"], ["api_key", "key"]))`, nil)
+	require.NoError(t, err)
+	filtered, err = rt.EvalFilter(progWord, kvFinding, nil)
+	require.NoError(t, err)
+	assert.False(t, filtered, "hasWord Expr binding should match DEEPGRAM_API_KEY")
+	monkeyFinding := makeScopeFinding(`{"name": "DEEPGRAM_MONKEY", "value": "`+sec+`"}`, `DEEPGRAM_MONKEY", "value": "`+sec+`"`, sec)
+	filtered, err = rt.EvalFilter(progWord, monkeyFinding, nil)
+	require.NoError(t, err)
+	assert.True(t, filtered, "hasWord Expr binding should reject DEEPGRAM_MONKEY")
+}
+
+func TestScopeLexerDirectAndPostValueOrder(t *testing.T) {
+	const sec = "1f7b169c846f218ab552fa82fbf86758bf5c97d2"
+
+	// Greptile P2 #6: field order must not change value-record decisions.
+	for _, tc := range []struct {
+		name  string
+		raw   string
+		match string
+		want  bool
+	}{
+		{
+			name:  "JSON name after value rejects non-credential model",
+			raw:   `{"deepgram":{"value":"` + sec + `","name":"model"}}`,
+			match: `deepgram":{"value":"` + sec + `"`,
+			want:  false,
+		},
+		{
+			name:  "YAML name after value rejects non-credential model",
+			raw:   "deepgram:\n  value: \"" + sec + "\"\n  name: model\n",
+			match: "deepgram:\n  value: \"" + sec + "\"",
+			want:  false,
+		},
+		{
+			name:  "XML name after value rejects non-credential model",
+			raw:   "<deepgram><value>" + sec + "</value><name>model</name></deepgram>",
+			match: "deepgram><value>" + sec + "<",
+			want:  false,
+		},
+		{
+			name:  "JSON name after value accepts credential field api_key",
+			raw:   `{"deepgram":{"value":"` + sec + `","name":"api_key"}}`,
+			match: `deepgram":{"value":"` + sec + `"`,
+			want:  true,
+		},
+		{
+			name:  "Markdown fenced code block does not swallow code as backtick string",
+			raw:   "```python\nclient = DeepgramClient(api_key=\"" + sec + "\")\n```\n",
+			match: `DeepgramClient(api_key="` + sec + `"`,
+			want:  true,
+		},
+		{
+			name:  "Apple plist with multiple key/string pairs uses immediately preceding key",
+			raw:   "<dict>\n  <key>DEEPGRAM_API_KEY</key>\n  <string>" + sec + "</string>\n  <key>OTHER_SETTING</key>\n  <string>foo</string>\n</dict>",
+			match: "DEEPGRAM_API_KEY</key>\n  <string>" + sec + "<",
+			want:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inScope(makeScopeFinding(tc.raw, tc.match, sec), []string{"deepgram"}, []string{"api_key", "key", "token"})
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	// Verify scopeOf returns expected structured fields directly.
+	f := makeScopeFinding(
+		`{"deepgram":{"value":"`+sec+`","name":"model"}}`,
+		`deepgram":{"value":"`+sec+`"`,
+		sec,
+	)
+	s := scopeOf(f)
+	assert.Equal(t, "model", s["key"])
+	assert.Equal(t, "model", s["label"])
+	assert.Equal(t, []string{"deepgram"}, s["owner"])
+	sibs := s["siblings"].(map[string]string)
+	assert.Equal(t, "model", sibs["name"])
 }

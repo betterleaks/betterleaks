@@ -235,15 +235,11 @@ const upstashValidationResult = `r.status == 200 && type(r.json) == "array" ? {"
 
 // The URL component is restricted to an HTTPS hostname under upstash.io,
 // preventing arbitrary-host validation while supporting per-database URLs.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "upstash-redis-rest-token.1",
 	Confidence:  "high",
 	Description: "Upstash Redis REST token, which may grant read-only or full access to an Upstash database.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{"upstash"}, []string{"upstash"}, []string{"token", "rest_token", "redis_rest_token"},
-		`(?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})|[A-Za-z0-9_\-]{58,100}`,
-	),
-	Keywords: []string{"upstash"},
+	Keywords:    []string{"upstash"},
 	Components: []config.Component{
 		{RuleID: "upstash-redis-rest-url.1", Within: "5L"},
 	},
@@ -257,7 +253,7 @@ let r = http.get(endpoint + "/ping", {
   "result": "invalid",
   "reason": "Unauthorized"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"upstash"}, []string{"token", "rest_token", "redis_rest_token"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -279,4 +275,8 @@ let r = http.get(endpoint + "/ping", {
 		rulebuilder.NoMatch("Vector token and URL", "UPSTASH_VECTOR_REST_URL="+upstashVectorURL+"\nUPSTASH_VECTOR_REST_TOKEN="+upstashVectorAdminFixture[:96]+"\n"+upstashVectorAdminFixture[96:]),
 		config.RuleTest{Name: "upstash-redis-rest-token.2 shape 1", Input: "upstash = \"PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-\"\nendpoint = \"https://MlgBT5EeN2V4ZEDpa8.upstash.io\"", Expect: []config.ExpectedFinding{{Secret: "PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "https://MlgBT5EeN2V4ZEDpa8.upstash.io"}}}}},
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"upstash"},
+	Fields:  []string{"token", "rest_token", "redis_rest_token"},
+	Pattern: `(?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})|[A-Za-z0-9_\-]{58,100}`,
+}))

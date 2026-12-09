@@ -32,14 +32,13 @@ let capabilities = analysis.capabilities({
   "metadata": fromPairs(filter(toPairs({"acls": acls}), {#[1] != nil && #[1] != "" && #[1] != []})), "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:           "vultr-api-key.1",
 	Confidence:   "medium",
 	Description:  "Vultr API key, which may allow management of cloud account resources.",
-	Regex:        rulebuilder.ScopedAssignment([]string{"vultr"}, []string{"vultr"}, []string{"api_key", "key"}, `(?i)[a-f0-9]{36}`),
 	Keywords:     []string{"vultr"},
 	ValidateExpr: vultrValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"vultr"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.4)),
+	FilterExpr:   rulebuilder.MinEntropy(3.4),
 	AnalyzeExpr:  vultrAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "VULTR_API_KEY=1f7b169c846f218ab552fa82fbf86758bf5c", "1f7b169c846f218ab552fa82fbf86758bf5c"),
@@ -48,4 +47,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "VULTR_API_KEY=short"),
 		rulebuilder.NoMatch("false positive 3", "VULTR_API_KEY=000000000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"vultr"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)[a-f0-9]{36}`,
+}))

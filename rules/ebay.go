@@ -20,15 +20,11 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "ebay-client-secret",
 	Confidence:  "high",
 	Description: "eBay client secret.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`ebay(?:[_. -]*(?:client|api))?[_. -]*(?:secret|key)`}, []string{"ebay"}, []string{"client_secret", "cert_id", "api_secret", "secret"},
-		`PRD-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4,12}`,
-	),
-	Keywords: []string{"ebay"},
+	Keywords:    []string{"ebay"},
 	Components: []config.Component{
 		{RuleID: "ebay-client-id"},
 	},
@@ -62,7 +58,7 @@ r.status == 401 && isJSON && (body?.error ?? "") == "invalid_client" ? {
     "reason": "Refresh-token rejection did not establish client authentication"
   }
 ) : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"ebay"}, []string{"client_secret", "cert_id", "api_secret", "secret"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		{
 			Name:  "secret with client ID",
@@ -74,4 +70,9 @@ r.status == 401 && isJSON && (body?.error ?? "") == "invalid_client" ? {
 		rulebuilder.NoMatch("secret without client ID", "EBAY_CLIENT_SECRET=PRD-1f7b169c-1f7b-1f7b-1f7b-1f7b169c"),
 		rulebuilder.NoMatch("sandbox secret", "EBAY_CLIENT_SECRET=SBX-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b\nEBAY_CLIENT_ID=MyApp-MyApp-PRD-1a2b3c4d-567890ab"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`ebay(?:[_. -]*(?:client|api))?[_. -]*(?:secret|key)`},
+	Owners:  []string{"ebay"},
+	Fields:  []string{"client_secret", "cert_id", "api_secret", "secret"},
+	Pattern: `PRD-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4,12}`,
+}))

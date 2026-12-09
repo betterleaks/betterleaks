@@ -5,33 +5,30 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "plivo-auth-id",
 	Confidence:  "high",
 	Description: "Plivo Auth ID, used as a component of the Plivo Auth Token composite rule.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`plivo(?:[_. -]*(?:auth|account))?[_. -]*(?:id|sid)`}, []string{"plivo"}, []string{"auth_id"},
-		`(?i)MA[A-Z0-9]{18}`,
-	),
-	Keywords:   []string{"plivo"},
-	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, []string{"auth_id"}, `entropy(finding["secret"]) < 2.8 || tokenRatio(finding["secret"]) >= 2.5`),
+	Keywords:    []string{"plivo"},
+	SkipReport:  true,
+	FilterExpr:  `entropy(finding["secret"]) < 2.8 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "PLIVO_AUTH_ID=MA5FBBD6P84OE7UT4QRT", "MA5FBBD6P84OE7UT4QRT"),
 		rulebuilder.NoMatchComponent("false positive 1", "ACCOUNT_ID=MABDY4DMVMZESYNGY0NV"),
 		rulebuilder.NoMatchComponent("false positive 2", "PLIVO_AUTH_ID=MA000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`plivo(?:[_. -]*(?:auth|account))?[_. -]*(?:id|sid)`},
+	Owners:  []string{"plivo"},
+	Fields:  []string{"auth_id"},
+	Pattern: `(?i)MA[A-Z0-9]{18}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "plivo-auth-token",
 	Confidence:  "high",
 	Description: "Plivo Auth Token.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`plivo(?:[_. -]*(?:auth))?[_. -]*(?:secret|token|key)`}, []string{"plivo"}, []string{"auth_token", "token"},
-		`[A-Za-z0-9_-]{40}`,
-	),
-	Keywords: []string{"plivo"},
+	Keywords:    []string{"plivo"},
 	Components: []config.Component{
 		{RuleID: "plivo-auth-id"},
 	},
@@ -48,7 +45,7 @@ let r = http.get("https://api.plivo.com/v1/Account/" + authID + "/", {
   "result": "invalid",
   "reason": "Unauthorized"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, []string{"auth_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -60,4 +57,9 @@ let r = http.get("https://api.plivo.com/v1/Account/" + authID + "/", {
 		rulebuilder.NoMatch("false positive 1", "AUTH_TOKEN=qFj32Da8vf-g_-8qLu9P_k8XPyAHGrvKrzGTQIN4"),
 		rulebuilder.NoMatch("false positive 2", "PLIVO_AUTH_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`plivo(?:[_. -]*(?:auth))?[_. -]*(?:secret|token|key)`},
+	Owners:  []string{"plivo"},
+	Fields:  []string{"auth_token", "token"},
+	Pattern: `[A-Za-z0-9_-]{40}`,
+}))

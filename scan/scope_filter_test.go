@@ -156,12 +156,12 @@ func TestScopedFilterHardCasesAndSyntaxes(t *testing.T) {
 					wantLine:  4,
 				},
 				{
-					name: "DeepgramClient with nested OtherClient secret AND own secret (shadowing falls back safely to generic)",
+					name: "DeepgramClient with nested OtherClient secret AND own secret promotes own secret cleanly",
 					input: "DeepgramClient(\n" +
 						"    fallback=OtherClient(api_key=\"" + testDeepgramHex2 + "\"),\n" +
 						"    api_key=\"" + testDeepgramHex1 + "\",\n" +
 						")\n",
-					wantRules: []string{"generic-api-key", "generic-api-key"},
+					wantRules: []string{"deepgram-api-key", "generic-api-key"},
 				},
 				{
 					name: "DeepgramClient with partial field-name decoy before real api_key skips decoy cleanly",
@@ -183,12 +183,12 @@ func TestScopedFilterHardCasesAndSyntaxes(t *testing.T) {
 					wantLine:  5,
 				},
 				{
-					name: "multiple secrets for the same rule in one call (first promoted, second falls back to generic)",
+					name: "multiple secrets for the same rule in one call both promote cleanly",
 					input: "DeepgramClient(\n" +
 						"    key=\"" + testDeepgramHex1 + "\",\n" +
 						"    token=\"" + testDeepgramHex2 + "\",\n" +
 						")\n",
-					wantRules: []string{"deepgram-api-key", "generic-api-key"},
+					wantRules: []string{"deepgram-api-key", "deepgram-api-key"},
 				},
 				{
 					name:      "JS constructor with options object and camelCase field",
@@ -1086,6 +1086,234 @@ func TestScopedFilterRegressionsAndStructuredValueRecords(t *testing.T) {
 						assert.Empty(t, findings, "expected no provider finding for:\n%s", tc.input)
 					})
 				}
+			})
+
+			t.Run("sibling provider and domain attribution across Markdown, SDK, JSON, YAML, TOML, XML", func(t *testing.T) {
+				const (
+					auth0ID  = "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"
+					auth0Sec = "KbveM3nqfjwCbrhaUy_gDu2dss8TIlHIdzlyf33pB7dEK5u_NyQdp65O_o02hXs2"
+				)
+
+				// Markdown bullet list with Auth0 Domain + Client ID + Client Secret attaches BOTH components.
+				mdAuth0 := "For example:\n" +
+					"   - Domain: `test1234.auth0.com`\n" +
+					"   - Client ID: `" + auth0ID + "`\n" +
+					"   - Client Secret: `" + auth0Sec + "`\n"
+				mdFindings := s.ScanString(mdAuth0)
+				require.Len(t, mdFindings, 1)
+				assert.Equal(t, "auth0-client-secret.1", mdFindings[0].RuleID)
+				assert.Equal(t, auth0Sec, mdFindings[0].Match.Value)
+				require.Len(t, mdFindings[0].ComponentSets, 1)
+				mdComps := map[string]string{}
+				for _, c := range mdFindings[0].ComponentSets[0].Components {
+					mdComps[c.RuleID] = c.Match.Value
+				}
+				assert.Equal(t, map[string]string{
+					"auth0-domain.1":    "test1234.auth0.com",
+					"auth0-client-id.1": auth0ID,
+				}, mdComps)
+
+				// Markdown bold bullet list also attaches BOTH domain and client_id components.
+				mdFull := "- **Domain**: `tenant.us.auth0.com`\n" +
+					"- **Client ID**: `" + auth0ID + "`\n" +
+					"- **Client Secret**: `" + auth0Sec + "`\n"
+				mdFullFindings := s.ScanString(mdFull)
+				require.Len(t, mdFullFindings, 1)
+				assert.Equal(t, "auth0-client-secret.1", mdFullFindings[0].RuleID)
+				require.Len(t, mdFullFindings[0].ComponentSets, 1)
+				compRules := map[string]string{}
+				for _, c := range mdFullFindings[0].ComponentSets[0].Components {
+					compRules[c.RuleID] = c.Match.Value
+				}
+				assert.Equal(t, map[string]string{
+					"auth0-domain.1":    "tenant.us.auth0.com",
+					"auth0-client-id.1": auth0ID,
+				}, compRules)
+
+				// JS/TS AuthenticationClient({ domain, clientId, clientSecret }) attaches both components.
+				sdkAuth0 := `const client = new AuthenticationClient({
+  domain: 'my-tenant.us.auth0.com',
+  clientId: '` + auth0ID + `',
+  clientSecret: '` + auth0Sec + `',
+})`
+				sdkFindings := s.ScanString(sdkAuth0)
+				require.Len(t, sdkFindings, 1)
+				assert.Equal(t, "auth0-client-secret.1", sdkFindings[0].RuleID)
+				require.Len(t, sdkFindings[0].ComponentSets, 1)
+				sdkComps := map[string]string{}
+				for _, c := range sdkFindings[0].ComponentSets[0].Components {
+					sdkComps[c.RuleID] = c.Match.Value
+				}
+				assert.Equal(t, map[string]string{
+					"auth0-domain.1":    "my-tenant.us.auth0.com",
+					"auth0-client-id.1": auth0ID,
+				}, sdkComps)
+
+				positives := []struct {
+					name   string
+					input  string
+					ruleID string
+				}{
+					{
+						name:   "JSON provider sibling",
+						input:  `{"provider": "deepgram", "model": "nova-2", "api_key": "` + testDeepgramHex1 + `"}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON endpoint URL sibling",
+						input:  `{"endpoint": "https://api.deepgram.com/v1/listen", "api_key": "` + testDeepgramHex1 + `"}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON provider sibling with nested generic auth object",
+						input:  `{"provider": "deepgram", "auth": {"api_key": "` + testDeepgramHex1 + `"}}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "Python create_client with provider kwarg",
+						input:  `create_client(provider="deepgram", api_key="` + testDeepgramHex1 + `")`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML mapping with domain sibling",
+						input:  "omniauth:\n  domain: test1234.auth0.com\n  client_id: \"" + auth0ID + "\"\n  client_secret: \"" + auth0Sec + "\"\n",
+						ruleID: "auth0-client-secret.1",
+					},
+					{
+						name:   "YAML list item with provider sibling",
+						input:  "providers:\n  - provider: deepgram\n    api_key: \"" + testDeepgramHex1 + "\"\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "TOML neutral section with domain sibling",
+						input:  "[sso]\ndomain = \"test1234.auth0.com\"\nclient_id = \"" + auth0ID + "\"\nclient_secret = \"" + auth0Sec + "\"\n",
+						ruleID: "auth0-client-secret.1",
+					},
+					{
+						name:   "XML sibling endpoint element",
+						input:  "<stt>\n  <endpoint>https://api.deepgram.com/v1</endpoint>\n  <api_key>" + testDeepgramHex1 + "</api_key>\n</stt>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML parent domain attribute with Auth0 components",
+						input:  "<oauth domain=\"test1234.auth0.com\">\n  <client_id>" + auth0ID + "</client_id>\n  <client_secret>" + auth0Sec + "</client_secret>\n</oauth>",
+						ruleID: "auth0-client-secret.1",
+					},
+					{
+						name:   "XML parent provider name attribute",
+						input:  `<provider name="deepgram"><api_key>` + testDeepgramHex1 + `</api_key></provider>`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML same-tag provider attribute",
+						input:  `<service provider="deepgram" api_key="` + testDeepgramHex1 + `"/>`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "Flat contiguous export env lines",
+						input:  "export PROVIDER=deepgram\nexport API_KEY=" + testDeepgramHex1 + "\n",
+						ruleID: "deepgram-api-key",
+					},
+				}
+
+				for _, tc := range positives {
+					t.Run(tc.name, func(t *testing.T) {
+						findings := sNoGen.ScanString(tc.input)
+						require.Len(t, findings, 1, "input:\n%s", tc.input)
+						assert.Equal(t, tc.ruleID, findings[0].RuleID, "input:\n%s", tc.input)
+					})
+				}
+
+				negatives := []struct {
+					name  string
+					input string
+				}{
+					{
+						name:  "Markdown bullets separated by blank line",
+						input: "- Domain: `test1234.auth0.com`\n\n- Client Secret: `" + auth0Sec + "`\n",
+					},
+					{
+						name:  "Markdown bullets with conflicting later domain",
+						input: "- Domain: `test1234.auth0.com`\n- Domain: `other.example.com`\n- Client Secret: `" + auth0Sec + "`\n",
+					},
+					{
+						name:  "JSON spoofed domain evil-auth0.com",
+						input: `{"domain": "evil-auth0.com", "client_secret": "` + auth0Sec + `"}`,
+					},
+					{
+						name:  "JSON spoofed domain example.auth0.com.evil.example",
+						input: `{"domain": "example.auth0.com.evil.example", "client_secret": "` + auth0Sec + `"}`,
+					},
+					{
+						name:  "JSON URL path mention on github.com",
+						input: `{"url": "https://github.com/deepgram/deepgram-go-sdk", "api_key": "` + testDeepgramHex1 + `"}`,
+					},
+					{
+						name:  "JSON non-provider model sibling",
+						input: `{"model": "deepgram", "api_key": "` + testDeepgramHex1 + `"}`,
+					},
+					{
+						name:  "JSON provider sibling does not leak into non-generic child",
+						input: `{"provider": "deepgram", "other_service": {"api_key": "` + testDeepgramHex1 + `"}}`,
+					},
+					{
+						name:  "JSON prose in name field",
+						input: `{"name": "Compare deepgram vs whisper", "api_key": "` + testDeepgramHex1 + `"}`,
+					},
+					{
+						name:  "YAML separate list items do not leak provider sibling",
+						input: "providers:\n  - provider: deepgram\n    api_key: \"placeholder\"\n  - provider: other\n    api_key: \"" + testDeepgramHex1 + "\"\n",
+					},
+					{
+						name:  "Commented domain sibling inside object",
+						input: "{\n  // domain: \"test1234.auth0.com\"\n  client_secret: \"" + auth0Sec + "\"\n}\n",
+					},
+				}
+
+				for _, tc := range negatives {
+					t.Run("rejects_"+tc.name, func(t *testing.T) {
+						findings := sNoGen.ScanString(tc.input)
+						assert.Empty(t, findings, "expected no provider finding for:\n%s", tc.input)
+					})
+				}
+			})
+
+			t.Run("earlier decoy values, field order, multi-secret blocks, and Markdown fences", func(t *testing.T) {
+				// Greptile P1 #5: earlier decoy `value` inside metadata must not hide later `api_key`.
+				decoyJSON := `{"deepgram":{"metadata":{"value":"` + testDeepgramHex1 + `"},"api_key":"` + testDeepgramHex2 + `"}}`
+				decoyFindings := sNoGen.ScanString(decoyJSON)
+				require.Len(t, decoyFindings, 1)
+				assert.Equal(t, "deepgram-api-key", decoyFindings[0].RuleID)
+				assert.Equal(t, testDeepgramHex2, decoyFindings[0].Match.Value)
+
+				// Greptile P2 #6: field order (`value` before `name: model`) must still be rejected.
+				for _, orderNeg := range []string{
+					`{"deepgram":{"value":"` + testDeepgramHex1 + `","name":"model"}}`,
+					"deepgram:\n  value: \"" + testDeepgramHex1 + "\"\n  name: model\n",
+					"<deepgram><value>" + testDeepgramHex1 + "</value><name>model</name></deepgram>",
+				} {
+					assert.Empty(t, sNoGen.ScanString(orderNeg), "expected no provider finding for:\n%s", orderNeg)
+				}
+
+				// Post-value `name: api_key` is accepted.
+				orderPos := sNoGen.ScanString(`{"deepgram":{"value":"` + testDeepgramHex1 + `","name":"api_key"}}`)
+				require.Len(t, orderPos, 1)
+				assert.Equal(t, "deepgram-api-key", orderPos[0].RuleID)
+
+				// Multiple secrets for the same rule in YAML and JSON arrays both promote.
+				yamlTwo := sNoGen.ScanString("deepgram:\n  key: " + testDeepgramHex1 + "\n  token: " + testDeepgramHex2 + "\n")
+				require.Len(t, yamlTwo, 2)
+				assert.ElementsMatch(t, []string{testDeepgramHex1, testDeepgramHex2}, []string{yamlTwo[0].Match.Value, yamlTwo[1].Match.Value})
+
+				jsonArrTwo := sNoGen.ScanString(`{"deepgram":[{"api_key":"` + testDeepgramHex1 + `"},{"api_key":"` + testDeepgramHex2 + `"}]}`)
+				require.Len(t, jsonArrTwo, 2)
+				assert.ElementsMatch(t, []string{testDeepgramHex1, testDeepgramHex2}, []string{jsonArrTwo[0].Match.Value, jsonArrTwo[1].Match.Value})
+
+				// Markdown fenced code block does not break forward lexer.
+				mdFence := "```python\nclient = DeepgramClient(\n  api_key=\"" + testDeepgramHex1 + "\",\n)\n```\n"
+				mdFenceFindings := sNoGen.ScanString(mdFence)
+				require.Len(t, mdFenceFindings, 1)
+				assert.Equal(t, "deepgram-api-key", mdFenceFindings[0].RuleID)
 			})
 		})
 	}

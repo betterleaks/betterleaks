@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/betterleaks/betterleaks/v2/config"
 )
 
 // Token matches a credential with a distinctive format, such as a fixed
@@ -29,44 +31,79 @@ func Assignment(names []string, pattern string) string {
 // regexspan's native newline-bounded search windows.
 const scopeLineLimit = 8
 
+// Scope declares a provider-scoped assignment or custom pattern so Regex and
+// FilterExpr share a single source of truth for owners and secondary fields.
+type Scope struct {
+	// Names are case-insensitive regex fragments for direct provider-named
+	// assignments (e.g. DEEPGRAM_API_KEY = ...). Mutually exclusive with DirectRegex.
+	Names []string
+	// DirectRegex is a custom single-capture regex for rules whose direct
+	// format is not a standard Assignment (e.g. amplitude, aiven, cloudinary).
+	DirectRegex string
+	// Owners are literal provider identifiers used in the scoped regex branch
+	// and passed to inScope(...). Defaults to Names when omitted.
+	Owners []string
+	// Fields are secondary credential field names (e.g. "api_key", "token")
+	// matched inside provider scopes and passed to inScope(...).
+	Fields []string
+	// Pattern is the value regex captured in group 1 (optional leading (?i)).
+	Pattern string
+}
+
+// Scoped populates rule.Regex and prepends !inScope(finding, owners, fields)
+// to rule.FilterExpr from a single Scope declaration so owners and fields
+// cannot drift between Regex and FilterExpr.
+func Scoped(rule config.Rule, s Scope) config.Rule {
+	owners := s.Owners
+	if len(owners) == 0 {
+		owners = s.Names
+	}
+	if s.DirectRegex != "" {
+		if len(s.Names) > 0 {
+			panic("rulebuilder.Scoped: Names and DirectRegex are mutually exclusive")
+		}
+		rule.Regex = ScopedPattern(s.DirectRegex, owners, s.Fields, s.Pattern)
+	} else {
+		rule.Regex = ScopedAssignment(s.Names, owners, s.Fields, s.Pattern)
+	}
+	rule.FilterExpr = InScopeFilter(owners, s.Fields, rule.FilterExpr)
+	return rule
+}
+
 // ScopedAssignment matches either a direct provider-prefixed assignment
 // (identical to Assignment) or a provider-anchored secondary-field assignment
 // (matched case- and separator-insensitively from fields, e.g. "api_key"
 // matches api_key, apiKey, api-key, API_KEY) intended to be paired with
-// inScope(finding, owners) in FilterExpr. Both branches require a provider
-// literal in the regex itself and share a single capture group for the secret.
+// inScope(finding, owners, fields) in FilterExpr. Both branches require a
+// provider literal in the regex itself and share a single capture group for
+// the secret.
 func ScopedAssignment(names, owners, fields []string, pattern string) string {
 	if hasBlank(names) || hasBlank(owners) || hasBlank(fields) || pattern == "" {
 		panic("rulebuilder.ScopedAssignment: names, owners, fields, and pattern must be non-empty")
 	}
 	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
 	var sb strings.Builder
+	sb.WriteString(`(?i:`)
 	if slices.Equal(names, owners) && !hasRegexMeta(names) {
 		// Factor the shared provider literal prefix in front of both branches.
-		sb.WriteString(identifierCaseInsensitivePrefix)
-		sb.WriteString(identifierPrefix)
+		sb.WriteString(`(?:`)
 		writeLiterals(&sb, owners)
-		sb.WriteString(`))(?:(?:[ \t\w.-]{0,20})[\s'"]{0,3}`)
+		sb.WriteString(`)(?:[ \t\w.-]{0,20}[\s'"]{0,3}`)
 		sb.WriteString(operator)
-		sb.WriteString(`[\x60'"\s=]{0,5}|`)
+		sb.WriteString(`|`)
 		writeProviderScopeGapAndFields(&sb, fields)
-		sb.WriteString(`)(`)
+		sb.WriteString(`)`)
 	} else {
 		sb.WriteString(`(?:`)
-		// Branch 1: direct provider-prefixed assignment.
-		sb.WriteString(identifierCaseInsensitivePrefix)
-		writeIdentifiers(&sb, names)
-		sb.WriteString(identifierCaseInsensitiveSuffix)
+		sb.WriteString(strings.Join(names, "|"))
+		sb.WriteString(`)[ \t\w.-]{0,20}[\s'"]{0,3}`)
 		sb.WriteString(operator)
-		sb.WriteString(`[\x60'"\s=]{0,5}|`)
-		// Branch 2: provider literal + bounded gap + secondary-anchor field.
-		sb.WriteString(identifierCaseInsensitivePrefix)
-		sb.WriteString(identifierPrefix)
+		sb.WriteString(`|(?:`)
 		writeLiterals(&sb, owners)
-		sb.WriteString(`))`)
+		sb.WriteString(`)`)
 		writeProviderScopeGapAndFields(&sb, fields)
-		sb.WriteString(`)(`)
 	}
+	sb.WriteString(`)[\x60'"\s=]{0,5}(`)
 	if insensitive {
 		sb.WriteString(`(?i:`)
 		sb.WriteString(pattern)
@@ -79,8 +116,8 @@ func ScopedAssignment(names, owners, fields []string, pattern string) string {
 }
 
 // ScopedPattern extends a custom single-capture regex with a provider-anchored
-// secondary-field assignment branch for use with inScope(finding, owners) in
-// FilterExpr.
+// secondary-field assignment branch for use with inScope(finding, owners, fields)
+// in FilterExpr.
 func ScopedPattern(directRegex string, owners, fields []string, valuePattern string) string {
 	if directRegex == "" || hasBlank(owners) || hasBlank(fields) || valuePattern == "" {
 		panic("rulebuilder.ScopedPattern: directRegex, owners, fields, and valuePattern must be non-empty")
@@ -89,13 +126,11 @@ func ScopedPattern(directRegex string, owners, fields []string, valuePattern str
 	var sb strings.Builder
 	sb.WriteString(`(?:`)
 	sb.WriteString(directRegex)
-	sb.WriteString(`|`)
-	sb.WriteString(identifierCaseInsensitivePrefix)
-	sb.WriteString(identifierPrefix)
+	sb.WriteString(`|(?i:(?:`)
 	writeLiterals(&sb, owners)
-	sb.WriteString(`))`)
+	sb.WriteString(`)`)
 	writeProviderScopeGapAndFields(&sb, fields)
-	sb.WriteByte('(')
+	sb.WriteString(`)[\x60'"\s=]{0,5}(`)
 	if insensitive {
 		sb.WriteString(`(?i:`)
 		sb.WriteString(valuePattern)
@@ -127,14 +162,14 @@ func writeProviderScopeGapAndFields(sb *strings.Builder, fields []string) {
 	})
 	sb.WriteString(`[^\n]*?(?:\n[^\n]*?){0,`)
 	sb.WriteString(strconv.Itoa(scopeLineLimit))
-	sb.WriteString(`}?[^\w.-](?:(?i:(?:`)
+	sb.WriteString(`}?[^\w.-](?:(?:`)
 	for i, fp := range pats {
 		if i > 0 {
 			sb.WriteByte('|')
 		}
 		sb.WriteString(fp.pat)
 	}
-	sb.WriteString(`|(?:secret[_.-]?)?value))(?:(?:\\?["'\x60])?[ \t]{0,3}(?:=>|:=|=|:)(?:[ \t]{0,5}(?:\\?["'\x60])?|[ \t]{0,3}[|>][+-]?[ \t]*\r?\n[ \t]*)|(?:[ \t]+[^<>\n]*)?>(?:\r?\n[ \t]*|[ \t]{0,5})(?:<!\[CDATA\[(?:\r?\n[ \t]*|[ \t]{0,5}))?)|(?i:string)(?:[ \t]+[^<>\n]*)?>(?:\r?\n[ \t]*|[ \t]{0,5})(?:<!\[CDATA\[(?:\r?\n[ \t]*|[ \t]{0,5}))?)`)
+	sb.WriteString(`|(?:secret[ _.-]?)?value)(?:(?:\\?["'\x60]|\*\*)?[ \t]*(?:=>|:=|[:=])(?:[ \t]*[|>][+-]?[ \t]*\r?\n[ \t]*|[ \t]*\\)?|(?:[ \t]+[^<>\n]*)?>(?:<!\[CDATA\[)?)|string>)`)
 }
 
 func hasRegexMeta(values []string) bool {
@@ -159,7 +194,7 @@ func fieldToSecondaryRegex(field string) (string, int) {
 			continue
 		}
 		if prevSep {
-			b.WriteString(`[_.-]?`)
+			b.WriteString(`[ _.-]?`)
 			prevSep = false
 		}
 		b.WriteByte(c)

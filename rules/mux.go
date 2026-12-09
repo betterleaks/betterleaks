@@ -44,17 +44,13 @@ let capabilities = analysis.capabilities({
   "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "mux-access-token-id.1",
 	Confidence:  "medium",
 	Description: "Mux access-token ID, used as a component of the Mux access-token-secret composite rule.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`mux[_.-]?(?:access[_.-]?)?token[_.-]?(?:id|identifier)`}, []string{"mux"}, []string{"token_id", "access_token_id"},
-		`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
-	),
-	Keywords:   []string{"mux"},
-	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mux"}, []string{"token_id", "access_token_id"}, rulebuilder.MinEntropy(3.0)),
+	Keywords:    []string{"mux"},
+	SkipReport:  true,
+	FilterExpr:  rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "MUX_TOKEN_ID=1f7b169c-846f-218a-b552-fa82fbf86758", "1f7b169c-846f-218a-b552-fa82fbf86758"),
 		rulebuilder.MatchComponent("true positive 2", `mux_access_token_id: "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
@@ -62,23 +58,24 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatchComponent("false positive 2", "MUX_TOKEN_ID=00000000-0000-0000-0000-000000000000"),
 		rulebuilder.NoMatchComponent("false positive 3", "MUX_TOKEN_ID=short"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`mux[_.-]?(?:access[_.-]?)?token[_.-]?(?:id|identifier)`},
+	Owners:  []string{"mux"},
+	Fields:  []string{"token_id", "access_token_id"},
+	Pattern: `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "mux-access-token-secret.1",
 	Confidence:  "high",
 	Description: "Mux access-token secret, which may grant access to video, data, or system APIs when paired with its token ID.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`mux[_.-]?(?:access[_.-]?)?token[_.-]?(?:secret|private|key)`}, []string{"mux"}, []string{"token_secret", "access_token_secret"},
-		`[A-Za-z0-9+/]{75}`,
-	),
-	Keywords: []string{"mux"},
+	Keywords:    []string{"mux"},
 	Components: []config.Component{
 		{RuleID: "mux-access-token-id.1", Within: "5L"},
 	},
 	ValidateExpr: muxValidateExpr,
 	AnalyzeExpr:  muxAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"mux"}, []string{"token_secret", "access_token_secret"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -98,4 +95,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "MUX_TOKEN_SECRET=short"),
 		rulebuilder.NoMatch("false positive 3", "MUX_TOKEN_SECRET=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`mux[_.-]?(?:access[_.-]?)?token[_.-]?(?:secret|private|key)`},
+	Owners:  []string{"mux"},
+	Fields:  []string{"token_secret", "access_token_secret"},
+	Pattern: `[A-Za-z0-9+/]{75}`,
+}))

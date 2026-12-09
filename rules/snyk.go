@@ -5,13 +5,11 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Uncovered a Snyk API token, potentially compromising software vulnerability scanning and code security.",
 	ID:          "snyk-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"snyk[_.-]?(?:(?:api|oauth)[_.-]?)?(?:key|token)"}, []string{"snyk"}, []string{"api_token", "auth_token", "token", "api_key"}, `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
 	Keywords:    []string{"snyk"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"snyk"}, []string{"api_token", "auth_token", "token", "api_key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `snykToken = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
 		rulebuilder.Match("true positive 1", `const SNYK_TOKEN = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
@@ -24,4 +22,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 8", `SNYK_API_TOKEN = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
 		rulebuilder.Match("true positive 9", `SNYK_OAUTH_TOKEN = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"snyk[_.-]?(?:(?:api|oauth)[_.-]?)?(?:key|token)"},
+	Owners:  []string{"snyk"},
+	Fields:  []string{"api_token", "auth_token", "token", "api_key"},
+	Pattern: `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+}))

@@ -5,17 +5,20 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "adobe-client-id",
 	Confidence:  "high",
 	Description: "Detected a pattern that resembles an Adobe OAuth Web Client ID, posing a risk of compromised Adobe integrations and data breaches.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"adobe"}, []string{"adobe"}, []string{"client_id", "api_key"}, `(?i)[a-f0-9]{32}`),
 	Keywords:    []string{"adobe"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"adobe"}, []string{"client_id", "api_key"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `adobeToken = "1f7b169c846f218ab552fa82fbf86758"`, "1f7b169c846f218ab552fa82fbf86758"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"adobe"},
+	Fields:  []string{"client_id", "api_key"},
+	Pattern: `(?i)[a-f0-9]{32}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "adobe-client-secret",

@@ -5,16 +5,15 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "sumologic-access-id",
 	Confidence:  "medium",
 	Description: "Discovered a SumoLogic Access ID, potentially compromising log management services and data analytics integrity.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"(?-i:[Ss]umo|SUMO)"}, []string{"sumo", "sumologic"}, []string{"access_id", "access_key_id"}, "(?i)(?-i:su)[a-zA-Z0-9]{12}"),
 	Keywords: []string{
 		"sumo",
 		"sumologic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"sumo", "sumologic"}, []string{"access_id", "access_key_id"}, rulebuilder.MinEntropyAndTokenEfficiency),
+	FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sumoToken = "suRFbD56TI2smT"`, "suRFbD56TI2smT"),
 		rulebuilder.Match("true positive 1", `sumologic.accessId = "su9OL59biWiJu7"`, "su9OL59biWiJu7"),
@@ -33,18 +32,22 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 10", "sumObj = suGyI5imvADdvU"),
 		rulebuilder.NoMatch("false positive 11", `sumologic.accessId = "SU9OL59biWiJu7"`),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"(?-i:[Ss]umo|SUMO)"},
+	Owners:  []string{"sumo", "sumologic"},
+	Fields:  []string{"access_id", "access_key_id"},
+	Pattern: "(?i)(?-i:su)[a-zA-Z0-9]{12}",
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "sumologic-access-token",
 	Confidence:  "medium",
 	Description: "Uncovered a SumoLogic Access Token, which could lead to unauthorized access to log data and analytics insights.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"(?-i:[Ss]umo|SUMO)"}, []string{"sumo", "sumologic"}, []string{"access_key", "access_token", "secret_key", "token"}, `(?i)[a-z0-9]{64}`),
 	Keywords: []string{
 		"sumo",
 		"sumologic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"sumo", "sumologic"}, []string{"access_key", "access_token", "secret_key", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sumoToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 		rulebuilder.Match("true positive 1", `export SUMOLOGIC_ACCESSKEY="3HSa1hQfz6BYzlxf7Yb1WKG3Hyovm56LMFChV2y9LgkRipsXCujcLb5ej3oQUJlx"`, "3HSa1hQfz6BYzlxf7Yb1WKG3Hyovm56LMFChV2y9LgkRipsXCujcLb5ej3oQUJlx"),
@@ -59,4 +62,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 6", "SUMO_ACCESS_KEY: AbCeFG123"),
 		rulebuilder.NoMatch("false positive 7", "sumOfExposures = 3Kof2VffNQ0QgYIhXUPJosVlCaQKm2hfpWE6F1fT9YGY74blQBIPsrkCcf1TwKE5;"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"(?-i:[Ss]umo|SUMO)"},
+	Owners:  []string{"sumo", "sumologic"},
+	Fields:  []string{"access_key", "access_token", "secret_key", "token"},
+	Pattern: `(?i)[a-z0-9]{64}`,
+}))

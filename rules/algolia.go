@@ -52,29 +52,31 @@ let can_write = intersects(acl, [
   "capabilities": analysis.capabilities({"read": can_read, "write": can_write})
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Detected an Algolia application ID, used as a component of the algolia-api-key composite rule.",
 	ID:          "algolia-application-id",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"algolia"}, []string{"algolia"}, []string{"app_id", "application_id"}, `(?i)[a-z0-9]{10}`),
 	Keywords:    []string{"algolia"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, []string{"app_id", "application_id"}, `entropy(finding["secret"]) < 2.75 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 2.75 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "ALGOLIA_APPLICATION_ID=AB12CD34EF", "AB12CD34EF"),
 		rulebuilder.MatchComponent("true positive 2", `algoliaAppId: "a1b2c3d4e5"`, "a1b2c3d4e5"),
 		rulebuilder.NoMatchComponent("false positive 1", "ALGOLIA_APPLICATION_ID=ABC123"),
 		rulebuilder.NoMatchComponent("false positive 2", "ALGOLIA_APPLICATION_ID=ABC123456789"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"algolia"},
+	Fields:  []string{"app_id", "application_id"},
+	Pattern: `(?i)[a-z0-9]{10}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Identified an Algolia API Key, which could result in unauthorized search operations and data exposure on Algolia-managed platforms.",
 	ID:          "algolia-api-key",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"algolia"}, []string{"algolia"}, []string{"api_key", "key"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"algolia"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, []string{"api_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Components: []config.Component{
 		{RuleID: "algolia-application-id"},
 	},
@@ -89,4 +91,8 @@ var _ = rulebuilder.Add(config.Rule{
 			},
 		},
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"algolia"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)[a-z0-9]{32}`,
+}))

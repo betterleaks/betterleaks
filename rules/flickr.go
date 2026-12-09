@@ -5,16 +5,19 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "flickr-access-token",
 	Confidence:  "high",
 	Description: "Discovered a Flickr Access Token, posing a risk of unauthorized photo management and potential data leakage.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"flickr"}, []string{"flickr"}, []string{"api_key", "access_token", "token", "key"}, `(?i)[a-z0-9]{32}`),
 	Keywords: []string{
 		"flickr",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"flickr"}, []string{"api_key", "access_token", "token", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `flickrToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"flickr"},
+	Fields:  []string{"api_key", "access_token", "token", "key"},
+	Pattern: `(?i)[a-z0-9]{32}`,
+}))

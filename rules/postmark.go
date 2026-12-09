@@ -8,11 +8,10 @@ import (
 // Server and account tokens share the UUID shape. Try the read-only server
 // endpoint first, then the account endpoint, and reject the token only when
 // both authentication schemes return Postmark's documented 401 response.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "postmark-api-token.1",
 	Confidence:  "high",
 	Description: "Postmark server or account API token, which may allow access to email delivery and account configuration.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"postmark"}, []string{"postmark"}, []string{"server_token", "api_token", "account_token", "token"}, `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
 	Keywords:    []string{"postmark"},
 	ValidateExpr: `let server = http.get("https://api.postmarkapp.com/server", {
     "X-Postmark-Server-Token": finding["secret"],
@@ -30,7 +29,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(account))`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"postmark"}, []string{"server_token", "api_token", "account_token", "token"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "POSTMARK_SERVER_TOKEN=1f7b169c-846f-218a-b552-fa82fbf86758", "1f7b169c-846f-218a-b552-fa82fbf86758"),
 		rulebuilder.Match("true positive 2", `postmark: "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
@@ -39,4 +38,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "POSTMARK_SERVER_TOKEN=00000000-0000-0000-0000-000000000000"),
 		rulebuilder.NoMatch("false positive 3", "POSTMARK_SERVER_TOKEN=short"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"postmark"},
+	Fields:  []string{"server_token", "api_token", "account_token", "token"},
+	Pattern: `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+}))

@@ -53,19 +53,22 @@ let capabilities = analysis.capabilities({
   "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ValidateExpr: twitchValidateExpr,
 	AnalyzeExpr:  twitchAnalyzeExpr,
 	ID:           "twitch-api-token",
 	Confidence:   "medium",
 	Description:  "Discovered a Twitch API token, which could compromise streaming services and account integrations.",
-	Regex:        rulebuilder.ScopedAssignment([]string{"twitch"}, []string{"twitch"}, []string{"access_token", "oauth_token", "client_secret", "token"}, `(?i)[a-z0-9]{30}`),
 	RevokeExpr:   twitchRevokeExpr,
 	Keywords: []string{
 		"twitch",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"twitch"}, []string{"access_token", "oauth_token", "client_secret", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `twitchToken = "5fbbd6p84oe7ut4qrttebiwar77s63"`, "5fbbd6p84oe7ut4qrttebiwar77s63"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"twitch"},
+	Fields:  []string{"access_token", "oauth_token", "client_secret", "token"},
+	Pattern: `(?i)[a-z0-9]{30}`,
+}))

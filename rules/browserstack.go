@@ -5,17 +5,13 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "browserstack-username.1",
 	Confidence:  "medium",
 	Description: "BrowserStack username, used as a component of the BrowserStack access-key composite rule.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`browserstack[_.-]?(?:username|user)`}, []string{"browserstack"}, []string{"username", "user"},
-		`[A-Za-z0-9][A-Za-z0-9._-]{2,39}`,
-	),
-	Keywords:   []string{"browserstack"},
-	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, []string{"username", "user"}, rulebuilder.MinEntropy(2.0)),
+	Keywords:    []string{"browserstack"},
+	SkipReport:  true,
+	FilterExpr:  rulebuilder.MinEntropy(2.0),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "BROWSERSTACK_USERNAME=RFbD56TI2smT", "RFbD56TI2smT"),
 		rulebuilder.MatchComponent("true positive 2", `browserstack.user: "RFbD56TI2smT"`, "RFbD56TI2smT"),
@@ -23,17 +19,18 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatchComponent("false positive 2", "BROWSERSTACK_USERNAME=ab"),
 		rulebuilder.NoMatchComponent("false positive 3", "BROWSERSTACK_USERNAME=aaaaaaaaaaaa"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`browserstack[_.-]?(?:username|user)`},
+	Owners:  []string{"browserstack"},
+	Fields:  []string{"username", "user"},
+	Pattern: `[A-Za-z0-9][A-Za-z0-9._-]{2,39}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "browserstack-access-key.1",
 	Confidence:  "high",
 	Description: "BrowserStack access key, which may allow access to automated browser and device testing when paired with its username.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`browserstack[_.-]?(?:access[_.-]?)?(?:key|secret|token)`}, []string{"browserstack"}, []string{"access_key", "api_key", "key"},
-		`[A-Za-z0-9]{20}`,
-	),
-	Keywords: []string{"browserstack"},
+	Keywords:    []string{"browserstack"},
 	Components: []config.Component{
 		{RuleID: "browserstack-username.1", Within: "5L"},
 	},
@@ -48,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Authentication failed"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, []string{"access_key", "api_key", "key"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -68,4 +65,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "BROWSERSTACK_ACCESS_KEY=short"),
 		rulebuilder.NoMatch("false positive 3", "BROWSERSTACK_ACCESS_KEY=00000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`browserstack[_.-]?(?:access[_.-]?)?(?:key|secret|token)`},
+	Owners:  []string{"browserstack"},
+	Fields:  []string{"access_key", "api_key", "key"},
+	Pattern: `[A-Za-z0-9]{20}`,
+}))

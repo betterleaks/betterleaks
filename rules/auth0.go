@@ -21,17 +21,13 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "auth0-client-id.1",
 	Confidence:  "medium",
 	Description: "Auth0 client ID, used as a component of the Auth0 client-secret composite rule.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:id|identifier)`}, []string{"auth0"}, []string{"client_id"},
-		`[A-Za-z0-9_-]{32,60}`,
-	),
-	Keywords:   []string{"auth0"},
-	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, []string{"client_id"}, rulebuilder.MinEntropy(3.0)),
+	Keywords:    []string{"auth0"},
+	SkipReport:  true,
+	FilterExpr:  rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "AUTH0_CLIENT_ID=WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps", "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
 		rulebuilder.MatchComponent("true positive 2", `auth0.client_id: "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"`, "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
@@ -39,20 +35,21 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatchComponent("false positive 2", "AUTH0_CLIENT_ID=short"),
 		rulebuilder.NoMatchComponent("false positive 3", "AUTH0_CLIENT_ID=00000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`auth0[_.-]?(?:client[_.-]?)?(?:id|identifier)`},
+	Owners:  []string{"auth0"},
+	Fields:  []string{"client_id"},
+	Pattern: `[A-Za-z0-9_-]{32,60}`,
+}))
 
 // The invalid authorization code reaches grant validation only after Auth0
 // accepts the tenant, client ID, and client secret. An invalid_client error
 // is therefore a definitive rejection of the discovered credential pair.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "auth0-client-secret.1",
 	Confidence:  "high",
 	Description: "Auth0 client secret, which may allow an application to impersonate its OAuth client.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:secret|private|key|token)`}, []string{"auth0"}, []string{"client_secret", "secret"},
-		`[A-Za-z0-9_-]{64,128}`,
-	),
-	Keywords: []string{"auth0"},
+	Keywords:    []string{"auth0"},
 	Components: []config.Component{
 		{RuleID: "auth0-client-id.1", Within: "10L"},
 		{RuleID: "auth0-domain.1", Within: "10L"},
@@ -74,7 +71,7 @@ oauthError == "invalid_grant" ? {
   "result": "invalid",
   "reason": "Invalid Auth0 client credentials"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -94,4 +91,9 @@ oauthError == "invalid_grant" ? {
 		rulebuilder.NoMatch("false positive 2", "AUTH0_CLIENT_SECRET=short"),
 		rulebuilder.NoMatch("false positive 3", "AUTH0_CLIENT_SECRET=0000000000000000000000000000000000000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`auth0[_.-]?(?:client[_.-]?)?(?:secret|private|key|token)`},
+	Owners:  []string{"auth0"},
+	Fields:  []string{"client_secret", "secret"},
+	Pattern: `[A-Za-z0-9_-]{64,128}`,
+}))

@@ -5,29 +5,35 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Discovered a potential Bitbucket Client ID, risking unauthorized repository access and potential codebase exposure.",
 	ID:          "bitbucket-client-id",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"bitbucket"}, []string{"bitbucket"}, []string{"client_id", "consumer_key"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"bitbucket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, []string{"client_id", "consumer_key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bitbucketToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"bitbucket"},
+	Fields:  []string{"client_id", "consumer_key"},
+	Pattern: `(?i)[a-z0-9]{32}`,
+}))
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Discovered a potential Bitbucket Client Secret, posing a risk of compromised code repositories and unauthorized access.",
 	ID:          "bitbucket-client-secret",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"bitbucket"}, []string{"bitbucket"}, []string{"client_secret", "consumer_secret", "secret"}, `(?i)[a-z0-9=_\-]{64}`),
 	Keywords:    []string{"bitbucket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, []string{"client_secret", "consumer_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bitbucketToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"bitbucket"},
+	Fields:  []string{"client_secret", "consumer_secret", "secret"},
+	Pattern: `(?i)[a-z0-9=_\-]{64}`,
+}))
 
 // BBDC- prefix, then base64 of "<token id>:<random bytes>"
 var _ = rulebuilder.Add(config.Rule{

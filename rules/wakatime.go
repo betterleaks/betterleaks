@@ -24,25 +24,26 @@ r.status == 200 && type(r.json) == "map" && type(r.json?.data) == "map" && (r.js
 
 const wakaTimeAPIKeyAnalyzeExpr = rulebuilder.IdentityOnlyAnalyzeExpr
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "wakatime-api-key.1",
-	Confidence:  "high",
-	Description: "WakaTime API key version 1 (UUID format).",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`waka[_. -]?time(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`}, []string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"}, []string{"api_key", "key"},
-		`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
-	),
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
+	ID:           "wakatime-api-key.1",
+	Confidence:   "high",
+	Description:  "WakaTime API key version 1 (UUID format).",
 	Keywords:     []string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"},
 	ValidateExpr: wakaTimeAPIKeyValidateExpr,
 	AnalyzeExpr:  wakaTimeAPIKeyAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr:   rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "WAKATIME_API_KEY=a1b2c3d4-e5f6-7890-abcd-ef1234567890", "a1b2c3d4-e5f6-7890-abcd-ef1234567890"),
 		rulebuilder.Match("true positive 2", `waka_time_api_key: "d4e5f6a7-b8c9-0123-4567-89abcdef0123"`, "d4e5f6a7-b8c9-0123-4567-89abcdef0123"),
 		rulebuilder.NoMatch("false positive 1", "API_KEY=a1b2c3d4-e5f6-7890-abcd-ef1234567890"),
 		rulebuilder.NoMatch("false positive 2", "WAKATIME_API_KEY=00000000-0000-0000-0000-000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`waka[_. -]?time(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`},
+	Owners:  []string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:           "wakatime-api-key.2",

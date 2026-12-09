@@ -26,20 +26,21 @@ let known = role in ["USER", "ARCHITECT", "ADMIN"];
   "capabilities": analysis.capabilities({"read": known, "write": known, "admin": role == "ADMIN"})
 }`
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "fullstory-api-key",
-	Confidence:  "medium",
-	Description: "FullStory API key.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`(?:fullstory|fs_api|fullstory_api)`}, []string{"fullstory", "fs_api"}, []string{"api_key", "key"},
-		`(?i)(?:na1|eu1)\.[A-Za-z0-9]{20,}`,
-	),
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
+	ID:           "fullstory-api-key",
+	Confidence:   "medium",
+	Description:  "FullStory API key.",
 	Keywords:     []string{"fullstory", "fs_api"},
 	ValidateExpr: fullstoryValidateExpr,
 	AnalyzeExpr:  fullstoryAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"fullstory", "fs_api"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.3)),
+	FilterExpr:   rulebuilder.MinEntropy(3.3),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `fullstory_api_token = "na1.5fbbd6p84oe7ut4qrttebiwar77s63do"`, "na1.5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", "FULLSTORY_API_KEY=na1.short"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`(?:fullstory|fs_api|fullstory_api)`},
+	Owners:  []string{"fullstory", "fs_api"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)(?:na1|eu1)\.[A-Za-z0-9]{20,}`,
+}))

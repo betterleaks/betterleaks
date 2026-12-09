@@ -30,15 +30,13 @@ r.status == 200 && type(r.json) == "map" && (r.json?.account_id ?? "") != "" ? {
 
 const mailchimpAnalyzeExpr = rulebuilder.IdentityOnlyAnalyzeExpr
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "mailchimp-api-key",
 	Confidence:  "high",
 	Description: "Identified a Mailchimp API key, potentially compromising email marketing campaigns and subscriber data.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"MailchimpSDK.initialize", "mailchimp"}, []string{"mailchimp"}, []string{"api_key", "key"}, `(?i)[a-f0-9]{32}-us\d\d`),
 	Keywords: []string{
 		"mailchimp",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"mailchimp"}, []string{"api_key", "key"}, ""),
 	ValidateExpr: mailchimpValidateExpr,
 	AnalyzeExpr:  mailchimpAnalyzeExpr,
 	Tests: []config.RuleTest{
@@ -47,4 +45,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 2", `MAILCHIMPE_KEY = "b5b9f8e50c640da28993e8b6a48e3e53-us18"`, "b5b9f8e50c640da28993e8b6a48e3e53-us18"),
 		rulebuilder.NoMatch("false positive 1", "MailchimpSDK.initialize(token: 3012a5754bbd716926f99c028f7ea428-us18)"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"MailchimpSDK.initialize", "mailchimp"},
+	Owners:  []string{"mailchimp"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)[a-f0-9]{32}-us\d\d`,
+}))

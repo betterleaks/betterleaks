@@ -19,23 +19,24 @@ const pineconeValidateExpr = `let r = http.get("https://api.pinecone.io/indexes"
     "reason": "Unauthorized"
   } : validate.unknown(r)`
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "pinecone-api-key.1",
-	Confidence:  "medium",
-	Description: "Pinecone API key version 1 (UUID format).",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`pinecone(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`}, []string{"pinecone"}, []string{"api_key", "key"},
-		`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
-	),
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
+	ID:           "pinecone-api-key.1",
+	Confidence:   "medium",
+	Description:  "Pinecone API key version 1 (UUID format).",
 	Keywords:     []string{"pinecone"},
 	ValidateExpr: pineconeValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"pinecone"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr:   rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "PINECONE_API_KEY=62b0dbfe-3489-4b79-b850-34d911527c88", "62b0dbfe-3489-4b79-b850-34d911527c88"),
 		rulebuilder.NoMatch("false positive 1", "DATABASE_ID=62b0dbfe-3489-4b79-b850-34d911527c88"),
 		rulebuilder.NoMatch("false positive 2", "PINECONE_API_KEY=00000000-0000-0000-0000-000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`pinecone(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`},
+	Owners:  []string{"pinecone"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:           "pinecone-api-key.2",

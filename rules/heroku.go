@@ -5,19 +5,21 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Detected a Heroku API Key, potentially compromising cloud application deployments and operational security.",
 	ID:          "heroku-api-key",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"heroku"}, []string{"heroku"}, []string{"api_key", "auth_token", "token", "key"}, `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
 	Keywords:    []string{"heroku"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"heroku"}, []string{"api_key", "auth_token", "token", "key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `herokuToken = "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
 		rulebuilder.Match("true positive 1", `const HEROKU_KEY = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
 		rulebuilder.Match("true positive 2", `heroku_api_key = "832d2129-a846-4e27-99f4-7004b6ad53ef"`, "832d2129-a846-4e27-99f4-7004b6ad53ef"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"heroku"},
+	Fields:  []string{"api_key", "auth_token", "token", "key"},
+	Pattern: `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Heroku API Key, potentially compromising cloud application deployments and operational security.",

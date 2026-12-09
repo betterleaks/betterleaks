@@ -6,19 +6,23 @@ import (
 )
 
 // https://docs.private-ai.com/reference/latest/operation/metrics_metrics_get/
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "privateai-api-token",
 	Confidence:  "medium",
 	Description: "Identified a PrivateAI Token, posing a risk of unauthorized access to AI services and data manipulation.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"private[_-]?ai"}, []string{"privateai", "private_ai", "private-ai"}, []string{"api_key", "api_token", "key", "token"}, `[a-z0-9]{32}`),
 	Keywords: []string{
 		"privateai",
 		"private_ai",
 		"private-ai",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"privateai", "private_ai", "private-ai"}, []string{"api_key", "api_token", "key", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `privateai_api_token = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", `const privateaiToken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";`),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"private[_-]?ai"},
+	Owners:  []string{"privateai", "private_ai", "private-ai"},
+	Fields:  []string{"api_key", "api_token", "key", "token"},
+	Pattern: `[a-z0-9]{32}`,
+}))

@@ -20,15 +20,11 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "snowflake-programmatic-access-token.1",
 	Confidence:  "high",
 	Description: "Snowflake programmatic access token.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`(?:snowflake[_. -]*(?:programmatic[_. -]*)?(?:access[_. -]*)?token|sf[_. -]*token)`}, []string{"snowflake", "sf_token"}, []string{"token", "access_token", "programmatic_access_token", "pat", "password"},
-		`[A-Za-z0-9_-]{100,500}`,
-	),
-	Keywords: []string{"snowflake", "sf_token"},
+	Keywords:    []string{"snowflake", "sf_token"},
 	Components: []config.Component{
 		{RuleID: "snowflake-account-host.1", Within: "30L"},
 	},
@@ -44,7 +40,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"snowflake", "sf_token"}, []string{"token", "access_token", "programmatic_access_token", "pat", "password"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -56,4 +52,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", "SNOWFLAKE_TOKEN=short"),
 		rulebuilder.NoMatch("false positive 2", "ACCESS_TOKEN=AbCdEfGhIjKlMnOpQrStUvWxYz1234567890AbCdEfGhIjKlMnOpQrStUvWxYz1234567890AbCdEfGhIjKlMnOpQrStUvWxYz12"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`(?:snowflake[_. -]*(?:programmatic[_. -]*)?(?:access[_. -]*)?token|sf[_. -]*token)`},
+	Owners:  []string{"snowflake", "sf_token"},
+	Fields:  []string{"token", "access_token", "programmatic_access_token", "pat", "password"},
+	Pattern: `[A-Za-z0-9_-]{100,500}`,
+}))

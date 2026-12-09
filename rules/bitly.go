@@ -32,18 +32,22 @@ r.status == 200 && type(r.json) == "map" && (r.json?.login ?? "") != "" ? {
 
 const bitlyAnalyzeExpr = rulebuilder.IdentityOnlyAnalyzeExpr
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:           "bitly-access-token",
 	Confidence:   "high",
 	Description:  "Detected a Bitly access token, which may allow unauthorized access to Bitly account and link management APIs.",
-	Regex:        rulebuilder.ScopedPattern(`(?i)\bbitly(?:.|[\n\r]){0,32}?(?:SECRET|PRIVATE|ACCESS|KEY|TOKEN)(?:.|[\n\r]){0,32}?([a-f0-9]{40})\b`, []string{"bitly"}, []string{"access_token", "api_token", "token", "api_key"}, `(?i)[a-f0-9]{40}`),
 	Keywords:     []string{"bitly"},
 	ValidateExpr: bitlyValidateExpr,
 	AnalyzeExpr:  bitlyAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"bitly"}, []string{"access_token", "api_token", "token", "api_key"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "bitly_token = 20e9817b9c5ddde1b0cec7622bfc557dbc823791", "20e9817b9c5ddde1b0cec7622bfc557dbc823791"),
 		rulebuilder.NoMatch("false positive 1", "token = 20e9817b9c5ddde1b0cec7622bfc557dbc823791"),
 		rulebuilder.NoMatch("false positive 2", "bitly_token = 20e9817b9c5ddde1b0cec7622bfc557dbc82379"),
 	},
-})
+}, rulebuilder.Scope{
+	DirectRegex: `(?i)\bbitly(?:.|[\n\r]){0,32}?(?:SECRET|PRIVATE|ACCESS|KEY|TOKEN)(?:.|[\n\r]){0,32}?([a-f0-9]{40})\b`,
+	Owners:      []string{"bitly"},
+	Fields:      []string{"access_token", "api_token", "token", "api_key"},
+	Pattern:     `(?i)[a-f0-9]{40}`,
+}))

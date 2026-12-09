@@ -26,13 +26,12 @@ const elevenlabsAnalyzeExpr = `let input = validation.analysis;
   "capabilities": []
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:           "elevenlabs-api-key",
 	Confidence:   "high",
 	Description:  "Detected an ElevenLabs API Key, which may expose AI voice synthesis services to unauthorized access.",
-	Regex:        rulebuilder.ScopedAssignment([]string{"elevenlabs"}, []string{"elevenlabs"}, []string{"api_key", "key"}, `(?i)sk_[0-9a-f]{48}`),
 	Keywords:     []string{"elevenlabs"},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"elevenlabs"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr:   `entropy(finding["secret"]) <= 3.5`,
 	ValidateExpr: elevenlabsValidateExpr,
 	AnalyzeExpr:  elevenlabsAnalyzeExpr,
 	Tests: []config.RuleTest{
@@ -40,4 +39,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("Too short", "elevenlabs_key = sk_2a30e5a0d39d5f2c5f6a9d2f95cd0160"),
 		rulebuilder.NoMatch("Wrong prefix", "elevenlabs_key = ak_2a30e5a0d39d5f2c5f6a9d2f95cd016049a6323985479bfd"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"elevenlabs"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `(?i)sk_[0-9a-f]{48}`,
+}))

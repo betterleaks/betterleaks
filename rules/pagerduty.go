@@ -5,11 +5,10 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "pagerduty-authorization-token.1",
 	Confidence:  "high",
 	Description: "PagerDuty authorization token, which may allow access to PagerDuty account and incident data.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"pagerduty"}, []string{"pagerduty"}, []string{"api_key", "api_token", "auth_token", "token"}, `u\+[A-Za-z0-9_+-]{18}`),
 	Keywords:    []string{"pagerduty"},
 	ValidateExpr: `let r = http.get("https://api.pagerduty.com/users?limit=1", {
     "Authorization": "Token token=" + finding["secret"],
@@ -20,7 +19,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"pagerduty"}, []string{"api_key", "api_token", "auth_token", "token"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "PAGERDUTY_API_TOKEN=u+YiZCmtb+JDzrn7j7hg", "u+YiZCmtb+JDzrn7j7hg"),
 		rulebuilder.Match("true positive 2", `pagerduty authorization: "u+YiZCmtb+JDzrn7j7hg"`, "u+YiZCmtb+JDzrn7j7hg"),
@@ -28,4 +27,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "PAGERDUTY_API_TOKEN=u+short"),
 		rulebuilder.NoMatch("false positive 3", "PAGERDUTY_API_TOKEN=u+000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"pagerduty"},
+	Fields:  []string{"api_key", "api_token", "auth_token", "token"},
+	Pattern: `u\+[A-Za-z0-9_+-]{18}`,
+}))

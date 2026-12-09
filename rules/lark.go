@@ -19,11 +19,10 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "lark-app-secret",
 	Confidence:  "high",
 	Description: "Lark application secret.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"lark", "larksuite"}, []string{"lark", "larksuite"}, []string{"app_secret", "client_secret", "secret"}, `(?i)[A-Za-z0-9]{32}`),
 	Keywords:    []string{"lark", "larksuite"},
 	Components: []config.Component{
 		{RuleID: "lark-app-id"},
@@ -39,7 +38,7 @@ r.status == 200 && code == 0 ? {
     "result": "invalid",
     "reason": (r.json?.msg ?? "Invalid application credentials")
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"lark", "larksuite"}, []string{"app_secret", "client_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -51,4 +50,8 @@ r.status == 200 && code == 0 ? {
 		rulebuilder.NoMatch("false positive 1", "LARK_APP_SECRET=short"),
 		rulebuilder.NoMatch("false positive 2", "OTHER_APP_SECRET=AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"lark", "larksuite"},
+	Fields:  []string{"app_secret", "client_secret", "secret"},
+	Pattern: `(?i)[A-Za-z0-9]{32}`,
+}))

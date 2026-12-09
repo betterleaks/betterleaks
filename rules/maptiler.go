@@ -5,23 +5,27 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "maptiler-api-key",
 	Confidence:  "medium",
 	Description: "Detected a MapTiler API key, which may allow access to MapTiler Cloud mapping and tile APIs.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"maptiler", "map_tiler", "map\\-tiler"}, []string{"maptiler", "map_tiler", "map-tiler"}, []string{"api_key", "key"}, `[A-Za-z0-9]{20}`),
 	Keywords:    []string{"maptiler", "map_tiler", "map-tiler"},
 	ValidateExpr: `let r = http.get("https://api.maptiler.com/weather/latest.json?" + "key=" + strings.urlQueryEscape(finding["secret"]), {});
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [403]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"maptiler", "map_tiler", "map-tiler"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `maptiler = "sFSs7DzWTqRo4ceWwuNt"`, `sFSs7DzWTqRo4ceWwuNt`),
 		rulebuilder.NoMatch("near miss 1", `maptiler = "D7FOY8LwPwQYv6iQmc5"`),
 		rulebuilder.NoMatch("near miss 2", `maptiler = "zoXh1rYGA5Sfitc41ykrd"`),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"maptiler", "map_tiler", "map\\-tiler"},
+	Owners:  []string{"maptiler", "map_tiler", "map-tiler"},
+	Fields:  []string{"api_key", "key"},
+	Pattern: `[A-Za-z0-9]{20}`,
+}))
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "maptiler-api-key-url",

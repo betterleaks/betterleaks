@@ -5,16 +5,12 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "scaleway-secret-key",
 	Confidence:  "high",
 	Description: "Identified a standalone Scaleway Secret Key. This can be used to authenticate API requests.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`(?:scaleway|scw).{0,20}?(?:secret|token)`}, []string{"scaleway", "scw"}, []string{"secret_key", "api_secret"},
-		`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
-	),
-	FilterExpr: rulebuilder.InScopeFilter([]string{"scaleway", "scw"}, []string{"secret_key", "api_secret"}, rulebuilder.MinEntropy(3)),
-	Keywords:   []string{"scaleway", "scw"},
+	FilterExpr:  rulebuilder.MinEntropy(3),
+	Keywords:    []string{"scaleway", "scw"},
 	ValidateExpr: `let r = http.get("https://api.scaleway.com/instance/v1/zones/fr-par-1/servers", {
     "X-Auth-Token": secret,
     "Accept": "application/json"
@@ -32,4 +28,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", `scaleway_secret = "not-a-uuid"`),
 		rulebuilder.NoMatch("false positive 2", `scw_token = "12345678-1234-1234-1234-12345678901"`),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`(?:scaleway|scw).{0,20}?(?:secret|token)`},
+	Owners:  []string{"scaleway", "scw"},
+	Fields:  []string{"secret_key", "api_secret"},
+	Pattern: `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
+}))

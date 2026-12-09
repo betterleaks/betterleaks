@@ -7,13 +7,12 @@ import (
 
 // WooCommerce stores are self-hosted on customer-controlled domains. Avoid
 // turning an arbitrary nearby store URL into a validation request target.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "woocommerce-consumer-secret.1",
 	Confidence:  "high",
 	Description: "WooCommerce REST API consumer secret, which may allow read or write access to a store with the associated consumer key.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"woo"}, []string{"woo", "woocommerce"}, []string{"consumer_secret", "api_secret", "secret"}, `(?i)cs_[a-f0-9]{40}`),
 	Keywords:    []string{"wooc", "woo-", "woo_", "cs_", "woocommerce"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"woo", "woocommerce"}, []string{"consumer_secret", "api_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:  rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `wooToken = "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.Match("true positive 1", `WOO_CONSUMER_SECRET="cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
@@ -23,4 +22,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 3", "WOOCOMMERCE_CONSUMER_SECRET=cs_short"),
 		rulebuilder.NoMatch("false positive 4", "WOOCOMMERCE_CONSUMER_SECRET=cs_0000000000000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"woo"},
+	Owners:  []string{"woo", "woocommerce"},
+	Fields:  []string{"consumer_secret", "api_secret", "secret"},
+	Pattern: `(?i)cs_[a-f0-9]{40}`,
+}))

@@ -14,16 +14,17 @@ import (
 // compiledRule owns the runtime regexes for an immutable snapshot of a rule.
 // Regex backends are initialized lazily, unless precompilation is requested.
 type compiledRule struct {
-	hash          string
-	guard         keywordGuard
-	span          *regexspan.Plan
-	searchAnchors []string
-	rule          config.Rule
-	regex         *regexp.Regexp
-	path          *regexp.Regexp
-	pathSuffixes  []string
-	filter        exprruntime.Program
-	components    []compiledComponent
+	hash           string
+	guard          keywordGuard
+	span           *regexspan.Plan
+	searchAnchors  []string
+	rule           config.Rule
+	regex          *regexp.Regexp
+	path           *regexp.Regexp
+	pathSuffixes   []string
+	filter         exprruntime.Program
+	hasScopeFilter bool
+	components     []compiledComponent
 }
 
 type compiledComponent struct {

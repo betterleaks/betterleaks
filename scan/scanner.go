@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -752,7 +753,11 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 		rule := source
 		rule.Keywords = slices.Clone(source.Keywords)
 		rule.Tags = slices.Clone(source.Tags)
-		compiled := compiledRule{rule: rule, hash: hashes[rule.ID]}
+		compiled := compiledRule{
+			rule:           rule,
+			hash:           hashes[rule.ID],
+			hasScopeFilter: strings.Contains(rule.FilterExpr, "inScope(") || strings.Contains(rule.FilterExpr, "scope("),
+		}
 		if rule.Regex != "" {
 			// Share one syntax tree across the internal analyses without retaining it.
 			parsed, err := syntax.Parse(rule.Regex, syntax.Perl)
@@ -865,7 +870,11 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
 		}
 		if r.regex.NumSubexp() > 0 {
-			return r.regex.FindAllStringSubmatchIndex(raw, -1), nil
+			found := r.regex.FindAllStringSubmatchIndex(raw, -1)
+			if len(found) > 0 && r.hasScopeFilter {
+				found = expandScopedMatches(r.regex, r.rule.ValueGroup, raw, found)
+			}
+			return found, nil
 		}
 		return r.regex.FindAllStringIndex(raw, -1), nil
 	}
@@ -1502,4 +1511,92 @@ func (s *Scanner) isSuppressedByOwner(f report.Finding, owner *report.Finding) b
 // Specificity is immutable rule configuration, not finding data.
 func (s *Scanner) ruleSpecificity(id string) int {
 	return s.rulesBySpecificity[s.ruleIndexByID[id]].rule.Specificity
+}
+
+const (
+	maxScopedRetryBytes = 4096
+	maxScopedRetries    = 8
+	scopedMaskByte      = 0x1f
+)
+
+// expandScopedMatches recovers additional candidates sharing the same provider
+// anchor when a scoped regex match spans a container delimiter or newline
+// before its captured value (for example, an earlier decoy value inside
+// {"deepgram":{"metadata":{"value":V1},"api_key":V2}}, a nested foreign call
+// before the real key, or multiple credentials for one rule in the same block).
+// Non-scoped matches take a zero-allocation fast path.
+func expandScopedMatches(re *blregexp.Regexp, valueGroup int, raw string, matches [][]int) [][]int {
+	hasScoped := false
+	for _, m := range matches {
+		v := captureSpan(m, valueGroup, Span{m[0], m[1]})
+		if v.Start > m[0] && v.End <= m[1] && hasScopeDelimiter(raw[m[0]:v.Start]) {
+			hasScoped = true
+			break
+		}
+	}
+	if !hasScoped {
+		return matches
+	}
+
+	seenValues := make(map[Span]struct{}, len(matches)+4)
+	for _, m := range matches {
+		seenValues[captureSpan(m, valueGroup, Span{m[0], m[1]})] = struct{}{}
+	}
+
+	out := matches
+	for _, m := range matches {
+		v := captureSpan(m, valueGroup, Span{m[0], m[1]})
+		if v.Start <= m[0] || v.End > m[1] || !hasScopeDelimiter(raw[m[0]:v.Start]) {
+			continue
+		}
+		base := m[0]
+		limit := min(len(raw), base+maxScopedRetryBytes)
+		if v.End > limit {
+			continue
+		}
+		buf := []byte(raw[base:limit])
+		cur := v
+		for range maxScopedRetries {
+			for i := cur.Start - base; i < cur.End-base; i++ {
+				buf[i] = scopedMaskByte
+			}
+			part := re.FindAllStringSubmatchIndex(string(buf), 1)
+			if len(part) == 0 {
+				break
+			}
+			next := part[0]
+			for i, idx := range next {
+				if idx >= 0 {
+					next[i] = idx + base
+				}
+			}
+			nv := captureSpan(next, valueGroup, Span{next[0], next[1]})
+			if nv.End <= nv.Start || nv.Start < base || nv.End > limit {
+				break
+			}
+			if bytes.IndexByte(buf[nv.Start-base:nv.End-base], scopedMaskByte) >= 0 {
+				break
+			}
+			if _, seen := seenValues[nv]; seen {
+				break
+			}
+			if next[0] >= m[1] {
+				break
+			}
+			seenValues[nv] = struct{}{}
+			out = append(out, next)
+			cur = nv
+		}
+	}
+	return out
+}
+
+func hasScopeDelimiter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\n', '(', '{', '[', '<':
+			return true
+		}
+	}
+	return false
 }

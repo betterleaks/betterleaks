@@ -161,7 +161,7 @@ func testRule(t testing.TB, id string) *config.Rule {
 
 var (
 	inScopeOwnersRE   = stdregexp.MustCompile(`inScope\(finding,\s*\[([^\]]+)\]`)
-	secondaryFieldsRE = stdregexp.MustCompile(`\[\^\\w\.-\]\(\?:\(\?i:\(\?:([^)|]+)`)
+	secondaryFieldsRE = stdregexp.MustCompile(`\[\^\\w\.-\]\(\?:\(\?:([^)|]+)`)
 )
 
 func extractInScopeOwners(filterExpr string) []string {
@@ -186,7 +186,7 @@ func extractFirstSecondaryField(regex string) string {
 		return ""
 	}
 	first := strings.Split(m[1], "|")[0]
-	return strings.ReplaceAll(first, `[_.-]?`, "_")
+	return strings.ReplaceAll(first, `[ _.-]?`, "_")
 }
 
 // TestScopedRegexFilterCatalog verifies every default rule using inScope(...)

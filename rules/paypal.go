@@ -30,39 +30,39 @@ let capabilities = analysis.capabilities({
   "capabilities": capabilities
 }`
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "paypal-client-id.1",
 	Confidence:  "medium",
 	Description: "PayPal OAuth client ID, used as a component of the PayPal client-secret composite rule.",
-	Regex:       rulebuilder.ScopedAssignment([]string{`paypal[_.-]?(?:client[_.-]?)?(?:id|user)`}, []string{"paypal"}, []string{"client_id"}, `A[A-Za-z0-9_-]{78,99}`),
 	Keywords:    []string{"paypal"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"paypal"}, []string{"client_id"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:  rulebuilder.MinEntropy(3.5),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "PAYPAL_CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f", "AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
 		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
 		rulebuilder.NoMatchComponent("false positive 2", "PAYPAL_CLIENT_ID=Ashort"),
 		rulebuilder.NoMatchComponent("false positive 3", "PAYPAL_CLIENT_ID=A00000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`paypal[_.-]?(?:client[_.-]?)?(?:id|user)`},
+	Owners:  []string{"paypal"},
+	Fields:  []string{"client_id"},
+	Pattern: `A[A-Za-z0-9_-]{78,99}`,
+}))
 
 // Sandbox and production credentials share their shape. The production
 // token endpoint can prove a matching pair valid; a rejection remains
 // unknown rather than misclassifying sandbox credentials.
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "paypal-client-secret.1",
 	Confidence:  "high",
 	Description: "PayPal OAuth client secret, which may allow access to PayPal REST APIs when paired with its client ID.",
-	Regex: rulebuilder.ScopedAssignment(
-		[]string{`paypal[_.-]?(?:client[_.-]?)?(?:secret|private|access|key|token)`}, []string{"paypal"}, []string{"client_secret", "secret"},
-		`[A-Za-z0-9_.-]{78,120}`,
-	),
-	Keywords: []string{"paypal"},
+	Keywords:    []string{"paypal"},
 	Components: []config.Component{
 		{RuleID: "paypal-client-id.1", Within: "5L"},
 	},
 	ValidateExpr: paypalValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"paypal"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.MinEntropy(3.5),
 	AnalyzeExpr:  paypalAnalyzeExpr,
 	Tests: []config.RuleTest{
 		{
@@ -76,4 +76,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 2", "PAYPAL_CLIENT_SECRET=short"),
 		rulebuilder.NoMatch("false positive 3", "PAYPAL_CLIENT_SECRET=000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{`paypal[_.-]?(?:client[_.-]?)?(?:secret|private|access|key|token)`},
+	Owners:  []string{"paypal"},
+	Fields:  []string{"client_secret", "secret"},
+	Pattern: `[A-Za-z0-9_.-]{78,120}`,
+}))

@@ -7,19 +7,22 @@ import (
 
 // This rule includes both App Secret and Client Access Token
 // https://developers.facebook.com/docs/facebook-login/guides/access-tokens/
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "facebook-secret",
 	Confidence:  "high",
 	Description: "Discovered a Facebook Application secret, posing a risk of unauthorized access to Facebook accounts and personal data exposure.",
-	Regex:       rulebuilder.ScopedAssignment([]string{"facebook"}, []string{"facebook"}, []string{"app_secret", "client_secret", "secret"}, `(?i)[a-f0-9]{32}`),
 	Keywords:    []string{"facebook"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"facebook"}, []string{"app_secret", "client_secret", "secret"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `facebookToken = "1f7b169c846f218ab552fa82fbf86758"`, "1f7b169c846f218ab552fa82fbf86758"),
 		rulebuilder.Match("true positive 1", `facebook_app_secret = "6dca6432e45d933e13650d1882bd5e69"`, "6dca6432e45d933e13650d1882bd5e69"),
 		rulebuilder.Match("true positive 2", "facebook_client_access_token: 26f5fd13099f2c1331aafb86f6489692", "26f5fd13099f2c1331aafb86f6489692"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"facebook"},
+	Fields:  []string{"app_secret", "client_secret", "secret"},
+	Pattern: `(?i)[a-f0-9]{32}`,
+}))
 
 // https://developers.facebook.com/docs/facebook-login/guides/access-tokens/#apptokens
 var _ = rulebuilder.Add(config.Rule{

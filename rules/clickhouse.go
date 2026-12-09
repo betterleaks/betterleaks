@@ -45,17 +45,21 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	ID:          "clickhouse-cloud-key-id",
 	Confidence:  "high",
 	Description: "Detected a ClickHouse Cloud key ID, used as a component of the clickhouse-cloud-api-secret-key composite rule.",
-	Regex:       rulebuilder.ScopedPattern(`(?i)\bclickhouse(?:.|[\n\r]){0,16}?(?:ID|USER)(?:.|[\n\r]){0,16}?([a-z0-9]{20})`, []string{"clickhouse"}, []string{"key_id", "api_key_id", "username", "user"}, `(?i)[a-z0-9]{20}`),
 	Keywords:    []string{"clickhouse"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"clickhouse"}, []string{"key_id", "api_key_id", "username", "user"}, `entropy(finding["secret"]) < 3.0`),
+	FilterExpr:  `entropy(finding["secret"]) < 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "clickhouse_id = 4ywspD2Tb0gJh4QbLnDI", "4ywspD2Tb0gJh4QbLnDI"),
 		rulebuilder.NoMatchComponent("false positive 1", "id = 4ywspD2Tb0gJh4QbLnDI"),
 		rulebuilder.NoMatchComponent("false positive 2", "clickhouse_id = short"),
 	},
-})
+}, rulebuilder.Scope{
+	DirectRegex: `(?i)\bclickhouse(?:.|[\n\r]){0,16}?(?:ID|USER)(?:.|[\n\r]){0,16}?([a-z0-9]{20})`,
+	Owners:      []string{"clickhouse"},
+	Fields:      []string{"key_id", "api_key_id", "username", "user"},
+	Pattern:     `(?i)[a-z0-9]{20}`,
+}))

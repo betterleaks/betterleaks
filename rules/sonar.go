@@ -5,13 +5,11 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
+var _ = rulebuilder.Add(rulebuilder.Scoped(config.Rule{
 	Description: "Uncovered a Sonar API token, potentially compromising software vulnerability scanning and code security.",
 	ID:          "sonar-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.ScopedAssignment([]string{"sonar[_.-]?(?:login|token)"}, []string{"sonar"}, []string{"token", "login", "api_token"}, `(?i)(?:squ_|sqp_|sqa_)?[a-z0-9=_\-]{40}`),
 	Keywords:    []string{"sonar"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"sonar"}, []string{"token", "login", "api_token"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sonarToken = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),
 		rulebuilder.Match("true positive 1", `const SONAR_LOGIN = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),
@@ -23,4 +21,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 7", `SONAR_LOGIN := "sqp_12345678ABCDEFH1234567890ABCDEFH12345678"`, "sqp_12345678ABCDEFH1234567890ABCDEFH12345678"),
 		rulebuilder.Match("true positive 8", `SONAR.TOKEN = "sqa_12345678ABCDEFH1234567890ABCDEFH12345678"`, "sqa_12345678ABCDEFH1234567890ABCDEFH12345678"),
 	},
-})
+}, rulebuilder.Scope{
+	Names:   []string{"sonar[_.-]?(?:login|token)"},
+	Owners:  []string{"sonar"},
+	Fields:  []string{"token", "login", "api_token"},
+	Pattern: `(?i)(?:squ_|sqp_|sqa_)?[a-z0-9=_\-]{40}`,
+}))
