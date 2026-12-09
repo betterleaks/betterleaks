@@ -313,17 +313,43 @@ const (
 	azureLegacyKeyField          = `(?:(?:azure(?:[_.-]?(?:open[_.-]?ai|cognitive[_.-]?services))?|open[_.-]?ai|key)[_.-]?)?(?:api[_.-]?)?key|authvalue|ocp-apim-subscription-key`
 )
 
+// https://learn.microsoft.com/en-us/rest/api/azureopenai/models/list?view=rest-azureopenai-2024-10-21
+const azureOpenAIValidateExpr = `let instance = lower(components["` + azureCognitiveServicesInstance + `"]?.secret ?? "");
+let service = lower(components["` + azureCognitiveServicesInstance + `"]?.captures?.azure_service ?? "openai");
+if instance matches "^` + azureResourceLabel + `$" && service in ["openai", "cognitiveservices"] {
+  let r = http.get("https://" + instance + "." + service + ".azure.com/openai/models?api-version=2024-10-21", {
+    "api-key": finding["secret"]
+  });
+  r.status == 200 && type(r.json) == "map" && r.json?.object == "list" && type(r.json?.data) == "array" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "invalid", "reason": "API key rejected by this Azure instance"
+  } : validate.unknown(r)
+} else {
+  {"result": "needs_validation", "reason": "Validation requires an Azure OpenAI or Cognitive Services instance"}
+}`
+
 var _ = rulebuilder.Add(config.Rule{
 	ID:          azureCognitiveServicesInstance,
 	Confidence:  "medium",
 	Description: "Detected an Azure OpenAI or Cognitive Services resource name.",
-	Regex: `(?im)(?:^|[\t "'\x60=(:,<\[{])(?:(?:https?|wss?)://)?(` + azureResourceLabel + `)\.(?:openai|cognitiveservices)\.azure\.com(?::[0-9]{1,5})?(?:[/?#\s"'\x60,;)}\]>]|$)` +
+	Regex: `(?im)(?:^|[\t "'\x60=(:,<\[{])(?:(?:https?|wss?)://)?(` + azureResourceLabel + `)\.(?P<azure_service>openai|cognitiveservices)\.azure\.com(?::[0-9]{1,5})?(?:[/?#\s"'\x60,;)}\]>]|$)` +
 		`|(?:^|[^\w.\r\n-])` + azureInstanceField + `["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?(` + azureResourceLabel + `)(?:["'\x60 \t\r,;)}\]#]|$)`,
 	Keywords:   []string{"openai.azure.com", "cognitiveservices.azure.com", "instance"},
 	SkipReport: true,
 	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("WebSocket URL", `endpoint = "wss://example-ai.openai.azure.com/openai/realtime"`, "example-ai"),
-		rulebuilder.MatchComponent("bare hostname", `endpoint: example-cog.cognitiveservices.azure.com`, "example-cog"),
+		{
+			Name:   "WebSocket URL",
+			Mode:   "match",
+			Input:  `endpoint = "wss://example-ai.openai.azure.com/openai/realtime"`,
+			Expect: []config.ExpectedFinding{{Secret: "example-ai", Captures: map[string]string{"azure_service": "openai"}}},
+		},
+		{
+			Name:   "bare hostname",
+			Mode:   "match",
+			Input:  `endpoint: example-cog.cognitiveservices.azure.com`,
+			Expect: []config.ExpectedFinding{{Secret: "example-cog", Captures: map[string]string{"azure_service": "cognitiveservices"}}},
+		},
 		rulebuilder.MatchComponent("bare instance", `instance = "example-ai"`, "example-ai"),
 		rulebuilder.MatchComponent("qualified instance", `AZURE_OPENAI_INSTANCE = example-ai`, "example-ai"),
 		rulebuilder.NoMatchComponent("lookalike hostname", `endpoint = "https://example-ai.openai.azure.com.example.invalid"`),
@@ -333,6 +359,7 @@ var _ = rulebuilder.Add(config.Rule{
 const (
 	microsoftCASKKeyExample     = "Yox5NcIQwMmUTY24BVY5RKiFXilgnX93j1o9dfVo8p0yrbUzRfeiJQQJampx8SI0HzyGZEipt6ahnzgjdOIe"
 	microsoftCASKBase64Example  = "+nR5cbjFBcgWvq9L7LyVZFRBQxWk7W0JvJIUAyt2TMAt4KzPrstjJQQJ6oypBHzcBB6taEv8gShYZ9d4GVz/"
+	azureCognitiveKeyExample    = "Yox5NcIQwMmUTY24BVY5RKiFXilgnX93j1o9dfVo8p0yrbUzRfeiJQQJ99ampx8SI0HzyGZEAAABACOGzgjd"
 	azureLegacyOpenAIKeyExample = "9e0dc31a03ebc056afd816149cb8e524"
 )
 
@@ -346,18 +373,20 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:      `(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+/]{52}JQQJ[A-Za-z0-9+/]{28})(?:[^A-Za-z0-9+/_=-]|$)`,
 	Keywords:   []string{"jqqj"},
 	Components: []config.Component{{RuleID: azureCognitiveServicesInstance, Within: azureCognitiveServicesWithin, Optional: true}},
-	ValidateExpr: `{
+	ValidateExpr: `finding["secret"] contains "ACOG" ? (
+` + azureOpenAIValidateExpr + `
+) : {
   "result": "needs_validation",
-  "reason": "Microsoft CASK key validation has not been implemented"
+  "reason": "Microsoft CASK key lacks the Azure Cognitive Services signature (ACOG)"
 }`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("standalone key", microsoftCASKKeyExample, microsoftCASKKeyExample),
 		rulebuilder.Match("unquoted Base64 value", "key="+microsoftCASKBase64Example, microsoftCASKBase64Example),
 		{
 			Name:  "attach nearby Azure instance",
-			Input: "api_key = '" + microsoftCASKKeyExample + "'\nendpoint = 'https://example-ai.openai.azure.com'",
+			Input: "api_key = '" + azureCognitiveKeyExample + "'\nendpoint = 'https://example-ai.openai.azure.com'",
 			Expect: []config.ExpectedFinding{{
-				Secret:        microsoftCASKKeyExample,
+				Secret:        azureCognitiveKeyExample,
 				ComponentSets: []map[string]string{{azureCognitiveServicesInstance: "example-ai"}},
 			}},
 		},
@@ -372,13 +401,10 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "medium",
 	Description: "Detected a legacy Azure OpenAI or Cognitive Services API key alongside an Azure instance.",
 	// Match exact assignment fields so unrelated names such as PRIMARY_KEY do not qualify.
-	Regex:      `(?im)(?:^|[^\w.\r\n-])(?:` + azureLegacyKeyField + `)["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-f0-9]{32})(?:\\?["'\x60]|[ \t\r,;)}\]]|$)`,
-	Keywords:   []string{"openai.azure.com", "cognitiveservices.azure.com", "azureopenai", "instance"},
-	Components: []config.Component{{RuleID: azureCognitiveServicesInstance, Within: azureCognitiveServicesWithin}},
-	ValidateExpr: `{
-  "result": "needs_validation",
-  "reason": "Legacy Azure OpenAI key validation has not been implemented"
-}`,
+	Regex:        `(?im)(?:^|[^\w.\r\n-])(?:` + azureLegacyKeyField + `)["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-f0-9]{32})(?:\\?["'\x60]|[ \t\r,;)}\]]|$)`,
+	Keywords:     []string{"openai.azure.com", "cognitiveservices.azure.com", "azureopenai", "instance"},
+	Components:   []config.Component{{RuleID: azureCognitiveServicesInstance, Within: azureCognitiveServicesWithin}},
+	ValidateExpr: azureOpenAIValidateExpr,
 	Tests: []config.RuleTest{
 		{
 			Name:  "Azure endpoint three lines before an API key header",
