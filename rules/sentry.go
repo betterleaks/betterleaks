@@ -40,11 +40,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "sentry-access-token",
 	Confidence:  "medium",
 	Description: "Found a Sentry.io Access Token (old format), risking unauthorized access to error tracking services and sensitive application data.",
-	Regex:       rulebuilder.Assignment([]string{"sentry"}, `(?i)[a-f0-9]{64}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"sentry"}, []string{"sentry"}, []string{"auth_token", "access_token", "api_token", "token"}, `(?i)[a-f0-9]{64}`),
 	Keywords: []string{
 		"sentry",
 	},
-	FilterExpr:   `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"sentry"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: sentryValidateExpr,
 	AnalyzeExpr:  sentryAnalyzeExpr,
 	Tests: []config.RuleTest{

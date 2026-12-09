@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "virustotal-api-key.1",
 	Confidence:  "high",
 	Description: "VirusTotal API key, which may expose private submissions, intelligence, or account API access.",
-	Regex:       rulebuilder.Assignment([]string{"virustotal"}, `(?i)[a-f0-9]{64}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"virustotal"}, []string{"virustotal"}, []string{"api_key", "key"}, `(?i)[a-f0-9]{64}`),
 	Keywords:    []string{"virustotal"},
 	ValidateExpr: `let r = http.get("https://www.virustotal.com/api/v3/domains/google.com", {
     "x-apikey": finding["secret"],
@@ -27,7 +27,7 @@ r.status == 200 && (r.body contains "\"data\"") ? {
   "result": "invalid",
   "reason": "Wrong credentials"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"virustotal"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "VIRUSTOTAL_API_KEY=1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc", "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.Match("true positive 2", `virustotal x-apikey: "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),

@@ -10,8 +10,8 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Specificity: 10,
 	Description: "monday.com API token, which may grant the same workspace access as its associated user or application.",
-	Regex: rulebuilder.Assignment(
-		[]string{"monday"},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{"monday"}, []string{"monday"}, []string{"api_key", "api_token", "access_token", "token"},
 		`eyJ[A-Za-z0-9_-]{10,200}\.eyJ[A-Za-z0-9_-]{50,1000}\.[A-Za-z0-9_-]{20,500}`,
 	),
 	Keywords: []string{"monday"},
@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"monday"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "MONDAY_API_TOKEN=eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH.eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2myN1nZ6NYCy0bQx6umpyk9dz5c02tMq.WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9", "eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH.eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2myN1nZ6NYCy0bQx6umpyk9dz5c02tMq.WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),
 		rulebuilder.Match("true positive 2", `monday access token: "eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH.eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2myN1nZ6NYCy0bQx6umpyk9dz5c02tMq.WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"`, "eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH.eyJWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2myN1nZ6NYCy0bQx6umpyk9dz5c02tMq.WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),

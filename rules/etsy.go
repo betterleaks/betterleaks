@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "etsy-open-api-key",
 	Confidence:  "high",
 	Description: "Found an Etsy Open API key, potentially compromising Etsy app access and shop integrations.",
-	Regex:       rulebuilder.Assignment([]string{"etsy", "x-api-key"}, `(?i)[a-z0-9]{24}:[a-z0-9]{10,64}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"etsy", "x-api-key"}, []string{"etsy", "x-api-key"}, []string{"api_key", "keystring", "key"}, `(?i)[a-z0-9]{24}:[a-z0-9]{10,64}`),
 	Keywords: []string{
 		"etsy",
 		"x-api-key",
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
       "result": "invalid",
       "reason": "Unauthorized"
     } : validate.unknown(r))`,
-	FilterExpr: rulebuilder.MinEntropy(3.0),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"etsy", "x-api-key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "x-api-key: 1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5", "1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5"),
 		rulebuilder.Match("true positive 2", "ETSY_API_KEY=1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5", "1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5"),

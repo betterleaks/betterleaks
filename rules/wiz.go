@@ -9,10 +9,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "wiz-client-id.1",
 	Confidence:  "medium",
 	Description: "Wiz OAuth client ID, used as a component of the Wiz client-secret composite rule.",
-	Regex:       rulebuilder.Assignment([]string{"wiz"}, `[A-Za-z0-9]{53,56}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"wiz"}, []string{"wiz"}, []string{"client_id"}, `[A-Za-z0-9]{53,56}`),
 	Keywords:    []string{"wiz"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(4.0),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"wiz"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "WIZ_CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv", "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
 		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
@@ -25,7 +25,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "wiz-client-secret.1",
 	Confidence:  "high",
 	Description: "Wiz OAuth client secret, which may allow access to the Wiz API when paired with its client ID.",
-	Regex:       rulebuilder.Assignment([]string{"wiz"}, `[A-Za-z0-9]{64}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"wiz"}, []string{"wiz"}, []string{"client_secret", "secret"}, `[A-Za-z0-9]{64}`),
 	Keywords:    []string{"wiz"},
 	Components: []config.Component{
 		{RuleID: "wiz-client-id.1", Within: "5L"},
@@ -43,7 +43,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(4.0),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"wiz"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

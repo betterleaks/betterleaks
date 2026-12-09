@@ -9,9 +9,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "greptile-api-key",
 	Confidence:  "high",
 	Description: "Detected a Greptile API Key, which may expose AI-powered code search and analysis services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"greptile"}, `(?i)[a-zA-Z0-9+/]{48}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"greptile"}, []string{"greptile"}, []string{"api_key", "token", "key"}, `(?i)[a-zA-Z0-9+/]{48}`),
 	Keywords:    []string{"greptile"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"greptile"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `greptile_api_key = "Bc4UcqgG6mG5ARxNAOH7TV2C/tDWaB7Kpne/pockv3iQcbSN"`, "Bc4UcqgG6mG5ARxNAOH7TV2C/tDWaB7Kpne/pockv3iQcbSN"),
 		rulebuilder.Match("true positive 2", `greptile_api_key = "cRxqPehpNKq5Rtp+QvXBPb6p6n7d+2n4a6dLZqhGQVz2w4ln"`, "cRxqPehpNKq5Rtp+QvXBPb6p6n7d+2n4a6dLZqhGQVz2w4ln"),

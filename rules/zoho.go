@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-oauth-token.1",
 	Confidence:  "high",
 	Description: "Zoho OAuth access or refresh token, which may allow access to Zoho APIs or minting of new access tokens.",
-	Regex:       rulebuilder.Assignment([]string{"zoho"}, `(?i)1000\.[a-f0-9]{32}\.[a-f0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"zoho"}, []string{"zoho"}, []string{"access_token", "refresh_token", "oauth_token", "token"}, `(?i)1000\.[a-f0-9]{32}\.[a-f0-9]{32}`),
 	Keywords:    []string{"zoho"},
 	ValidateExpr: `let r = http.get("https://www.zohoapis.com/crm/v8/users?type=CurrentUser", {
     "Authorization": "Zoho-oauthtoken " + finding["secret"],
@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
   }); r.status == 200 && (r.body contains "\"users\"") ? {
     "result": "valid"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zoho"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `zoho_oauthToken = "1000.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc"`, "1000.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.Match("true positive 1", "ZOHO_ACCESS_TOKEN=1000.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc", "1000.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc"),
@@ -37,10 +37,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-client-id.1",
 	Confidence:  "medium",
 	Description: "Zoho OAuth client ID, used as a component of the zoho-client-secret.1 composite rule.",
-	Regex:       rulebuilder.Assignment([]string{"zoho"}, `(?i)1000\.[a-z0-9]{30}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"zoho"}, []string{"zoho"}, []string{"client_id"}, `(?i)1000\.[a-z0-9]{30}`),
 	Keywords:    []string{"zoho"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(3.0),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoho"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "ZOHO_CLIENT_ID=1000.RFbD56TI2smTyVsGd5Xav0yu99ZAMP", "1000.RFbD56TI2smTyVsGd5Xav0yu99ZAMP"),
 		rulebuilder.MatchComponent("true positive 2", `zoho.client_id: "1000.RFbD56TI2smTyVsGd5Xav0yu99ZAMP"`, "1000.RFbD56TI2smTyVsGd5Xav0yu99ZAMP"),
@@ -60,7 +60,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-client-secret.1",
 	Confidence:  "high",
 	Description: "Zoho OAuth client secret, which may allow OAuth client authentication when paired with the associated client ID.",
-	Regex:       rulebuilder.Assignment([]string{"zoho"}, `(?i)[a-f0-9]{42}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"zoho"}, []string{"zoho"}, []string{"client_secret", "secret"}, `(?i)[a-f0-9]{42}`),
 	Keywords:    []string{"zoho"},
 	Components: []config.Component{
 		{RuleID: "zoho-client-id.1", Within: "5L"},
@@ -76,7 +76,7 @@ var _ = rulebuilder.Add(config.Rule{
   r.status == 200 && (r.json?.error ?? "") == "invalid_code" ? {
     "result": "valid"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zoho"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -105,12 +105,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-zapi-key.1",
 	Confidence:  "high",
 	Description: "Zoho ZAPI key, which may authorize CRM functions, extensions, webhooks, or other Zoho APIs.",
-	Regex: rulebuilder.Assignment(
-		[]string{"zoho"},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{"zoho"}, []string{"zoho"}, []string{"zapi_key", "api_key", "key"},
 		`(?i)(?:1001\.[a-f0-9]{32}\.[a-f0-9]{32}(?:-d)?|1003\.[a-f0-9]{32,64})`,
 	),
 	Keywords:   []string{"zoho"},
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zoho"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "ZOHO_ZAPI_KEY=1001.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc", "1001.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.Match("true positive 2", "Zoho-zapikey=1001.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc-d", "1001.bf5c97d2d2a313e4f95957818a7b3edc.bf5c97d2d2a313e4f95957818a7b3edc-d"),

@@ -18,10 +18,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "configcat-sdk-key",
 	Confidence:   "high",
 	Description:  "Detected a ConfigCat SDK key, which may allow access to feature flag configuration data.",
-	Regex:        rulebuilder.Assignment([]string{"configcat"}, `(?i)[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"configcat"}, []string{"configcat"}, []string{"sdk_key", "api_key", "key"}, `(?i)[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22}`),
 	Keywords:     []string{"configcat"},
 	ValidateExpr: configCatValidationExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 3.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"configcat"}, `entropy(finding["secret"]) < 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "CONFIGCAT_SDK_KEY=Aa1Bb2Cc3Dd4Ee5Ff6Gg7H/aA1bB2cC3dD4eE5fF6gG7h", "Aa1Bb2Cc3Dd4Ee5Ff6Gg7H/aA1bB2cC3dD4eE5fF6gG7h"),
 		rulebuilder.Match("true positive 2", `configcat_key: "Aa1Bb2Cc3Dd4Ee5Ff6Gg7H/aA1bB2cC3dD4eE5fF6gG7h"`, "Aa1Bb2Cc3Dd4Ee5Ff6Gg7H/aA1bB2cC3dD4eE5fF6gG7h"),

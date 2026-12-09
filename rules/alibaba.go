@@ -80,10 +80,10 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Description: "Detected an Alibaba Cloud STS security token, used as a component of the alibaba-sts-access-key-secret composite rule.",
 	// Regex:       regexp.MustCompile(`(?i)\b(?:security[\s_-]*token|sts[\s_-]*token|x[\s_-]*oss[\s_-]*security[\s_-]*token|alibaba[\s_-]*cloud[\s_-]*security[\s_-]*token|aliyun[\s_-]*security[\s_-]*token)(?:.|[\n\r]){0,16}?(?:=|:|["']\s*:\s*["'])\s*["']?(CAIS[A-Za-z0-9+/_=-]{20,1000}[A-Za-z0-9+/_=-]{0,24})(?:["'\s,;}&\]]|$)`),
-	Regex:      rulebuilder.Assignment([]string{"alibaba", "aliyun", "secret", "key"}, `(?i)CAIS[A-Za-z0-9+/_=-]{20,1000}[A-Za-z0-9+/_=-]{0,24}`),
+	Regex:      rulebuilder.ScopedAssignment([]string{"alibaba", "aliyun", "secret", "key"}, []string{"alibaba", "aliyun"}, []string{"security_token", "sts_token", "session_token", "token"}, `(?i)CAIS[A-Za-z0-9+/_=-]{20,1000}[A-Za-z0-9+/_=-]{0,24}`),
 	Keywords:   []string{"alibaba", "aliyun", "cais"},
 	SkipReport: true,
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: `!(matchesAny(lower(finding["match"]), ["^(?:secret|key)"]) || inScope(finding, ["alibaba", "aliyun"])) || entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", `alibaba_token = "CAISuwJ1q6Ft5B2yu9Kiaa5E0VnVJ8q2o3P4r5S6t7U8v9W0xYz"`, "CAISuwJ1q6Ft5B2yu9Kiaa5E0VnVJ8q2o3P4r5S6t7U8v9W0xYz"),
 		rulebuilder.MatchComponent("true positive 2", "ALIBABA__TOKEN=CAIS/gF1q6Ft5B2yfSjIr5eDA9xjJCcl57eKC7A3ThnJA", "CAIS/gF1q6Ft5B2yfSjIr5eDA9xjJCcl57eKC7A3ThnJA"),

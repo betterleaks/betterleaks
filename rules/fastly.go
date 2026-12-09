@@ -54,11 +54,11 @@ var _ = rulebuilder.Add(config.Rule{
 	Description:  "Uncovered a Fastly API token, which may compromise CDN and edge cloud services, leading to content delivery and security issues.",
 	ID:           "fastly-api-token",
 	Confidence:   "high",
-	Regex:        rulebuilder.Assignment([]string{"fastly"}, `(?i)[a-z0-9_-]{32}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"fastly"}, []string{"fastly"}, []string{"api_key", "api_token", "token"}, `(?i)[a-z0-9_-]{32}`),
 	Keywords:     []string{"fastly"},
 	ValidateExpr: fastlyValidateExpr,
 	AnalyzeExpr:  fastlyAnalyzeExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"fastly"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `fastlyToken = "4v8l67z---wfu0y1vd_3l1cmfzxoud8e"`, "4v8l67z---wfu0y1vd_3l1cmfzxoud8e"),
 		rulebuilder.Match("true positive 1", "Fastly token: fgsb3ef237afd6c1b9d91f81cdba64f3", "fgsb3ef237afd6c1b9d91f81cdba64f3"),

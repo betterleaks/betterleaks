@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "openweather-api-key",
 	Confidence:  "medium",
 	Description: "OpenWeather API key.",
-	Regex:       rulebuilder.Assignment([]string{"openweather", "pyowm"}, `[a-z0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"openweather", "pyowm"}, []string{"openweather", "pyowm"}, []string{"api_key", "appid", "key"}, `[a-z0-9]{32}`),
 	Keywords:    []string{"openweather", "pyowm"},
 	ValidateExpr: `let r = http.get("https://api.openweathermap.org/data/2.5/forecast?q=London&appid=" + finding["secret"], {
     "Accept": "application/json"
@@ -19,7 +19,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"openweather", "pyowm"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "OPENWEATHER_API_KEY=5fbbd6p84oe7ut4qrttebiwar77s63do", "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.Match("true positive 2", "pyowm='5fbbd6p84oe7ut4qrttebiwar77s63do'", "5fbbd6p84oe7ut4qrttebiwar77s63do"),

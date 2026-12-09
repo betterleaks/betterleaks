@@ -25,13 +25,13 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "auth0-client-id.1",
 	Confidence:  "medium",
 	Description: "Auth0 client ID, used as a component of the Auth0 client-secret composite rule.",
-	Regex: rulebuilder.Assignment(
-		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:id|identifier)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:id|identifier)`}, []string{"auth0"}, []string{"client_id"},
 		`[A-Za-z0-9_-]{32,60}`,
 	),
 	Keywords:   []string{"auth0"},
 	SkipReport: true,
-	FilterExpr: rulebuilder.MinEntropy(3.0),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "AUTH0_CLIENT_ID=WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps", "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
 		rulebuilder.MatchComponent("true positive 2", `auth0.client_id: "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"`, "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
@@ -48,8 +48,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "auth0-client-secret.1",
 	Confidence:  "high",
 	Description: "Auth0 client secret, which may allow an application to impersonate its OAuth client.",
-	Regex: rulebuilder.Assignment(
-		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:secret|private|key|token)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`auth0[_.-]?(?:client[_.-]?)?(?:secret|private|key|token)`}, []string{"auth0"}, []string{"client_secret", "secret"},
 		`[A-Za-z0-9_-]{64,128}`,
 	),
 	Keywords: []string{"auth0"},
@@ -74,7 +74,7 @@ oauthError == "invalid_grant" ? {
   "result": "invalid",
   "reason": "Invalid Auth0 client credentials"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

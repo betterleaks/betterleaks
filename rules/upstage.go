@@ -9,9 +9,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "upstage-api-key",
 	Confidence:  "medium",
 	Description: "Detected an Upstage AI API key, which may expose Solar language models and document AI services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"upstage"}, `(?i)[A-Za-z0-9]{40,50}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"upstage"}, []string{"upstage"}, []string{"api_key", "key"}, `(?i)[A-Za-z0-9]{40,50}`),
 	Keywords:    []string{"upstage"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"upstage"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: `let r = http.get("https://api.upstage.ai/v1/models", {
     "Authorization": "Bearer " + finding["secret"]
   }); r.status == 200 && (r.body contains '"data"') ? {

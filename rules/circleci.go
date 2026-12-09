@@ -45,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "circleci-project-token",
 	Confidence:  "high",
 	Description: "CircleCI project token.",
-	Regex:       rulebuilder.Assignment([]string{"circleci"}, `(?i)[a-f0-9]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"circleci"}, []string{"circleci"}, []string{"token", "api_token", "project_token"}, `(?i)[a-f0-9]{40}`),
 	Keywords:    []string{"circleci"},
 	ValidateExpr: `let r = http.get("https://circleci.com/api/v1.1/projects", {
     "Circle-Token": finding["secret"],
@@ -56,7 +56,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"circleci"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "circleci_project_secret = 'ca61263bf9a4dceecd00edaaacb4eaee74e8682f'", "ca61263bf9a4dceecd00edaaacb4eaee74e8682f"),
 		rulebuilder.NoMatch("false positive 1", "other_project = 'ca61263bf9a4dceecd00edaaacb4eaee74e8682f'"),

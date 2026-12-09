@@ -9,9 +9,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "gitea-access-token",
 	Confidence:  "high",
 	Description: "Detected a Gitea Access Token, which may expose self-hosted Git repositories and associated code to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"gitea[_.-]?(?:token|key|secret|access)"}, `(?i)[a-f0-9]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"gitea[_.-]?(?:token|key|secret|access)"}, []string{"gitea"}, []string{"access_token", "api_token", "token"}, `(?i)[a-f0-9]{40}`),
 	Keywords:    []string{"gitea"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"gitea"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `giteaToken = "1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.NoMatch("Too short", "GITEA_TOKEN=5aab40e433037523cc70af7d3894a0fa"),

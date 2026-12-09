@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "cisco-meraki-api-key",
 	Confidence:  "high",
 	Description: "Cisco Meraki is a cloud-managed IT solution that provides networking, security, and device management through an easy-to-use interface.",
-	Regex:       rulebuilder.Assignment([]string{`(?-i:[Mm]eraki|MERAKI)`}, `[0-9a-f]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{`(?-i:[Mm]eraki|MERAKI)`}, []string{"meraki"}, []string{"api_key", "key"}, `[0-9a-f]{40}`),
 	Keywords:    []string{"meraki"},
 	ValidateExpr: `let r = http.get("https://api.meraki.com/api/v1/organizations", {
     "X-Cisco-Meraki-API-Key": finding["secret"],
@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"meraki"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `merakiToken = "1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.NoMatch("low entropy", "meraki: aaaaaaaaaa1111111111bbbbbbbbbb2222222222"),

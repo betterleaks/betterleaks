@@ -9,8 +9,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "checkout-secret-key",
 	Confidence:  "medium",
 	Description: "Checkout.com secret key.",
-	Regex:       rulebuilder.Assignment([]string{"checkout"}, `(?i)sk_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"checkout"}, []string{"checkout"}, []string{"secret_key", "api_key", "secret", "key"}, `(?i)sk_[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}`),
 	Keywords:    []string{"checkout"},
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"checkout"}, ""),
 	ValidateExpr: `let r = http.get("https://api.checkout.com/workflows", {
     "Authorization": "Bearer " + finding["secret"]
   }); r.status == 200 ? {

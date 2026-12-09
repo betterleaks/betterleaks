@@ -62,11 +62,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "vercel-api-token",
 	Confidence:   "high",
 	Description:  "Detected a Vercel API Token, which may expose deployment and serverless infrastructure to unauthorized access.",
-	Regex:        rulebuilder.Assignment([]string{"vercel"}, `(?i)[A-Z0-9]{24}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"vercel"}, []string{"vercel"}, []string{"token", "bearer_token", "api_token", "access_token"}, `(?i)[A-Z0-9]{24}`),
 	Keywords:     []string{"vercel"},
 	ValidateExpr: vercelTokenValidateExpr,
 	AnalyzeExpr:  vercelTokenAnalyzeExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"vercel"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `vercelToken = "5FBBD6P84OE7UT4QRTTEBIWA"`, "5FBBD6P84OE7UT4QRTTEBIWA"),
 		rulebuilder.Match("true positive 1", "vercel-key = DdZV6ZDZW6Vpl7n7JqtrCE5i", "DdZV6ZDZW6Vpl7n7JqtrCE5i"),

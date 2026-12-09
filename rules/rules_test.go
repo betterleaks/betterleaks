@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	stdregexp "regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -155,4 +157,185 @@ func testConfig(t testing.TB, ids ...string) *config.Config {
 func testRule(t testing.TB, id string) *config.Rule {
 	t.Helper()
 	return &testConfig(t, id).Rules[0]
+}
+
+var (
+	inScopeOwnersRE   = stdregexp.MustCompile(`inScope\(finding,\s*\[([^\]]+)\]\)`)
+	secondaryFieldsRE = stdregexp.MustCompile(`\[\^\\w\.-\]\(\?i:\(\?:([^)]+)\)\)`)
+)
+
+func extractInScopeOwners(filterExpr string) []string {
+	m := inScopeOwnersRE.FindStringSubmatch(filterExpr)
+	if len(m) < 2 {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(m[1], ",") {
+		part = strings.TrimSpace(part)
+		part = strings.Trim(part, `"`)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func extractFirstSecondaryField(regex string) string {
+	m := secondaryFieldsRE.FindStringSubmatch(regex)
+	if len(m) < 2 {
+		return ""
+	}
+	first := strings.Split(m[1], "|")[0]
+	return strings.ReplaceAll(first, `[_.-]?`, "_")
+}
+
+// TestScopedRegexFilterCatalog verifies every default rule using inScope(...)
+// against the full 504-rule scanner: positive scoped YAML and SDK call matching
+// (including composite components) and negative isolation under an unrelated
+// scope owner.
+func TestScopedRegexFilterCatalog(t *testing.T) {
+	cfg, err := rulebuilder.Config()
+	require.NoError(t, err)
+
+	byID := make(map[string]config.Rule, len(cfg.Rules))
+	for _, r := range cfg.Rules {
+		byID[r.ID] = r
+	}
+
+	scanners := make([]*scan.Scanner, len(engines))
+	for i, engine := range engines {
+		scanners[i], err = scan.New(cfg, scan.WithRegexEngine(engine), scan.WithWorkers(1))
+		require.NoError(t, err)
+	}
+
+	scopedCount := 0
+	verifiedCount := 0
+
+	for _, rule := range cfg.Rules {
+		owners := extractInScopeOwners(rule.FilterExpr)
+		if len(owners) == 0 {
+			continue
+		}
+		scopedCount++
+
+		field := extractFirstSecondaryField(rule.Regex)
+		require.NotEmpty(t, field, "rule %q uses inScope but regex has no secondary field branch", rule.ID)
+
+		// Pick the longest owner name (preferring clean brand names over prefixes).
+		owner := ""
+		for _, o := range owners {
+			if len(o) > len(owner) {
+				owner = o
+			}
+		}
+		require.NotEmpty(t, owner, "rule %q has empty inScope owners", rule.ID)
+
+		if rule.SkipReport {
+			continue
+		}
+
+		var sample *config.RuleTest
+		for idx := range rule.Tests {
+			rt := &rule.Tests[idx]
+			if len(rt.Expect) == 0 || rt.Expect[0].Secret == "" {
+				continue
+			}
+			if len(rt.Attributes) > 0 {
+				continue
+			}
+			if _, overridden := intendedOverrides[rule.ID+"/"+rt.Name]; overridden {
+				continue
+			}
+			sample = rt
+			break
+		}
+		if sample == nil {
+			continue
+		}
+		verifiedCount++
+
+		secret := sample.Expect[0].Secret
+
+		var compYAMLLines []string
+		var compCallArgs []string
+		if len(sample.Expect[0].ComponentSets) > 0 {
+			compIDs := make([]string, 0, len(sample.Expect[0].ComponentSets[0]))
+			for cid := range sample.Expect[0].ComponentSets[0] {
+				compIDs = append(compIDs, cid)
+			}
+			slices.Sort(compIDs)
+			for idx, cid := range compIDs {
+				csec := sample.Expect[0].ComponentSets[0][cid]
+				cfield := fmt.Sprintf("extra_%d", idx)
+				if cr, ok := byID[cid]; ok {
+					if cf := extractFirstSecondaryField(cr.Regex); cf != "" {
+						cfield = cf
+					}
+				}
+				compYAMLLines = append(compYAMLLines, fmt.Sprintf("  %s: %q\n", cfield, csec))
+				compCallArgs = append(compCallArgs, fmt.Sprintf("%s=%q", cfield, csec))
+			}
+		}
+
+		yamlInput := fmt.Sprintf("%s:\n  %s: %q\n%s", owner, field, secret, strings.Join(compYAMLLines, ""))
+		negInput := fmt.Sprintf("completely_unrelated_service:\n  %s: %q\n%s", field, secret, strings.Join(compYAMLLines, ""))
+
+		var callInput string
+		if !strings.ContainsAny(owner, "-_.") {
+			callee := owner + "Client"
+			if strings.HasSuffix(owner, "client") || strings.HasSuffix(owner, "sdk") {
+				callee = owner
+			}
+			args := append([]string{fmt.Sprintf("%s=%q", field, secret)}, compCallArgs...)
+			callInput = fmt.Sprintf("%s(%s)", callee, strings.Join(args, ", "))
+		}
+
+		t.Run(rule.ID, func(t *testing.T) {
+			for i, engine := range engines {
+				gotYAML := scanners[i].ScanString(yamlInput)
+				foundYAML := false
+				for _, f := range gotYAML {
+					if f.RuleID == rule.ID && f.Match.Value == secret {
+						foundYAML = true
+						break
+					}
+				}
+				if !foundYAML {
+					var ids []string
+					for _, f := range gotYAML {
+						ids = append(ids, f.RuleID)
+					}
+					t.Errorf("%s YAML scoped input did not match %s; got %v\ninput:\n%s", engine.Version(), rule.ID, ids, yamlInput)
+				}
+
+				if callInput != "" {
+					gotCall := scanners[i].ScanString(callInput)
+					foundCall := false
+					for _, f := range gotCall {
+						if f.RuleID == rule.ID && f.Match.Value == secret {
+							foundCall = true
+							break
+						}
+					}
+					if !foundCall {
+						var ids []string
+						for _, f := range gotCall {
+							ids = append(ids, f.RuleID)
+						}
+						t.Errorf("%s SDK call scoped input did not match %s; got %v\ninput:\n%s", engine.Version(), rule.ID, ids, callInput)
+					}
+				}
+
+				gotNeg := scanners[i].ScanString(negInput)
+				for _, f := range gotNeg {
+					if f.RuleID == rule.ID {
+						t.Errorf("%s unrelated owner unexpectedly matched %s\ninput:\n%s", engine.Version(), rule.ID, negInput)
+					}
+				}
+			}
+		})
+	}
+
+	require.GreaterOrEqual(t, scopedCount, 200, "expected full catalog rollout of scoped rules")
+	require.GreaterOrEqual(t, verifiedCount, 175, "expected broad automated catalog verification")
 }

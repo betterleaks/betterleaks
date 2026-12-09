@@ -12,8 +12,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "ngrok-api-key.1",
 	Confidence:  "high",
 	Description: "ngrok API key or agent authtoken, which may allow tunnel access or account administration.",
-	Regex: rulebuilder.Assignment(
-		[]string{`ngrok[_. -]*(?:(?:api|agent)[_. -]*)?(?:secret|key|token|authtoken)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`ngrok[_. -]*(?:(?:api|agent)[_. -]*)?(?:secret|key|token|authtoken)`}, []string{"ngrok"}, []string{"api_key", "auth_token", "token"},
 		`2[A-Za-z0-9]{26}_[0-9][A-Za-z0-9]{20}`,
 	),
 	Keywords: []string{"ngrok"},
@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Authentication failed"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"ngrok"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "NGROK_AUTHTOKEN=2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa", "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"),
 		rulebuilder.Match("true positive 2", `ngrok api key: "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"`, "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"),

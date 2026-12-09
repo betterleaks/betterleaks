@@ -23,6 +23,151 @@ func Assignment(names []string, pattern string) string {
 	return semiGenericRegex(names, pattern, insensitive)
 }
 
+// scopeLineLimit bounds the cross-line distance between a provider owner literal
+// and a secondary-anchor field assignment. Counting newlines (<=9 NFA states)
+// instead of bytes (384 NFA states) keeps RE2's DFA fast and matches
+// regexspan's native newline-bounded search windows.
+const scopeLineLimit = 8
+
+// ScopedAssignment matches either a direct provider-prefixed assignment
+// (identical to Assignment) or a provider-anchored secondary-field assignment
+// (matched case- and separator-insensitively from fields, e.g. "api_key"
+// matches api_key, apiKey, api-key, API_KEY) intended to be paired with
+// inScope(finding, owners) in FilterExpr. Both branches require a provider
+// literal in the regex itself and share a single capture group for the secret.
+func ScopedAssignment(names, owners, fields []string, pattern string) string {
+	if hasBlank(names) || hasBlank(owners) || hasBlank(fields) || pattern == "" {
+		panic("rulebuilder.ScopedAssignment: names, owners, fields, and pattern must be non-empty")
+	}
+	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
+	var sb strings.Builder
+	if slices.Equal(names, owners) && !hasRegexMeta(names) {
+		// Factor the shared provider literal prefix in front of both branches.
+		sb.WriteString(identifierCaseInsensitivePrefix)
+		sb.WriteString(identifierPrefix)
+		writeLiterals(&sb, owners)
+		sb.WriteString(`))(?:(?:[ \t\w.-]{0,20})[\s'"]{0,3}`)
+		sb.WriteString(operator)
+		sb.WriteString(`[\x60'"\s=]{0,5}|`)
+		writeProviderScopeGapAndFields(&sb, fields)
+		sb.WriteString(`)(`)
+	} else {
+		sb.WriteString(`(?:`)
+		// Branch 1: direct provider-prefixed assignment.
+		sb.WriteString(identifierCaseInsensitivePrefix)
+		writeIdentifiers(&sb, names)
+		sb.WriteString(identifierCaseInsensitiveSuffix)
+		sb.WriteString(operator)
+		sb.WriteString(`[\x60'"\s=]{0,5}|`)
+		// Branch 2: provider literal + bounded gap + secondary-anchor field.
+		sb.WriteString(identifierCaseInsensitivePrefix)
+		sb.WriteString(identifierPrefix)
+		writeLiterals(&sb, owners)
+		sb.WriteString(`))`)
+		writeProviderScopeGapAndFields(&sb, fields)
+		sb.WriteString(`)(`)
+	}
+	if insensitive {
+		sb.WriteString(`(?i:`)
+		sb.WriteString(pattern)
+		sb.WriteByte(')')
+	} else {
+		sb.WriteString(pattern)
+	}
+	sb.WriteString(`)(?:\\?['"\x60]|[\s;,)}\]<]|\\[nr]|$)`)
+	return sb.String()
+}
+
+// ScopedPattern extends a custom single-capture regex with a provider-anchored
+// secondary-field assignment branch for use with inScope(finding, owners) in
+// FilterExpr.
+func ScopedPattern(directRegex string, owners, fields []string, valuePattern string) string {
+	if directRegex == "" || hasBlank(owners) || hasBlank(fields) || valuePattern == "" {
+		panic("rulebuilder.ScopedPattern: directRegex, owners, fields, and valuePattern must be non-empty")
+	}
+	valuePattern, insensitive := strings.CutPrefix(valuePattern, "(?i)")
+	var sb strings.Builder
+	sb.WriteString(`(?:`)
+	sb.WriteString(directRegex)
+	sb.WriteString(`|`)
+	sb.WriteString(identifierCaseInsensitivePrefix)
+	sb.WriteString(identifierPrefix)
+	writeLiterals(&sb, owners)
+	sb.WriteString(`))`)
+	writeProviderScopeGapAndFields(&sb, fields)
+	sb.WriteByte('(')
+	if insensitive {
+		sb.WriteString(`(?i:`)
+		sb.WriteString(valuePattern)
+		sb.WriteByte(')')
+	} else {
+		sb.WriteString(valuePattern)
+	}
+	sb.WriteString(`)(?:\\?['"\x60]|[\s;,)}\]<]|\\[nr]|$))`)
+	return sb.String()
+}
+
+func writeProviderScopeGapAndFields(sb *strings.Builder, fields []string) {
+	type fieldPat struct {
+		pat      string
+		canonLen int
+	}
+	pats := make([]fieldPat, 0, len(fields))
+	for _, f := range fields {
+		p, clen := fieldToSecondaryRegex(f)
+		if clen > 0 {
+			pats = append(pats, fieldPat{pat: p, canonLen: clen})
+		}
+	}
+	slices.SortFunc(pats, func(a, b fieldPat) int {
+		if a.canonLen != b.canonLen {
+			return b.canonLen - a.canonLen
+		}
+		return strings.Compare(a.pat, b.pat)
+	})
+	sb.WriteString(`[^\n]*?(?:\n[^\n]*?){0,`)
+	sb.WriteString(strconv.Itoa(scopeLineLimit))
+	sb.WriteString(`}?[^\w.-](?i:(?:`)
+	for i, fp := range pats {
+		if i > 0 {
+			sb.WriteByte('|')
+		}
+		sb.WriteString(fp.pat)
+	}
+	sb.WriteString(`))(?:(?:\\?["'\x60])?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,5}(?:\\?["'\x60])?|[ \t]{0,3}>[\s]{0,5})`)
+}
+
+func hasRegexMeta(values []string) bool {
+	for _, v := range values {
+		if regexp.QuoteMeta(v) != v {
+			return true
+		}
+	}
+	return false
+}
+
+func fieldToSecondaryRegex(field string) (string, int) {
+	var b strings.Builder
+	canonLen := 0
+	prevSep := false
+	for i := 0; i < len(field); i++ {
+		c := field[i]
+		if c == '_' || c == '-' || c == '.' {
+			if canonLen > 0 {
+				prevSep = true
+			}
+			continue
+		}
+		if prevSep {
+			b.WriteString(`[_.-]?`)
+			prevSep = false
+		}
+		b.WriteByte(c)
+		canonLen++
+	}
+	return b.String(), canonLen
+}
+
 // Domain matches a credential passed as a URL query parameter on one of
 // domains, or a subdomain of one. Domains and params are literals. The host
 // is case-insensitive; parameter names are case-sensitive. pattern is the
@@ -58,13 +203,13 @@ const (
 	secretPrefixUnique = `\b(`
 	secretPrefix       = `[\x60'"\s=]{0,5}(`
 
-    // A secret ends at a quote, whitespace, a closer, an escaped newline, or
+	// A secret ends at a quote, whitespace, a closer, an escaped newline, or
 	// the end of the text.
 	secretTerminator = `\\?['"\x60]|[\s;)]|\\[nr]|$`
 	secretSuffix     = `)(?:` + secretTerminator + `)`
-    // A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
-	// trailing punctuation, or a closing bracket. 
-	// Assume that secrets in query values contain no "\", "&", ";", or "%", 
+	// A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
+	// trailing punctuation, or a closing bracket.
+	// Assume that secrets in query values contain no "\", "&", ";", or "%",
 	// so a single "\", "&", or "%" also covers "&amp;", "\u0026", and "%26".
 	domainSecretSuffix = `)(?:` + secretTerminator + `|[&#\\%.,/<>\]}])`
 
@@ -73,11 +218,11 @@ const (
 	// The host is case-insensitive.
 	domainPrefix = `(?:^|[^A-Za-z0-9-])(?i:`
 	// The character after the domain is "?", or ":", "/", "?", "\" (a JSON
-	// escape) starting a port or path, so google.com.example.io does not match. 
+	// escape) starting a port or path, so google.com.example.io does not match.
 	// The gap never crosses whitespace, quotes, or into the fragment.
 	domainGapPrefix = `)(?:\?|[:/?\\][^\s"'<>#]{0,`
 	// The parameter follows "?" or "&", including "&amp;" (HTML) and
-	// "\u0026" (JSON written by Go's encoding/json). 
+	// "\u0026" (JSON written by Go's encoding/json).
 	domainGapSuffix   = `}(?:\?|&(?:amp;)?|\\u0026))(?:`
 	domainParamSuffix = `)=(`
 )

@@ -542,6 +542,7 @@ func (e *Runtime) baseBindings(rt *runtimeBindings) bindings {
 		"containsAny":          containsAny,
 		"startsWithAny":        startsWithAny,
 		"entropy":              ShannonEntropy,
+		"inScope":              inScope,
 	}
 	rtb["__runtime"] = rt
 	return rtb

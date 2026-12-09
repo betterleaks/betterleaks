@@ -16,10 +16,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoom-client-id",
 	Confidence:  "medium",
 	Description: "Detected a Zoom client ID, used alongside a client secret to authenticate Zoom API requests.",
-	Regex:       rulebuilder.Assignment([]string{"zoom"}, `[A-Za-z0-9_\-]{21,22}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"zoom"}, []string{"zoom"}, []string{"client_id"}, `[A-Za-z0-9_\-]{21,22}`),
 	Keywords:    []string{"zoom"},
 	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("shape 1", `zoom = "w0tjTpYpsv3rtQ3P0ODDn"`, `w0tjTpYpsv3rtQ3P0ODDn`),
 		rulebuilder.NoMatchComponent("near miss 1", `zoom = "_F3jKUeS9x-SGPxVWgtl"`),
@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoom-client-secret",
 	Confidence:  "medium",
 	Description: "Detected a Zoom client secret, which may allow unauthorized access to Zoom APIs when paired with a client ID.",
-	Regex:       rulebuilder.Assignment([]string{"zoom"}, `[A-Za-z0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"zoom"}, []string{"zoom"}, []string{"client_secret"}, `[A-Za-z0-9]{32}`),
 	Keywords:    []string{"zoom"},
 	Components:  []config.Component{{RuleID: "zoom-client-id", Optional: true, Within: "5L"}},
 	ValidateExpr: `(components["zoom-client-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the zoom-client-id value set beside the key"} : (
@@ -46,7 +46,7 @@ let r = http.post("https://zoom.us/oauth/token", {"Content-Type": "application/x
 (r.status in [400] && (r.json?.reason == "Invalid client_id or client_secret")) ? {"result": "invalid"} :
 validate.unknown(r)
 )`,
-	FilterExpr: `entropy(finding["secret"]) <= 3.5`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, `entropy(finding["secret"]) <= 3.5`),
 	AnalyzeExpr: zoomAnalyzeExpr,
 	Tests: []config.RuleTest{
 		{

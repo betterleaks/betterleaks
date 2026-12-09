@@ -89,6 +89,13 @@ var _ = rulebuilder.Add(config.Rule{
 				{Secret: "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN", ComponentSets: []map[string]string{{"ovh-application-key": "eoStCxpP3EVXcbLq", "ovh-consumer-key": "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN"}}},
 			},
 		},
+		{
+			Name:  "SDK client call",
+			Input: "ovh.Client(\n  endpoint=\"ovh-eu\",\n  application_key=\"eoStCxpP3EVXcbLq\",\n  application_secret=\"eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN\",\n  consumer_key=\"eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN\",\n)",
+			Expect: []config.ExpectedFinding{
+				{Secret: "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN", ComponentSets: []map[string]string{{"ovh-application-key": "eoStCxpP3EVXcbLq", "ovh-consumer-key": "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN"}}},
+			},
+		},
 		rulebuilder.NoMatch("false positive 1", `ovh_application_secret = "placeholder-secret"`),
 		rulebuilder.NoMatch("false positive 2", `OVH_APPLICATION_SECRET="example-secret-value"`),
 	},

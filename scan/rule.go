@@ -39,9 +39,15 @@ func compilePrefixWindows(re *syntax.Regexp, keywords []string) (*regexspan.Plan
 	prefixes := make([]string, len(keywords))
 	changed := false
 	for i, keyword := range keywords {
-		prefixes[i] = strings.TrimRightFunc(keyword, func(r rune) bool {
+		trimmed := strings.TrimRightFunc(keyword, func(r rune) bool {
 			return r < 128 && !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
 		})
+		// Keep anchors >= 3 bytes so ahocorasick's prefixPairs.skip stays active.
+		if len(trimmed) >= 3 {
+			prefixes[i] = trimmed
+		} else {
+			prefixes[i] = keyword
+		}
 		changed = changed || prefixes[i] != keyword
 	}
 	if !changed {

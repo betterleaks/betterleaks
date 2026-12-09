@@ -9,11 +9,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "sumologic-access-id",
 	Confidence:  "medium",
 	Description: "Discovered a SumoLogic Access ID, potentially compromising log management services and data analytics integrity.",
-	Regex:       rulebuilder.Assignment([]string{"(?-i:[Ss]umo|SUMO)"}, "(?i)(?-i:su)[a-zA-Z0-9]{12}"),
+	Regex:       rulebuilder.ScopedAssignment([]string{"(?-i:[Ss]umo|SUMO)"}, []string{"sumo", "sumologic"}, []string{"access_id", "access_key_id"}, "(?i)(?-i:su)[a-zA-Z0-9]{12}"),
 	Keywords: []string{
 		"sumo",
+		"sumologic",
 	},
-	FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"sumo", "sumologic"}, rulebuilder.MinEntropyAndTokenEfficiency),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sumoToken = "suRFbD56TI2smT"`, "suRFbD56TI2smT"),
 		rulebuilder.Match("true positive 1", `sumologic.accessId = "su9OL59biWiJu7"`, "su9OL59biWiJu7"),
@@ -38,11 +39,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "sumologic-access-token",
 	Confidence:  "medium",
 	Description: "Uncovered a SumoLogic Access Token, which could lead to unauthorized access to log data and analytics insights.",
-	Regex:       rulebuilder.Assignment([]string{"(?-i:[Ss]umo|SUMO)"}, `(?i)[a-z0-9]{64}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"(?-i:[Ss]umo|SUMO)"}, []string{"sumo", "sumologic"}, []string{"access_key", "access_token", "secret_key", "token"}, `(?i)[a-z0-9]{64}`),
 	Keywords: []string{
 		"sumo",
+		"sumologic",
 	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"sumo", "sumologic"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sumoToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 		rulebuilder.Match("true positive 1", `export SUMOLOGIC_ACCESSKEY="3HSa1hQfz6BYzlxf7Yb1WKG3Hyovm56LMFChV2y9LgkRipsXCujcLb5ej3oQUJlx"`, "3HSa1hQfz6BYzlxf7Yb1WKG3Hyovm56LMFChV2y9LgkRipsXCujcLb5ej3oQUJlx"),

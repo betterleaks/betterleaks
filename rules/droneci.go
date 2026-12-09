@@ -9,11 +9,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "droneci-access-token",
 	Confidence:  "high",
 	Description: "Detected a Droneci Access Token, potentially compromising continuous integration and deployment workflows.",
-	Regex:       rulebuilder.Assignment([]string{"droneci"}, `(?i)[a-z0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"droneci"}, []string{"droneci"}, []string{"token", "access_token", "api_token"}, `(?i)[a-z0-9]{32}`),
 	Keywords: []string{
 		"droneci",
 	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"droneci"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `droneciToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},

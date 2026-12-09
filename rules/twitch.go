@@ -59,12 +59,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "twitch-api-token",
 	Confidence:   "medium",
 	Description:  "Discovered a Twitch API token, which could compromise streaming services and account integrations.",
-	Regex:        rulebuilder.Assignment([]string{"twitch"}, `(?i)[a-z0-9]{30}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"twitch"}, []string{"twitch"}, []string{"access_token", "oauth_token", "client_secret", "token"}, `(?i)[a-z0-9]{30}`),
 	RevokeExpr:   twitchRevokeExpr,
 	Keywords: []string{
 		"twitch",
 	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"twitch"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `twitchToken = "5fbbd6p84oe7ut4qrttebiwar77s63"`, "5fbbd6p84oe7ut4qrttebiwar77s63"),
 	},

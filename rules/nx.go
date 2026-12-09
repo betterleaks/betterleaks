@@ -9,13 +9,13 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "nx-cloud-access-token",
 	Confidence:  "high",
 	Description: "Detected an Nx Cloud access token, which may allow access to remote computation caching and workspace task execution in Nx Cloud.",
-	Regex:       rulebuilder.Assignment([]string{"nxcloud", "nx_cloud", "nx\\-cloud"}, `(?:[A-Za-z0-9+/=]{64}|[A-Za-z0-9+/=]{56})`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"nxcloud", "nx_cloud", "nx\\-cloud"}, []string{"nxcloud", "nx_cloud", "nx-cloud"}, []string{"access_token", "api_token", "token"}, `(?:[A-Za-z0-9+/=]{64}|[A-Za-z0-9+/=]{56})`),
 	Keywords:    []string{"nxcloud", "nx_cloud", "nx-cloud"},
 	ValidateExpr: `let r = http.get("https://cloud.nx.app/nx-cloud/data/v1/cipes?" + "limit=1", {"Authorization": "Bearer " + finding["secret"], "User-Agent": "Go-http-client/1.1"});
 (r.status in [200] && (r.json?.items ?? "") != "") ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) <= 4.0`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"nxcloud", "nx_cloud", "nx-cloud"}, `entropy(finding["secret"]) <= 4.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `nxcloud = "R9KtvlWAySzfZH5QfeMh7uaINCJUzCVnNURe7oN15Leecr1OA7nyrM6FkmJ0M0CY"`, `R9KtvlWAySzfZH5QfeMh7uaINCJUzCVnNURe7oN15Leecr1OA7nyrM6FkmJ0M0CY`),
 		rulebuilder.Match("shape 2", `nxcloud = "nd8u7pOsD9jxrTIchKTMaWYb/cVWqZn=keTiVWjPYQOWBaVXZuoQef8B"`, `nd8u7pOsD9jxrTIchKTMaWYb/cVWqZn=keTiVWjPYQOWBaVXZuoQef8B`),

@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "pagerduty-authorization-token.1",
 	Confidence:  "high",
 	Description: "PagerDuty authorization token, which may allow access to PagerDuty account and incident data.",
-	Regex:       rulebuilder.Assignment([]string{"pagerduty"}, `u\+[A-Za-z0-9_+-]{18}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"pagerduty"}, []string{"pagerduty"}, []string{"api_key", "api_token", "auth_token", "token"}, `u\+[A-Za-z0-9_+-]{18}`),
 	Keywords:    []string{"pagerduty"},
 	ValidateExpr: `let r = http.get("https://api.pagerduty.com/users?limit=1", {
     "Authorization": "Token token=" + finding["secret"],
@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"pagerduty"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "PAGERDUTY_API_TOKEN=u+YiZCmtb+JDzrn7j7hg", "u+YiZCmtb+JDzrn7j7hg"),
 		rulebuilder.Match("true positive 2", `pagerduty authorization: "u+YiZCmtb+JDzrn7j7hg"`, "u+YiZCmtb+JDzrn7j7hg"),

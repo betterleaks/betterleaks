@@ -9,8 +9,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "sslmate-api-key.1",
 	Confidence:  "high",
 	Description: "SSLMate API key.",
-	Regex: rulebuilder.Assignment(
-		[]string{`sslmate(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`sslmate(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`}, []string{"sslmate"}, []string{"api_key", "key"},
 		`[A-Za-z0-9]{36}`,
 	),
 	Keywords: []string{"sslmate"},
@@ -24,7 +24,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Bad credentials"
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"sslmate"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "SSLMATE_API_KEY=5fbbd6p84oe7ut4qrttebiwar77s63donnl8", "5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
 		rulebuilder.NoMatch("false positive 1", "API_KEY=ABCDEFGHIJ1234567890ABCDEFGHIJ123456"),

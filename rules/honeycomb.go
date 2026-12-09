@@ -56,11 +56,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "honeycomb-api-key",
 	Confidence:   "medium",
 	Description:  "Detected a Honeycomb API key, which may expose Honeycomb telemetry and environment data.",
-	Regex:        rulebuilder.Assignment([]string{"honeycomb"}, `(?i)(?:[a-f0-9]{32}|[a-z0-9]{22})`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"honeycomb"}, []string{"honeycomb"}, []string{"api_key", "write_key", "key"}, `(?i)(?:[a-f0-9]{32}|[a-z0-9]{22})`),
 	Keywords:     []string{"honeycomb"},
 	ValidateExpr: honeycombValidateExpr,
 	AnalyzeExpr:  honeycombAnalyzeExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"honeycomb"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "honeycomb_secret_key=8f14e45fceea167a5a36dedd4bea2543", "8f14e45fceea167a5a36dedd4bea2543"),
 		rulebuilder.Match("true positive 2", "honeycomb_token=z0d1f2bcaloumn3456789P", "z0d1f2bcaloumn3456789P"),

@@ -9,8 +9,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "weatherstack-api-key.1",
 	Confidence:  "medium",
 	Description: "Weatherstack API key.",
-	Regex: rulebuilder.Assignment(
-		[]string{`weatherstack(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`weatherstack(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token)`}, []string{"weatherstack"}, []string{"api_key", "access_key", "key"},
 		`[0-9a-z]{32}`,
 	),
 	Keywords: []string{"weatherstack"},
@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid access key"
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"weatherstack"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "WEATHERSTACK_API_KEY=5fbbd6p84oe7ut4qrttebiwar77s63do", "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", "API_KEY=abcdef0123456789abcdef0123456789"),

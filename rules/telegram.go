@@ -9,10 +9,12 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Telegram Bot API Token, risking unauthorized bot operations and message interception on Telegram.",
 	ID:          "telegram-bot-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"telegr"}, "(?i)[0-9]{5,16}:(?-i:A)[a-z0-9_\\-]{34}"),
+	Regex:       rulebuilder.ScopedAssignment([]string{"telegr"}, []string{"telegr", "telegram"}, []string{"token", "bot_token", "api_token", "api_key"}, "(?i)[0-9]{5,16}:(?-i:A)[a-z0-9_\\-]{34}"),
 	Keywords: []string{
 		"telegr",
+		"telegram",
 	},
+	FilterExpr: rulebuilder.InScopeFilter([]string{"telegr", "telegram"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `telegramToken = "17791850:A--wfu0y1vd_3l1cmfzxoud8et6xy88z3po"`, "17791850:A--wfu0y1vd_3l1cmfzxoud8et6xy88z3po"),
 		rulebuilder.Match("telegram assignment 2", `telegramToken = "17791:A7z---wfu0y1vd_3l1cmfzxoud8et6xy88z"`, "17791:A7z---wfu0y1vd_3l1cmfzxoud8et6xy88z"),

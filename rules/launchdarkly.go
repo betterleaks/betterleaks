@@ -123,11 +123,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "launchdarkly-access-token",
 	Confidence:  "high",
 	Description: "Uncovered a Launchdarkly Access Token, potentially compromising feature flag management and application functionality.",
-	Regex:       rulebuilder.Assignment([]string{"launchdarkly"}, `(?i)[a-z0-9=_\-]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"launchdarkly"}, []string{"launchdarkly"}, []string{"sdk_key", "api_key", "access_token", "token"}, `(?i)[a-z0-9=_\-]{40}`),
 	Keywords: []string{
 		"launchdarkly",
 	},
-	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"launchdarkly"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: launchdarklyValidateExpr,
 	AnalyzeExpr:  launchdarklyAnalyzeExpr,
 	Tests: []config.RuleTest{

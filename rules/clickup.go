@@ -34,11 +34,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "clickup-personal-api-token",
 	Confidence:   "high",
 	Description:  "Detected a ClickUp personal API token, which may allow unauthorized access to ClickUp workspaces and user data.",
-	Regex:        rulebuilder.Assignment([]string{"clickup"}, `(?i)pk_[0-9]{8,9}_[a-z0-9]{32}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"clickup"}, []string{"clickup"}, []string{"api_key", "api_token", "access_token", "token"}, `(?i)pk_[0-9]{8,9}_[a-z0-9]{32}`),
 	Keywords:     []string{"clickup"},
 	ValidateExpr: clickupValidateExpr,
 	AnalyzeExpr:  clickupAnalyzeExpr,
-	FilterExpr:   rulebuilder.MinEntropy(3.5),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"clickup"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "CLICKUP_API_TOKEN=pk_204249739_138RCYNYCVO0GRJ8INODHFRMXN0QSV75", "pk_204249739_138RCYNYCVO0GRJ8INODHFRMXN0QSV75"),
 		rulebuilder.Match("true positive 2", `clickup_token: "pk_204249739_GSJCPRLQEX43KH4WN8093RZ9DW3CJGM4"`, "pk_204249739_GSJCPRLQEX43KH4WN8093RZ9DW3CJGM4"),

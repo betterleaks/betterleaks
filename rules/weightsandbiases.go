@@ -37,10 +37,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "weights-and-biases-api-key",
 	Confidence:   "medium",
 	Description:  "Detected a Weights & Biases API Key, which may expose ML experiment tracking and model registry access to unauthorized parties.",
-	Regex:        rulebuilder.Assignment([]string{"wandb", "weightsandbiases"}, `(?i)[a-f0-9]{40}`),
+	Regex:        rulebuilder.ScopedAssignment([]string{"wandb", "weightsandbiases"}, []string{"wandb", "weightsandbiases"}, []string{"api_key", "key"}, `(?i)[a-f0-9]{40}`),
 	Keywords:     []string{"wandb", "weightsandbiases"},
 	ValidateExpr: wandbValidateExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"wandb", "weightsandbiases"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	AnalyzeExpr:  wandbAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `wandb_api_keyToken = "1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),

@@ -9,9 +9,9 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Uncovered a Sonar API token, potentially compromising software vulnerability scanning and code security.",
 	ID:          "sonar-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"sonar[_.-]?(login|token)"}, `(?i)(?:squ_|sqp_|sqa_)?[a-z0-9=_\-]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"sonar[_.-]?(?:login|token)"}, []string{"sonar"}, []string{"token", "login", "api_token"}, `(?i)(?:squ_|sqp_|sqa_)?[a-z0-9=_\-]{40}`),
 	Keywords:    []string{"sonar"},
-	ValueGroup:  2,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"sonar"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sonarToken = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),
 		rulebuilder.Match("true positive 1", `const SONAR_LOGIN = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),

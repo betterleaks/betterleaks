@@ -61,7 +61,7 @@ func TestDefaultAssignmentGuards(t *testing.T) {
 		if guard == nil {
 			continue
 		}
-		if rule.ID == "deepgram-api-key" {
+		if rule.ID == "aws-secret-access-key" {
 			baseline = true
 		}
 		t.Run(rule.ID, func(t *testing.T) {
@@ -136,7 +136,7 @@ func FuzzAssignmentGuard(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	rule, ok := cfg.Rule("deepgram-api-key")
+	rule, ok := cfg.Rule("aws-secret-access-key")
 	if !ok {
 		f.Fatal("missing baseline assignment rule")
 	}
@@ -146,7 +146,7 @@ func FuzzAssignmentGuard(f *testing.F) {
 	}
 	matcher := ahocorasick.Compile(rule.Keywords, true)
 	original := regexp.MustCompile(rule.Regex)
-	for _, raw := range []string{`deepgram_key = "` + strings.Repeat("a1", 20) + `"`, "deepgram_Key=" + strings.Repeat("a1", 20), "token = 'aZ8vQ2xR9mN6pL3t'", "Key\n='abcdef123456'", "api token isn't assigned", "key\xff=abcdef123456", "key" + strings.Repeat(" ", 23) + "=abcdef123456"} {
+	for _, raw := range []string{`aws_secret_access_key = "` + strings.Repeat("a1", 20) + `"`, "aws_Key=" + strings.Repeat("a1", 20), "token = 'aZ8vQ2xR9mN6pL3t'", "Key\n='abcdef123456'", "api token isn't assigned", "key\xff=abcdef123456", "key" + strings.Repeat(" ", 23) + "=abcdef123456"} {
 		f.Add(raw)
 	}
 	f.Fuzz(func(t *testing.T, raw string) {

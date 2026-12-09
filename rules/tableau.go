@@ -44,11 +44,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "tableau-personal-access-token-name.1",
 	Confidence:  "high",
 	Description: "Tableau personal access-token name, used as a component of the token rule.",
-	Regex: rulebuilder.Assignment(
-		[]string{`tableau(?:[_. -]*(?:personal[_. -]*access|pat))?[_. -]*(?:token[_. -]*)?name`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`tableau(?:[_. -]*(?:personal[_. -]*access|pat))?[_. -]*(?:token[_. -]*)?name`}, []string{"tableau"}, []string{"token_name", "pat_name", "personal_access_token_name"},
 		`[A-Za-z][A-Za-z0-9_-]{2,50}`,
 	),
 	Keywords:   []string{"tableau"},
+	FilterExpr: rulebuilder.InScopeFilter([]string{"tableau"}, ""),
 	SkipReport: true,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "TABLEAU_TOKEN_NAME=test-token-6", "test-token-6"),

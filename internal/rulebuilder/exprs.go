@@ -1,11 +1,43 @@
 package rulebuilder
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // Expressions shared by provider filters, validators, and analyzers.
 
 func MinEntropy(threshold float64) string {
 	return fmt.Sprintf(`entropy(finding["secret"]) < %.1f`, threshold)
+}
+
+// InScopeFilter prepends a !inScope(finding, owners) guard to baseFilter so
+// secondary-anchor field matches are only retained when directly provider-named
+// or inside a structured scope owned by one of owners.
+func InScopeFilter(owners []string, baseFilter string) string {
+	var sb strings.Builder
+	sb.WriteString(`!inScope(finding, [`)
+	for i, o := range owners {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(strconv.Quote(o))
+	}
+	sb.WriteString(`])`)
+	baseFilter = strings.TrimSpace(baseFilter)
+	if baseFilter == "" {
+		return sb.String()
+	}
+	sb.WriteString(" || ")
+	if strings.ContainsAny(baseFilter, "?\n") {
+		sb.WriteByte('(')
+		sb.WriteString(baseFilter)
+		sb.WriteByte(')')
+	} else {
+		sb.WriteString(baseFilter)
+	}
+	return sb.String()
 }
 
 const MinEntropyAndTokenEfficiency = `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`

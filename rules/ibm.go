@@ -9,8 +9,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "ibm-cloud-user-api-key",
 	Confidence:  "high",
 	Description: "Detected an IBM Cloud user API key, which may expose IBM Cloud account resources.",
-	Regex:       rulebuilder.Assignment([]string{"ibm(?:cloud)?", "bx"}, `(?i)[a-z0-9_-]{42,44}`),
-	Keywords:    []string{"ibm"},
+	Regex:       rulebuilder.ScopedAssignment([]string{"ibm(?:cloud)?", "bx"}, []string{"ibm", "ibmcloud"}, []string{"api_key", "iam_api_key"}, `(?i)[a-z0-9_-]{42,44}`),
+	Keywords:    []string{"ibm", "ibmcloud"},
 	ValidateExpr: `let r = http.get("https://iam.cloud.ibm.com/v1/apikeys/details?apikey=" + finding["secret"], {
     "Authorization": "Basic Yng6Yng=",
     "Accept": "application/json"
@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
   } : validate.unknown(r)`,
 	// Word-built names, such as a C macro in a USB_VENDOR_ID_IBM device
 	// table, tokenize efficiently; generated keys do not.
-	FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency,
+	FilterExpr: `!(lower(finding["match"]) startsWith "bx" || inScope(finding, ["ibm", "ibmcloud"])) || ` + rulebuilder.MinEntropyAndTokenEfficiency,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "ibmcloud_apikey = q7xv0dk2m9rj5t_nb3fw8hz1ycp46sg0aue7ridk29j", "q7xv0dk2m9rj5t_nb3fw8hz1ycp46sg0aue7ridk29j"),
 		rulebuilder.Match("true positive 2", `ibm_platform_key="f-_RrJDVnuVh07HNTcmnQx_b6CbcQsxmEarVm9P_RWtF"`, "f-_RrJDVnuVh07HNTcmnQx_b6CbcQsxmEarVm9P_RWtF"),

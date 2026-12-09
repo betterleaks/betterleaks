@@ -65,10 +65,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "miro-client-id",
 	Confidence:  "medium",
 	Description: "Detected a Miro OAuth client ID, used as a component of the miro-client-secret composite rule.",
-	Regex:       rulebuilder.Assignment([]string{`miro[_. -]*client[_. -]*id`}, `(?i)[0-9]{15,21}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{`miro[_. -]*client[_. -]*id`}, []string{"miro"}, []string{"client_id"}, `(?i)[0-9]{15,21}`),
 	Keywords:    []string{"miro"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(2.5),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"miro"}, rulebuilder.MinEntropy(2.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `miro_client_idToken = "1779185060412984157"`, "1779185060412984157"),
 		rulebuilder.MatchComponent("true positive 1", "MIRO_CLIENT_ID=1779185060412984157", "1779185060412984157"),
@@ -85,7 +85,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "miro-client-secret",
 	Confidence:  "high",
 	Description: "Detected a Miro OAuth client secret, which may allow unauthorized OAuth client authentication when paired with a client ID.",
-	Regex:       rulebuilder.Assignment([]string{"miro"}, `(?i)[a-z0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"miro"}, []string{"miro"}, []string{"client_secret", "secret"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"miro"},
 	Components: []config.Component{
 		{RuleID: "miro-client-id", Within: "5L"},
@@ -107,7 +107,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": (r.json?.message ?? "Invalid client credentials")
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"miro"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "assignment",

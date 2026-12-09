@@ -9,8 +9,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "voyageai-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Voyage AI API key, which may expose embedding and retrieval model access to unauthorized parties.",
-	Regex:       rulebuilder.Assignment([]string{"voyage"}, `(?:pa|al)-[A-Za-z0-9_-]{43}`),
-	Keywords:    []string{"voyage"},
+	Regex:       rulebuilder.ScopedAssignment([]string{"voyage"}, []string{"voyage", "voyageai"}, []string{"api_key", "key"}, `(?:pa|al)-[A-Za-z0-9_-]{43}`),
+	Keywords:    []string{"voyage", "voyageai"},
 	ValidateExpr: `let r = http.post("https://api.voyageai.com/v1/embeddings", {
     "Authorization": "Bearer " + finding["secret"],
     "Content-Type": "application/json"
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
   } : r.status in [200, 400, 403] ? {
     "result": "valid"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(4.0),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"voyage", "voyageai"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "VOYAGEAI_API_KEY=pa-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9", "pa-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),
 		rulebuilder.Match("true positive 2", "VOYAGEAI_API_KEY=al-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9", "al-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),

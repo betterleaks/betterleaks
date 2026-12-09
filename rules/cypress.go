@@ -9,10 +9,10 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "cypress-project-id",
 	Confidence:  "medium",
 	Description: "Detected a Cypress project ID, used as an identifier alongside a Cypress record key.",
-	Regex:       rulebuilder.Assignment([]string{"cypress"}, `[a-z0-9]{6}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"cypress"}, []string{"cypress"}, []string{"project_id"}, `[a-z0-9]{6}`),
 	Keywords:    []string{"cypress"},
 	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) <= 2.0`,
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"cypress"}, `entropy(finding["secret"]) <= 2.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("shape 1", `cypress = "drex1b"`, `drex1b`),
 		rulebuilder.NoMatchComponent("near miss 1", `cypress = "titrk"`),
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "cypress-record-key",
 	Confidence:  "medium",
 	Description: "Detected a Cypress record key, which may allow unauthorized recording and cancellation of test runs in Cypress Cloud.",
-	Regex:       rulebuilder.Assignment([]string{"cypress"}, `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"cypress"}, []string{"cypress"}, []string{"record_key", "key"}, `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
 	Keywords:    []string{"cypress"},
 	Components:  []config.Component{{RuleID: "cypress-project-id", Optional: true, Within: "5L"}},
 	ValidateExpr: `(components["cypress-project-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the cypress-project-id value set beside the key"} : (
@@ -32,7 +32,7 @@ let r = http.post("https://api.cypress.io/runs/complete", {"Content-Type": "appl
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)
 )`,
-	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"cypress"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		{
 			Name:   "shape 1",

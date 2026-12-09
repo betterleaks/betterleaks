@@ -46,9 +46,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "exoscale-api-secret",
 	Confidence:  "high",
 	Description: "Identified an Exoscale API secret, used as a component of the exoscale-api-key composite rule.",
-	Regex:       rulebuilder.Assignment([]string{"exoscale"}, `(?i)[A-Za-z0-9_\-]{40,60}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"exoscale"}, []string{"exoscale"}, []string{"api_secret", "secret_key", "secret"}, `(?i)[A-Za-z0-9_\-]{40,60}`),
 	Keywords:    []string{"exoscale"},
-	FilterExpr:  rulebuilder.MinEntropy(4.0),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"exoscale"}, rulebuilder.MinEntropy(4.0)),
 	SkipReport:  true,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `exoscaleToken = "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH"`, "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxH"),

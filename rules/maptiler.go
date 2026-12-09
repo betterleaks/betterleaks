@@ -9,13 +9,13 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "maptiler-api-key",
 	Confidence:  "medium",
 	Description: "Detected a MapTiler API key, which may allow access to MapTiler Cloud mapping and tile APIs.",
-	Regex:       rulebuilder.Assignment([]string{"maptiler", "map_tiler", "map\\-tiler"}, `[A-Za-z0-9]{20}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"maptiler", "map_tiler", "map\\-tiler"}, []string{"maptiler", "map_tiler", "map-tiler"}, []string{"api_key", "key"}, `[A-Za-z0-9]{20}`),
 	Keywords:    []string{"maptiler", "map_tiler", "map-tiler"},
 	ValidateExpr: `let r = http.get("https://api.maptiler.com/weather/latest.json?" + "key=" + strings.urlQueryEscape(finding["secret"]), {});
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [403]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"maptiler", "map_tiler", "map-tiler"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `maptiler = "sFSs7DzWTqRo4ceWwuNt"`, `sFSs7DzWTqRo4ceWwuNt`),
 		rulebuilder.NoMatch("near miss 1", `maptiler = "D7FOY8LwPwQYv6iQmc5"`),

@@ -239,8 +239,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "upstash-redis-rest-token.1",
 	Confidence:  "high",
 	Description: "Upstash Redis REST token, which may grant read-only or full access to an Upstash database.",
-	Regex: rulebuilder.Assignment(
-		[]string{"upstash"},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{"upstash"}, []string{"upstash"}, []string{"token", "rest_token", "redis_rest_token"},
 		`(?:[A-Za-z0-9]{32,48}|AYNgAS[A-Za-z0-9+/_-]{26,90}={0,2})|[A-Za-z0-9_\-]{58,100}`,
 	),
 	Keywords: []string{"upstash"},
@@ -257,7 +257,7 @@ let r = http.get(endpoint + "/ping", {
   "result": "invalid",
   "reason": "Unauthorized"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"upstash"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

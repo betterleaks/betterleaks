@@ -9,11 +9,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "okta-access-token",
 	Confidence:  "high",
 	Description: "Identified an Okta Access Token, which may compromise identity management services and user authentication data.",
-	Regex:       rulebuilder.Assignment([]string{`(?-i:[Oo]kta|OKTA)`}, `00[\w=\-]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{`(?-i:[Oo]kta|OKTA)`}, []string{"okta"}, []string{"token", "api_token", "access_token"}, `00[\w=\-]{40}`),
 	Keywords: []string{
 		"okta",
 	},
-	FilterExpr: `entropy(finding["secret"]) <= 4.0`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"okta"}, `entropy(finding["secret"]) <= 4.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `oktaToken = "00YiZCmtb-JDzrn8j8hg6cgcVBx6xLq4EBscMTKTbc"`, "00YiZCmtb-JDzrn8j8hg6cgcVBx6xLq4EBscMTKTbc"),
 		rulebuilder.Match("true positive 1", `"oktaApiToken": "00ebObu4zSNkyc6dimLvUwq4KpTEop-PCEnnfSTpD3",`, "00ebObu4zSNkyc6dimLvUwq4KpTEop-PCEnnfSTpD3"),

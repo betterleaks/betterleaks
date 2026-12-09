@@ -9,11 +9,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "midtrans-production-server-client-key",
 	Confidence:  "high",
 	Description: "Midtrans production server or client key.",
-	Regex: rulebuilder.Assignment(
-		[]string{`midtrans`, `mid[_-]?`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`midtrans`, `mid[_-]?`}, []string{"midtrans", "mid"}, []string{"server_key", "client_key", "api_key", "key"},
 		`(?i)Mid-(?:server|client)-[A-Za-z0-9_]{10,20}`,
 	),
-	Keywords: []string{"mid-server-", "mid-client-"},
+	Keywords: []string{"mid-server-", "mid-client-", "midtrans"},
 	ValidateExpr: `let r = http.get("https://api.midtrans.com/v2/betterleaks-validation-nonexistent/status", {
     "Authorization": "Basic " + base64.encode(bytes(finding["secret"] + ":")),
     "Accept": "application/json"
@@ -25,7 +25,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(2.8),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"midtrans", "mid"}, rulebuilder.MinEntropy(2.8)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "MIDTRANS_SERVER_KEY=Mid-server-eoTtDxpQ4FWYcbMq", "Mid-server-eoTtDxpQ4FWYcbMq"),
 		rulebuilder.Match("true positive 2", "midtrans.client_key='Mid-client-eoTtDxpQ4FWYcbMq'", "Mid-client-eoTtDxpQ4FWYcbMq"),

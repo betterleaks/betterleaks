@@ -28,8 +28,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "razorpay-key-secret.1",
 	Confidence:  "high",
 	Description: "Razorpay key secret, which may authorize payment APIs when paired with its key ID.",
-	Regex: rulebuilder.Assignment(
-		[]string{`razorpay[_.-]?(?:(?:api|key)[_.-]?)?(?:secret|private|token)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`razorpay[_.-]?(?:(?:api|key)[_.-]?)?(?:secret|private|token)`}, []string{"razorpay"}, []string{"key_secret", "api_secret", "secret"},
 		`[A-Za-z0-9]{24}`,
 	),
 	Keywords: []string{"razorpay"},
@@ -45,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid Razorpay key ID or secret"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.0),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"razorpay"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

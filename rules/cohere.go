@@ -30,13 +30,13 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "cohere-api-token",
 	Confidence:  "medium",
 	Description: "Identified a Cohere Token, posing a risk of unauthorized access to AI services and data manipulation.",
-	Regex:       rulebuilder.Assignment([]string{"cohere", "CO_API_KEY"}, `[a-zA-Z0-9]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"cohere", "CO_API_KEY"}, []string{"cohere", "co_api_key"}, []string{"api_key", "key", "token"}, `[a-zA-Z0-9]{40}`),
 	Keywords: []string{
 		"cohere",
 		"co_api_key",
 	},
 	ValidateExpr: cohereValidateExpr,
-	FilterExpr:   `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"cohere", "co_api_key"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	AnalyzeExpr:  cohereAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `cohere_api_token = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"`, "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),

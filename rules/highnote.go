@@ -20,13 +20,13 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "highnote-secret-live-key",
 	Confidence:  "high",
 	Description: "Highnote secret API key for the live environment.",
-	Regex: rulebuilder.Assignment(
-		[]string{`highnote(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token|sk[_. -]*live)`},
+	Regex: rulebuilder.ScopedAssignment(
+		[]string{`highnote(?:[_. -]*(?:api))?[_. -]*(?:secret|key|token|sk[_. -]*live)`}, []string{"highnote"}, []string{"api_key", "secret_key", "secret", "key"},
 		`sk_live_a2V5Xz[A-Za-z0-9+/]{69}={0,2}`,
 	),
 	Keywords:     []string{"highnote"},
 	ValidateExpr: highnoteLiveValidationExpr,
-	FilterExpr:   rulebuilder.MinEntropy(3.5),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"highnote"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `HIGHNOTE_SK_LIVE="sk_live_a2V5XzVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0T"`, "sk_live_a2V5XzVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0T"),
 		rulebuilder.NoMatch("false positive 1", `HIGHNOTE_SK_LIVE="sk_live_short"`),

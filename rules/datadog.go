@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "datadog-api-key",
 	Confidence:  "high",
 	Description: "Detected a Datadog API key, potentially risking monitoring and analytics data exposure and manipulation.",
-	Regex:       rulebuilder.Assignment([]string{"datadog"}, `(?i)[a-z0-9]{32}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"datadog"}, []string{"datadog"}, []string{"api_key", "key"}, `(?i)[a-z0-9]{32}`),
 	Keywords: []string{
 		"datadog",
 	},
@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `datadogToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.Match("true positive 1", "DATADOG_API_KEY=0024a29224affe29d173c0bf99e5a89d", "0024a29224affe29d173c0bf99e5a89d"),
@@ -33,11 +33,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "datadog-application-key",
 	Confidence:  "high",
 	Description: "Detected a Datadog application key, which may expose Datadog account and monitoring data when paired with an API key.",
-	Regex:       rulebuilder.Assignment([]string{"datadog"}, `(?i)[A-Za-z0-9-]{40}`),
+	Regex:       rulebuilder.ScopedAssignment([]string{"datadog"}, []string{"datadog"}, []string{"app_key", "application_key"}, `(?i)[A-Za-z0-9-]{40}`),
 	Keywords: []string{
 		"datadog",
 	},
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "DATADOG_APPLICATION_KEY=abcDEF0123456789abcDEF0123456789abcDEF01", "abcDEF0123456789abcDEF0123456789abcDEF01"),
 	},

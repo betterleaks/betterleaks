@@ -23,8 +23,8 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "lark-app-secret",
 	Confidence:  "high",
 	Description: "Lark application secret.",
-	Regex:       rulebuilder.Assignment([]string{"lark", "larksuite"}, `(?i)[A-Za-z0-9]{32}`),
-	Keywords:    []string{"lark"},
+	Regex:       rulebuilder.ScopedAssignment([]string{"lark", "larksuite"}, []string{"lark", "larksuite"}, []string{"app_secret", "client_secret", "secret"}, `(?i)[A-Za-z0-9]{32}`),
+	Keywords:    []string{"lark", "larksuite"},
 	Components: []config.Component{
 		{RuleID: "lark-app-id"},
 	},
@@ -39,7 +39,7 @@ r.status == 200 && code == 0 ? {
     "result": "invalid",
     "reason": (r.json?.msg ?? "Invalid application credentials")
   } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: rulebuilder.InScopeFilter([]string{"lark", "larksuite"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
