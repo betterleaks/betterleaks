@@ -13,9 +13,14 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
 
+// linkCleaner escapes path characters that would otherwise end the path:
+// "#" starts the fragment and "?" the query, so "src/C#/app.cs" would link to
+// "src/C" with the rest of the path, and the line anchor, lost.
 var linkCleaner = strings.NewReplacer(
 	" ", "%20",
 	"%", "%25",
+	"#", "%23",
+	"?", "%3F",
 )
 
 func createScmLink(platform, remoteURL string, finding report.Finding) string {
