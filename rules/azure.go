@@ -303,3 +303,102 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("bare secret", "Endpoint=sb://orders-prod.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF;EntityPath=orders", "Endpoint=sb://orders-prod.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF;EntityPath=orders"),
 	},
 })
+
+const (
+	azureCognitiveServicesInstance = "azure-cognitive-services-instance"
+	// 4L includes the key's own line, so the instance can be three lines away.
+	azureCognitiveServicesWithin = "4L"
+	azureResourceLabel           = `[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?`
+	azureInstanceField           = `(?:(?:azure[_.-]?open[_.-]?ai|azure[_.-]?cognitive[_.-]?services)[_.-]?)?instance(?:[_.-]?(?:name|id))?`
+	azureLegacyKeyField          = `(?:(?:azure(?:[_.-]?(?:open[_.-]?ai|cognitive[_.-]?services))?|open[_.-]?ai|key)[_.-]?)?(?:api[_.-]?)?key|authvalue|ocp-apim-subscription-key`
+)
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          azureCognitiveServicesInstance,
+	Confidence:  "medium",
+	Description: "Detected an Azure OpenAI or Cognitive Services resource name.",
+	Regex: `(?im)(?:^|[\t "'\x60=(:,<\[{])(?:(?:https?|wss?)://)?(` + azureResourceLabel + `)\.(?:openai|cognitiveservices)\.azure\.com(?::[0-9]{1,5})?(?:[/?#\s"'\x60,;)}\]>]|$)` +
+		`|(?:^|[^\w.\r\n-])` + azureInstanceField + `["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?(` + azureResourceLabel + `)(?:["'\x60 \t\r,;)}\]#]|$)`,
+	Keywords:   []string{"openai.azure.com", "cognitiveservices.azure.com", "instance"},
+	SkipReport: true,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("WebSocket URL", `endpoint = "wss://example-ai.openai.azure.com/openai/realtime"`, "example-ai"),
+		rulebuilder.MatchComponent("bare hostname", `endpoint: example-cog.cognitiveservices.azure.com`, "example-cog"),
+		rulebuilder.MatchComponent("bare instance", `instance = "example-ai"`, "example-ai"),
+		rulebuilder.MatchComponent("qualified instance", `AZURE_OPENAI_INSTANCE = example-ai`, "example-ai"),
+		rulebuilder.NoMatchComponent("lookalike hostname", `endpoint = "https://example-ai.openai.azure.com.example.invalid"`),
+	},
+})
+
+const (
+	microsoftCASKKeyExample     = "Yox5NcIQwMmUTY24BVY5RKiFXilgnX93j1o9dfVo8p0yrbUzRfeiJQQJampx8SI0HzyGZEipt6ahnzgjdOIe"
+	microsoftCASKBase64Example  = "+nR5cbjFBcgWvq9L7LyVZFRBQxWk7W0JvJIUAyt2TMAt4KzPrstjJQQJ6oypBHzcBB6taEv8gShYZ9d4GVz/"
+	azureLegacyOpenAIKeyExample = "9e0dc31a03ebc056afd816149cb8e524"
+)
+
+// The 84-character format has 52 characters before the JQQJ marker.
+// https://devblogs.microsoft.com/engineering-at-microsoft/common-annotated-security-keys/
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "microsoft-cask-key",
+	Confidence:  "high",
+	Description: "Detected a Microsoft Common Annotated Security Key (CASK).",
+	// Explicit Base64 boundaries handle keys that start or end with '+' or '/'.
+	Regex:      `(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+/]{52}JQQJ[A-Za-z0-9+/]{28})(?:[^A-Za-z0-9+/_=-]|$)`,
+	Keywords:   []string{"jqqj"},
+	Components: []config.Component{{RuleID: azureCognitiveServicesInstance, Within: azureCognitiveServicesWithin, Optional: true}},
+	ValidateExpr: `{
+  "result": "needs_validation",
+  "reason": "Microsoft CASK key validation has not been implemented"
+}`,
+	Tests: []config.RuleTest{
+		rulebuilder.Match("standalone key", microsoftCASKKeyExample, microsoftCASKKeyExample),
+		rulebuilder.Match("unquoted Base64 value", "key="+microsoftCASKBase64Example, microsoftCASKBase64Example),
+		{
+			Name:  "attach nearby Azure instance",
+			Input: "api_key = '" + microsoftCASKKeyExample + "'\nendpoint = 'https://example-ai.openai.azure.com'",
+			Expect: []config.ExpectedFinding{{
+				Secret:        microsoftCASKKeyExample,
+				ComponentSets: []map[string]string{{azureCognitiveServicesInstance: "example-ai"}},
+			}},
+		},
+		rulebuilder.NoMatch("shorter key", microsoftCASKKeyExample[:83]),
+		rulebuilder.NoMatch("longer Base64 value", microsoftCASKKeyExample+"+"),
+		rulebuilder.NoMatch("marker in the wrong position", "a"+microsoftCASKKeyExample[:83]),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "microsoft-legacy-openai-azure-key",
+	Confidence:  "medium",
+	Description: "Detected a legacy Azure OpenAI or Cognitive Services API key alongside an Azure instance.",
+	// Match exact assignment fields so unrelated names such as PRIMARY_KEY do not qualify.
+	Regex:      `(?im)(?:^|[^\w.\r\n-])(?:` + azureLegacyKeyField + `)["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-f0-9]{32})(?:\\?["'\x60]|[ \t\r,;)}\]]|$)`,
+	Keywords:   []string{"openai.azure.com", "cognitiveservices.azure.com", "azureopenai", "instance"},
+	Components: []config.Component{{RuleID: azureCognitiveServicesInstance, Within: azureCognitiveServicesWithin}},
+	ValidateExpr: `{
+  "result": "needs_validation",
+  "reason": "Legacy Azure OpenAI key validation has not been implemented"
+}`,
+	Tests: []config.RuleTest{
+		{
+			Name:  "Azure endpoint three lines before an API key header",
+			Input: "endpoint = \"wss://example-ai.openai.azure.com/openai/realtime\"\noptions = {}\nheaders = {\n  \"api-key\": `" + azureLegacyOpenAIKeyExample + "`,\n}",
+			Expect: []config.ExpectedFinding{{
+				Secret:        azureLegacyOpenAIKeyExample,
+				ComponentSets: []map[string]string{{azureCognitiveServicesInstance: "example-ai"}},
+			}},
+		},
+		{
+			Name:  "bare key with following instance assignment",
+			Input: "key = '" + azureLegacyOpenAIKeyExample + "'\ninstance = 'example-ai'",
+			Expect: []config.ExpectedFinding{{
+				Secret:        azureLegacyOpenAIKeyExample,
+				ComponentSets: []map[string]string{{azureCognitiveServicesInstance: "example-ai"}},
+			}},
+		},
+		rulebuilder.NoMatch("AzureOpenAI marker without an instance", `client = AzureOpenAI(api_key="`+azureLegacyOpenAIKeyExample+`")`),
+		rulebuilder.NoMatch("instance too far away", "instance = 'example-ai'\na: 1\nb: 2\nc: 3\napikey: "+azureLegacyOpenAIKeyExample),
+		rulebuilder.NoMatch("longer hex value", "instance = 'example-ai'\napikey: "+azureLegacyOpenAIKeyExample+"b"),
+		rulebuilder.NoMatch("unrelated assignment", "instance = 'example-ai'\nPRIMARY_KEY = "+azureLegacyOpenAIKeyExample),
+	},
+})

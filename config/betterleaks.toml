@@ -1201,6 +1201,21 @@ entropy(finding["secret"]) <= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# azure-cognitive-services-instance
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "azure-cognitive-services-instance"
+description = "Detected an Azure OpenAI or Cognitive Services resource name."
+regex = '''(?im)(?:^|[\t "'\x60=(:,<\[{])(?:(?:https?|wss?)://)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(?:openai|cognitiveservices)\.azure\.com(?::[0-9]{1,5})?(?:[/?#\s"'\x60,;)}\]>]|$)|(?:^|[^\w.\r\n-])(?:(?:azure[_.-]?open[_.-]?ai|azure[_.-]?cognitive[_.-]?services)[_.-]?)?instance(?:[_.-]?(?:name|id))?["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:["'\x60 \t\r,;)}\]#]|$)'''
+confidence = "medium"
+keywords = [
+    "openai.azure.com",
+    "cognitiveservices.azure.com",
+    "instance",
+]
+skipReport = true
+
+# ──────────────────────────────────────────────────────────────────────────────
 # azure-servicebus-connection-string
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
@@ -7557,6 +7572,49 @@ keywords = [
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# microsoft-cask-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "microsoft-cask-key"
+description = "Detected a Microsoft Common Annotated Security Key (CASK)."
+regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+/]{52}JQQJ[A-Za-z0-9+/]{28})(?:[^A-Za-z0-9+/_=-]|$)'''
+confidence = "high"
+keywords = ["jqqj"]
+validate = '''
+{
+  "result": "needs_validation",
+  "reason": "Microsoft CASK key validation has not been implemented"
+}
+'''
+components = [
+    { id = "azure-cognitive-services-instance", optional = true, within = "4L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# microsoft-legacy-openai-azure-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "microsoft-legacy-openai-azure-key"
+description = "Detected a legacy Azure OpenAI or Cognitive Services API key alongside an Azure instance."
+regex = '''(?im)(?:^|[^\w.\r\n-])(?:(?:(?:azure(?:[_.-]?(?:open[_.-]?ai|cognitive[_.-]?services))?|open[_.-]?ai|key)[_.-]?)?(?:api[_.-]?)?key|authvalue|ocp-apim-subscription-key)["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-f0-9]{32})(?:\\?["'\x60]|[ \t\r,;)}\]]|$)'''
+confidence = "medium"
+keywords = [
+    "openai.azure.com",
+    "cognitiveservices.azure.com",
+    "azureopenai",
+    "instance",
+]
+validate = '''
+{
+  "result": "needs_validation",
+  "reason": "Legacy Azure OpenAI key validation has not been implemented"
+}
+'''
+components = [
+    { id = "azure-cognitive-services-instance", within = "4L" },
+]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # microsoft-teams-webhook
