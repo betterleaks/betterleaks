@@ -572,9 +572,16 @@ func (lx *scopeLexer) open(c byte) {
 		if isHCL {
 			_, isHCL = scopeHCLBlocks[strings.ToLower(lx.pending[0].text)]
 		}
+		hclLabelTaken := false
 		for _, t := range lx.pending {
-			if t.str && !isHCL {
-				continue
+			if t.str {
+				// Keep only the first HCL block label (provider/resource type)
+				// and ignore instance names such as `"main"` in
+				// `resource "deepgram" "main" { ... }`.
+				if !isHCL || hclLabelTaken {
+					continue
+				}
+				hclLabelTaken = true
 			}
 			segs = append(segs, t.text)
 		}

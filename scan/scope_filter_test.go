@@ -1314,6 +1314,64 @@ func TestScopedFilterRegressionsAndStructuredValueRecords(t *testing.T) {
 				mdFenceFindings := sNoGen.ScanString(mdFence)
 				require.Len(t, mdFenceFindings, 1)
 				assert.Equal(t, "deepgram-api-key", mdFenceFindings[0].RuleID)
+
+				// Greptile P1 (4864382910): XML <string name="..."> and whitespace before <![CDATA[.
+				for _, tc := range []struct {
+					name  string
+					input string
+				}{
+					{
+						name:  "xml_string_with_name_attr",
+						input: `<deepgram><string name="api_key">` + testDeepgramHex1 + `</string></deepgram>`,
+					},
+					{
+						name:  "xml_string_with_space_before_cdata",
+						input: "<deepgram><string name=\"api_key\">\n  <![CDATA[" + testDeepgramHex1 + "]]></string></deepgram>",
+					},
+					{
+						name:  "xml_field_with_newline_before_cdata",
+						input: "<deepgram><api_key>\n  <![CDATA[\n  " + testDeepgramHex1 + "\n  ]]></api_key></deepgram>",
+					},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						got := sNoGen.ScanString(tc.input)
+						require.Len(t, got, 1, "input:\n%s", tc.input)
+						assert.Equal(t, "deepgram-api-key", got[0].RuleID)
+						assert.Equal(t, testDeepgramHex1, got[0].Match.Value)
+					})
+				}
+
+				// Greptile P1 (4864382926): HCL two-label resource/data blocks keep provider label.
+				hclRes := "resource \"deepgram\" \"main\" {\n  api_key = \"" + testDeepgramHex1 + "\"\n}\n"
+				hclResFindings := sNoGen.ScanString(hclRes)
+				require.Len(t, hclResFindings, 1)
+				assert.Equal(t, "deepgram-api-key", hclResFindings[0].RuleID)
+				assert.Equal(t, testDeepgramHex1, hclResFindings[0].Match.Value)
+
+				hclForeign := "resource \"other_service\" \"deepgram\" {\n  api_key = \"" + testDeepgramHex1 + "\"\n}\n"
+				assert.Empty(t, sNoGen.ScanString(hclForeign))
+
+				// Greptile P1 (4862634956): single-line sibling decoy value before real api_key.
+				for _, tc := range []struct {
+					name  string
+					input string
+				}{
+					{
+						name:  "single_line_json_sibling_decoy_value",
+						input: `{"provider": "deepgram", "name": "model", "value": "` + testDeepgramHex1 + `", "api_key": "` + testDeepgramHex2 + `"}`,
+					},
+					{
+						name:  "single_line_xml_attr_decoy_value",
+						input: `<config provider="deepgram" name="model" value="` + testDeepgramHex1 + `" api_key="` + testDeepgramHex2 + `"/>`,
+					},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						got := sNoGen.ScanString(tc.input)
+						require.Len(t, got, 1, "input:\n%s", tc.input)
+						assert.Equal(t, "deepgram-api-key", got[0].RuleID)
+						assert.Equal(t, testDeepgramHex2, got[0].Match.Value)
+					})
+				}
 			})
 		})
 	}

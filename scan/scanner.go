@@ -1529,7 +1529,7 @@ func expandScopedMatches(re *blregexp.Regexp, valueGroup int, raw string, matche
 	hasScoped := false
 	for _, m := range matches {
 		v := captureSpan(m, valueGroup, Span{m[0], m[1]})
-		if v.Start > m[0] && v.End <= m[1] && hasScopeDelimiter(raw[m[0]:v.Start]) {
+		if v.Start > m[0] && v.End <= m[1] && needsScopedRetry(raw[m[0]:v.Start]) {
 			hasScoped = true
 			break
 		}
@@ -1546,7 +1546,7 @@ func expandScopedMatches(re *blregexp.Regexp, valueGroup int, raw string, matche
 	out := matches
 	for _, m := range matches {
 		v := captureSpan(m, valueGroup, Span{m[0], m[1]})
-		if v.Start <= m[0] || v.End > m[1] || !hasScopeDelimiter(raw[m[0]:v.Start]) {
+		if v.Start <= m[0] || v.End > m[1] || !needsScopedRetry(raw[m[0]:v.Start]) {
 			continue
 		}
 		base := m[0]
@@ -1591,11 +1591,34 @@ func expandScopedMatches(re *blregexp.Regexp, valueGroup int, raw string, matche
 	return out
 }
 
-func hasScopeDelimiter(s string) bool {
+// needsScopedRetry reports whether the prefix between a scoped match start and
+// its captured value spans a container/multiline boundary or multiple fields
+// (e.g. `deepgram":{"metadata":{"value":"`, `deepgram", "name": "model", "value": "`,
+// `deepgram" value="`). Flat direct assignments like `DEEPGRAM_API_KEY = "`
+// return false so they stay on the zero-allocation fast path.
+func needsScopedRetry(s string) bool {
+	ops := 0
+	sawQuoteBeforeOp := false
 	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '\n', '(', '{', '[', '<':
+		switch b := s[i]; b {
+		case '\n', '(', '{', '[', '<', ',':
 			return true
+		case '"', '\'', '`':
+			if ops == 0 {
+				sawQuoteBeforeOp = true
+			}
+		case '=', ':':
+			ops++
+			if ops >= 2 {
+				return true
+			}
+			if i+1 < len(s) && (s[i+1] == '=' || s[i+1] == '>' || s[i+1] == ':') {
+				i++
+			}
+		default:
+			if sawQuoteBeforeOp && ops == 0 && ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) {
+				return true
+			}
 		}
 	}
 	return false

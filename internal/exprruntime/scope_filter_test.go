@@ -930,6 +930,36 @@ func TestScopeLexerDirectAndPostValueOrder(t *testing.T) {
 			match: "DEEPGRAM_API_KEY</key>\n  <string>" + sec + "<",
 			want:  true,
 		},
+		{
+			name:  "HCL resource block ignores instance name label",
+			raw:   "resource \"deepgram\" \"main\" {\n  api_key = \"" + sec + "\"\n}",
+			match: "deepgram\" \"main\" {\n  api_key = \"" + sec + "\"",
+			want:  true,
+		},
+		{
+			name:  "HCL data block ignores instance name label",
+			raw:   "data \"deepgram\" \"current\" {\n  api_key = \"" + sec + "\"\n}",
+			match: "deepgram\" \"current\" {\n  api_key = \"" + sec + "\"",
+			want:  true,
+		},
+		{
+			name:  "HCL foreign resource with deepgram instance name rejected",
+			raw:   "resource \"other_service\" \"deepgram\" {\n  api_key = \"" + sec + "\"\n}",
+			match: "deepgram\" {\n  api_key = \"" + sec + "\"",
+			want:  false,
+		},
+		{
+			name:  "XML Android string element with name attribute inside owner",
+			raw:   `<deepgram><string name="api_key">` + sec + `</string></deepgram>`,
+			match: `deepgram><string name="api_key">` + sec + `<`,
+			want:  true,
+		},
+		{
+			name:  "XML Android string element with compound name attribute",
+			raw:   `<resources><string name="deepgram_api_key">` + sec + `</string></resources>`,
+			match: `deepgram_api_key">` + sec + `<`,
+			want:  true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := inScope(makeScopeFinding(tc.raw, tc.match, sec), []string{"deepgram"}, []string{"api_key", "key", "token"})

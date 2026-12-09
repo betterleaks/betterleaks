@@ -169,7 +169,8 @@ func writeProviderScopeGapAndFields(sb *strings.Builder, fields []string) {
 		}
 		sb.WriteString(fp.pat)
 	}
-	sb.WriteString(`|(?:secret[ _.-]?)?value)(?:(?:\\?["'\x60]|\*\*)?[ \t]*(?:=>|:=|[:=])(?:[ \t]*[|>][+-]?[ \t]*\r?\n[ \t]*|[ \t]*\\)?|(?:[ \t]+[^<>\n]*)?>(?:<!\[CDATA\[)?)|string>)`)
+	const xmlElementTail = `(?:[ \t]+[^<>\n]*)?>(?:(?:\r?\n[ \t]*|[ \t]{0,5})<!\[CDATA\[)?(?:\r?\n[ \t]*)?`
+	sb.WriteString(`|(?:secret[ _.-]?)?value)(?:(?:\\?["'\x60]|\*\*)?[ \t]*(?:=>|:=|[:=])(?:[ \t]*[|>][+-]?[ \t]*\r?\n[ \t]*|[ \t]*\\)?|` + xmlElementTail + `)|string` + xmlElementTail + `)`)
 }
 
 func hasRegexMeta(values []string) bool {
