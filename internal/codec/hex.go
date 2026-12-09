@@ -42,7 +42,14 @@ func decodeHex(encodedValue string) string {
 		return ""
 	}
 
-	decodedValue := make([]byte, size/2)
+	decLen := size / 2
+	var scratch [256]byte
+	var decodedValue []byte
+	if decLen <= len(scratch) {
+		decodedValue = scratch[:decLen]
+	} else {
+		decodedValue = make([]byte, decLen)
+	}
 	for i := 0; i < size; i += 2 {
 		n1 := hexMap[encodedValue[i]]
 		n2 := hexMap[encodedValue[i+1]]

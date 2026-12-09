@@ -31,7 +31,14 @@ func decodeBase64(encodedValue string) string {
 		buffer = make([]byte, size)
 	}
 
-	raw := []byte(encodedValue)
+	var rawScratch [384]byte
+	var raw []byte
+	if len(encodedValue) <= len(rawScratch) {
+		raw = rawScratch[:len(encodedValue)]
+		copy(raw, encodedValue)
+	} else {
+		raw = []byte(encodedValue)
+	}
 	for _, encoding := range base64Encodings {
 		n, err := encoding.Decode(buffer, raw)
 		if err == nil && isPrintableASCII(buffer[:n]) {

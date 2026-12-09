@@ -359,6 +359,41 @@ func TestFindingCollectorSkipsReportBeforeFilesOpenIt(t *testing.T) {
 	require.Empty(t, findings)
 }
 
+//nolint:exhaustruct // Only symlink traversal and the report prefilter matter to this scan.
+func TestFindingCollectorSkipsReportSymlinkAndHardLink(t *testing.T) {
+	directory := t.TempDir()
+	inputPath := filepath.Join(directory, "input.txt")
+	reportPath := filepath.Join(directory, "findings.json")
+	symlinkPath := filepath.Join(directory, "alias-link.txt")
+	hardlinkPath := filepath.Join(directory, "hardlink.txt")
+	require.NoError(t, os.WriteFile(inputPath, []byte("input"), 0o600))
+	require.NoError(t, os.WriteFile(reportPath, nil, 0o600))
+	require.NoError(t, os.Symlink(reportPath, symlinkPath))
+	require.NoError(t, os.Link(reportPath, hardlinkPath))
+
+	flags, output := newFindingOutputCommand(false, reportPath, true, 0)
+	collector, err := newFindingCollector(flags, true, output)
+	require.NoError(t, err)
+
+	files := &filesystem.Files{
+		Path:           directory,
+		FollowSymlinks: true,
+		Prefilter:      collector.FilePrefilterFunc(nil),
+	}
+	var visited []string
+	err = files.Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
+		if err != nil {
+			return err
+		}
+		visited = append(visited, filepath.Clean(filepath.FromSlash(fragment.Attr(sources.AttrPath))))
+		return nil
+	})
+	require.NoError(t, err)
+	require.NoError(t, collector.Close())
+
+	require.Equal(t, []string{inputPath}, visited)
+}
+
 func TestFindingCollectorRejectsUnknownOutputExtension(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "findings.txt")
 	flags, output := newFindingOutputCommand(false, path, false, 0)
