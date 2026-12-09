@@ -10,7 +10,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "dropbox-api-token",
 	Confidence:  "medium",
 	Regex:       rulebuilder.ScopedAssignment([]string{"dropbox"}, []string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "app_secret", "token"}, `(?i)[a-z0-9]{15}`),
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, rulebuilder.MinEntropyAndTokenEfficiency),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "app_secret", "token"}, rulebuilder.MinEntropyAndTokenEfficiency),
 	Keywords:    []string{"dropbox"},
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `dropboxToken = "5fbbd6p84oe7ut4"`, "5fbbd6p84oe7ut4"),
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Discovered a Dropbox short-lived API token, posing a risk of temporary but potentially harmful data access and manipulation.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"dropbox"}, []string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "token"}, `(?i)sl\.[a-z0-9\-=_]{135}`),
 	Keywords:    []string{"dropbox"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests:       []config.RuleTest{},
 })
 
@@ -33,6 +33,6 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a Dropbox long-lived API token, risking prolonged unauthorized access to cloud storage and sensitive data.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"dropbox"}, []string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "token"}, `(?i)[a-z0-9]{11}(?:AAAAAAAAAA)[a-z0-9\-_=]{43}`),
 	Keywords:    []string{"dropbox"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"dropbox"}, []string{"access_token", "oauth2_access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests:       []config.RuleTest{},
 })

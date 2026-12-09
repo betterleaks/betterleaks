@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `datadogToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.Match("true positive 1", "DATADOG_API_KEY=0024a29224affe29d173c0bf99e5a89d", "0024a29224affe29d173c0bf99e5a89d"),
@@ -37,7 +37,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"datadog",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"datadog"}, []string{"app_key", "application_key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "DATADOG_APPLICATION_KEY=abcDEF0123456789abcDEF0123456789abcDEF01", "abcDEF0123456789abcDEF0123456789abcDEF01"),
 	},

@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"linked_in",
 		"linked-in",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"linkedin", "linked_in", "linked-in"}, rulebuilder.MinEntropyAndTokenEfficiency),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"linkedin", "linked_in", "linked-in"}, []string{"client_id"}, rulebuilder.MinEntropyAndTokenEfficiency),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `linkedinToken = "5fbbd6p84oe7ut"`, "5fbbd6p84oe7ut"),
 	},
@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"linked_in",
 		"linked-in",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"linkedin", "linked_in", "linked-in"}, rulebuilder.MinEntropyAndTokenEfficiency),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"linkedin", "linked_in", "linked-in"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropyAndTokenEfficiency),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `linkedinToken = "5fbbd6p84oe7ut4q"`, "5fbbd6p84oe7ut4q"),
 	},

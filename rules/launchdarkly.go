@@ -127,7 +127,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"launchdarkly",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"launchdarkly"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"launchdarkly"}, []string{"sdk_key", "api_key", "access_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: launchdarklyValidateExpr,
 	AnalyzeExpr:  launchdarklyAnalyzeExpr,
 	Tests: []config.RuleTest{

@@ -19,7 +19,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"new-york-times",
 		"newyorktimes",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"nytimes", "new-york-times", "newyorktimes"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"nytimes", "new-york-times", "newyorktimes"}, []string{"api_key", "key", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `nytimesToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},

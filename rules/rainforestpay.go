@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"rainforest", "rainforestpay"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"rainforest", "rainforestpay"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "RAINFOREST_API_KEY=apikey_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc", "apikey_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.NoMatch("false positive 1", "RAINFOREST_API_KEY=sbx_apikey_2bd2c646e7e1194f8c9cf194e8f4555de1f3eefbbc472003276666d4efb76e74"),

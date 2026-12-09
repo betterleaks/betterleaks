@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:   []string{"plivo"},
 	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, `entropy(finding["secret"]) < 2.8 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, []string{"auth_id"}, `entropy(finding["secret"]) < 2.8 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "PLIVO_AUTH_ID=MA5FBBD6P84OE7UT4QRT", "MA5FBBD6P84OE7UT4QRT"),
 		rulebuilder.NoMatchComponent("false positive 1", "ACCOUNT_ID=MABDY4DMVMZESYNGY0NV"),
@@ -48,7 +48,7 @@ let r = http.get("https://api.plivo.com/v1/Account/" + authID + "/", {
   "result": "invalid",
   "reason": "Unauthorized"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"plivo"}, []string{"auth_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

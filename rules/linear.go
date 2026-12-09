@@ -42,7 +42,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Identified a Linear Client Secret, which may compromise secure integrations and sensitive project management data.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"linear"}, []string{"linear"}, []string{"client_secret"}, `(?i)[a-f0-9]{32}`),
 	Keywords:    []string{"linear"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"linear"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"linear"}, []string{"client_secret"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `linearToken = "1f7b169c846f218ab552fa82fbf86758"`, "1f7b169c846f218ab552fa82fbf86758"),
 	},

@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"gitter",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"gitter"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"gitter"}, []string{"access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitterToken = "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"`, "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"),
 	},

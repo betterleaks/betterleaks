@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"bitbucket"}, []string{"bitbucket"}, []string{"client_id", "consumer_key"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"bitbucket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, []string{"client_id", "consumer_key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bitbucketToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"bitbucket"}, []string{"bitbucket"}, []string{"client_secret", "consumer_secret", "secret"}, `(?i)[a-z0-9=_\-]{64}`),
 	Keywords:    []string{"bitbucket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"bitbucket"}, []string{"client_secret", "consumer_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bitbucketToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 	},

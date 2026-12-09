@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"tumblr"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"tumblr"}, []string{"api_key", "consumer_key", "consumer_secret", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `tumblr = "ny2TlgmYyBDw4NYB64LiLxeHflhmHK3Y17A9cwhH54eFnWUvR8"`, `ny2TlgmYyBDw4NYB64LiLxeHflhmHK3Y17A9cwhH54eFnWUvR8`),
 		rulebuilder.NoMatch("near miss 1", `tumblr = "zphwsKpAikN2hKc8S7ckyXINh8H0zKmRJzbvGgMeRaG7QTkpa"`),

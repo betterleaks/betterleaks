@@ -16,7 +16,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [403]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"composio"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"composio"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `composio = "ak_DGm7lyNdj7Bn9gkRQEBj"`, `ak_DGm7lyNdj7Bn9gkRQEBj`),
 		rulebuilder.NoMatch("near miss 1", `composio = "ak_RemP1NYzjbAjOalgMUV"`),

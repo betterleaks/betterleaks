@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"message-bird",
 		"message_bird",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"messagebird", "message-bird", "message_bird"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"messagebird", "message-bird", "message_bird"}, []string{"api_key", "access_key", "api_token", "token", "key"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("messagebird assignment", `messagebirdToken = "5fbbd6p84oe7ut4qrttebiwar"`, "5fbbd6p84oe7ut4qrttebiwar"),
 		rulebuilder.Match("message-bird assignment", `message-birdToken = "5fbbd6p84oe7ut4qrttebiwar"`, "5fbbd6p84oe7ut4qrttebiwar"),
@@ -33,7 +33,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"message-bird",
 		"message_bird",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"messagebird", "message-bird", "message_bird"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"messagebird", "message-bird", "message_bird"}, []string{"client_id", "workspace_id"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `MessageBirdToken = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),
 		rulebuilder.Match("true positive 1", `const MessageBirdClientID = "12345678-ABCD-ABCD-ABCD-1234567890AB"`, "12345678-ABCD-ABCD-ABCD-1234567890AB"),

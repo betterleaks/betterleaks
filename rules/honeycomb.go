@@ -60,7 +60,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"honeycomb"},
 	ValidateExpr: honeycombValidateExpr,
 	AnalyzeExpr:  honeycombAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"honeycomb"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"honeycomb"}, []string{"api_key", "write_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "honeycomb_secret_key=8f14e45fceea167a5a36dedd4bea2543", "8f14e45fceea167a5a36dedd4bea2543"),
 		rulebuilder.Match("true positive 2", "honeycomb_token=z0d1f2bcaloumn3456789P", "z0d1f2bcaloumn3456789P"),

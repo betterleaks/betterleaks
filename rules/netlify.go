@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"netlify",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"netlify"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"netlify"}, []string{"access_token", "auth_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `netlifyToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"),
 	},

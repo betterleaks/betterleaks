@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Stability AI API Key, which may expose AI image generation services to unauthorized access.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"stability"}, []string{"stability", "stabilityai"}, []string{"api_key", "key"}, `(?i)sk-[A-Za-z0-9]{48}`),
 	Keywords:    []string{"stability", "stabilityai"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"stability", "stabilityai"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"stability", "stabilityai"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `stabilityToken = "sk-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyK"`, "sk-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyK"),
 		rulebuilder.NoMatch("Too short", "stability_key = sk-AnmgropvAII5XEoxVPjbnSMG3XhacEwhJlLh8"),

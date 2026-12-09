@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{"wiz"}, []string{"wiz"}, []string{"client_id"}, `[A-Za-z0-9]{53,56}`),
 	Keywords:    []string{"wiz"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"wiz"}, rulebuilder.MinEntropy(4.0)),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"wiz"}, []string{"client_id"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "WIZ_CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv", "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
 		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
@@ -43,7 +43,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"wiz"}, rulebuilder.MinEntropy(4.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"wiz"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

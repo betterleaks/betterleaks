@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"yandex",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, []string{"access_key", "secret_access_key", "access_token", "secret_key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `yandexToken = "YCWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_Bdr"`, "YCWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_Bdr"),
 	},
@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"yandex",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, []string{"api_key", "key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `yandexToken = "AQVNWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"`, "AQVNWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"),
 	},
@@ -44,7 +44,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"yandex",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"yandex"}, []string{"iam_token", "oauth_token", "access_token", "token"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `yandexToken = "t1.E=.v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2"`, "t1.E=.v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8fdI2"),
 	},

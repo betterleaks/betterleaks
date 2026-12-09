@@ -29,7 +29,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:     []string{"pinecone"},
 	ValidateExpr: pineconeValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"pinecone"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"pinecone"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "PINECONE_API_KEY=62b0dbfe-3489-4b79-b850-34d911527c88", "62b0dbfe-3489-4b79-b850-34d911527c88"),
 		rulebuilder.NoMatch("false positive 1", "DATABASE_ID=62b0dbfe-3489-4b79-b850-34d911527c88"),

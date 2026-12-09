@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"zendesk",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"zendesk"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zendesk"}, []string{"api_token", "api_key", "secret_key", "token", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `zendeskToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7li"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7li"),
 	},

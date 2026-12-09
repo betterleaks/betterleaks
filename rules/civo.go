@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Civo Cloud API key, which may expose Kubernetes clusters and compute resources to unauthorized access.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"civo"}, []string{"civo"}, []string{"api_key", "token", "key"}, `(?i)[a-z0-9]{50}`),
 	Keywords:    []string{"civo"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"civo"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"civo"}, []string{"api_key", "token", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: `let r = http.get("https://api.civo.com/v2/instances", {
     "Authorization": "Bearer " + finding["secret"]
   }); r.status == 200 ? {

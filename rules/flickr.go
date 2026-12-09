@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"flickr",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"flickr"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"flickr"}, []string{"api_key", "access_token", "token", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `flickrToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},

@@ -64,7 +64,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"twitch",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"twitch"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"twitch"}, []string{"access_token", "oauth_token", "client_secret", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `twitchToken = "5fbbd6p84oe7ut4qrttebiwar77s63"`, "5fbbd6p84oe7ut4qrttebiwar77s63"),
 	},

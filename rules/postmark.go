@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(account))`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"postmark"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"postmark"}, []string{"server_token", "api_token", "account_token", "token"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "POSTMARK_SERVER_TOKEN=1f7b169c-846f-218a-b552-fa82fbf86758", "1f7b169c-846f-218a-b552-fa82fbf86758"),
 		rulebuilder.Match("true positive 2", `postmark: "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),

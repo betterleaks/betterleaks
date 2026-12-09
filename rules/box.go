@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 	// exclude values and neighboring assignments from the client check.
 	FilterExpr: `let prefix = findMatch(finding["fragment_raw"][finding["match_line_start_idx"]:finding["match_start_idx"]], "[\\w.-]*$");
 let identifier = prefix + findMatch(finding["match"], "^[\\w .-]+");
-let scoped = inScope(finding, ["boxclient", "boxsdk"]) && finding["match"] matches "(?i)(?:access[_.-]?token|developer[_.-]?token)";
+let scoped = inScope(finding, ["boxclient", "boxsdk"], ["access_token", "developer_token"]) && finding["match"] matches "(?i)(?:access[_.-]?token|developer[_.-]?token)";
 !(lower(identifier) contains "box" || scoped) || (!scoped && lower(identifier) contains "client") || entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `BOX_DEVELOPER_TOKEN="DkXZmsjUKizvL2z0WiaLvMBeQ756XCGG"`, "DkXZmsjUKizvL2z0WiaLvMBeQ756XCGG"),

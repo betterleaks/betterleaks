@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [200] && (r.json?.items ?? "") != "") ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"nxcloud", "nx_cloud", "nx-cloud"}, `entropy(finding["secret"]) <= 4.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"nxcloud", "nx_cloud", "nx-cloud"}, []string{"access_token", "api_token", "token"}, `entropy(finding["secret"]) <= 4.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `nxcloud = "R9KtvlWAySzfZH5QfeMh7uaINCJUzCVnNURe7oN15Leecr1OA7nyrM6FkmJ0M0CY"`, `R9KtvlWAySzfZH5QfeMh7uaINCJUzCVnNURe7oN15Leecr1OA7nyrM6FkmJ0M0CY`),
 		rulebuilder.Match("shape 2", `nxcloud = "nd8u7pOsD9jxrTIchKTMaWYb/cVWqZn=keTiVWjPYQOWBaVXZuoQef8B"`, `nd8u7pOsD9jxrTIchKTMaWYb/cVWqZn=keTiVWjPYQOWBaVXZuoQef8B`),

@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:   []string{"browserstack"},
 	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, rulebuilder.MinEntropy(2.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, []string{"username", "user"}, rulebuilder.MinEntropy(2.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "BROWSERSTACK_USERNAME=RFbD56TI2smT", "RFbD56TI2smT"),
 		rulebuilder.MatchComponent("true positive 2", `browserstack.user: "RFbD56TI2smT"`, "RFbD56TI2smT"),
@@ -48,7 +48,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Authentication failed"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"browserstack"}, []string{"access_key", "api_key", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

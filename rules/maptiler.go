@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [403]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"maptiler", "map_tiler", "map-tiler"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"maptiler", "map_tiler", "map-tiler"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `maptiler = "sFSs7DzWTqRo4ceWwuNt"`, `sFSs7DzWTqRo4ceWwuNt`),
 		rulebuilder.NoMatch("near miss 1", `maptiler = "D7FOY8LwPwQYv6iQmc5"`),

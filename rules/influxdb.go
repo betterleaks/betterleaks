@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: `!(finding["match"] matches "(?i)^influx(?:db)?\\s+(?:token|api[_-]?key)" || inScope(finding, ["influx", "influxdb"])) || entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: `!(finding["match"] matches "(?i)^influx(?:db)?\\s+(?:token|api[_-]?key)" || inScope(finding, ["influx", "influxdb"], ["token", "api_token", "api_key"])) || entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "influx\ntoken=nxft2SEGZrEH2-jwDIea6tDSiX6TqHn50u0kOcDqSRnUdnK35VYauC1buWdwh-UFq7dgeb7qf3pMyKg6sbf6zg==", "nxft2SEGZrEH2-jwDIea6tDSiX6TqHn50u0kOcDqSRnUdnK35VYauC1buWdwh-UFq7dgeb7qf3pMyKg6sbf6zg=="),
 		rulebuilder.Match("true positive 2", "influxdb\ntoken='z62qZYqGCOCI1zx3cFZYFcosWJoGw9XKIeEcF_GWwhfefRBSMjQfl3M5-ZDZN1FOFvWJPJHVi2-bZ6hPaQWvpw=='", "z62qZYqGCOCI1zx3cFZYFcosWJoGw9XKIeEcF_GWwhfefRBSMjQfl3M5-ZDZN1FOFvWJPJHVi2-bZ6hPaQWvpw=="),

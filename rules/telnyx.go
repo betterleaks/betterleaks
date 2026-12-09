@@ -26,7 +26,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Authentication failed"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"telnyx"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"telnyx"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "TELNYX_API_KEY=KEY017D98C041711C2B8B6F5A2E50702659_hwntpZaC4XD1OEQEaKWydG", "KEY017D98C041711C2B8B6F5A2E50702659_hwntpZaC4XD1OEQEaKWydG"),
 		rulebuilder.NoMatch("false positive 1", "API_KEY=KEY017D98C041711C2B8B6F5A2E50702659_hwntpZaC4XD1OEQEaKWydG"),

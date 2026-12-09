@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Discord API key, potentially compromising communication channels and user data privacy on Discord.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"discord"}, []string{"discord"}, []string{"token", "bot_token", "api_token", "access_token"}, `(?i)[a-f0-9]{64}`),
 	Keywords:    []string{"discord"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, []string{"token", "bot_token", "api_token", "access_token"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `discordToken = "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
 	},
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Identified a Discord client ID, which may lead to unauthorized integrations and data exposure in Discord applications.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"discord"}, []string{"discord"}, []string{"client_id", "application_id", "app_id"}, `(?i)[0-9]{18}`),
 	Keywords:    []string{"discord"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, `entropy(finding["secret"]) < 2.75`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, []string{"client_id", "application_id", "app_id"}, `entropy(finding["secret"]) < 2.75`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `discordToken = "177918506041298415"`, "177918506041298415"),
 		rulebuilder.NoMatch("Low entropy", "discord=000000000000000000"),
@@ -36,7 +36,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Discovered a potential Discord client secret, risking compromised Discord bot integrations and data leaks.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"discord"}, []string{"discord"}, []string{"client_secret", "secret"}, `(?i)[a-z0-9=_\-]{32}`),
 	Keywords:    []string{"discord"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"discord"}, []string{"client_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `discordToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-"),
 		rulebuilder.NoMatch("Low entropy", "discord=00000000000000000000000000000000"),

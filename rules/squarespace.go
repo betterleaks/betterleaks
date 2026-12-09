@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"squarespace",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"squarespace"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"squarespace"}, []string{"api_key", "access_token", "api_token", "token"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `squarespaceToken = "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
 	},

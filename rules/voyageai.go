@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
   } : r.status in [200, 400, 403] ? {
     "result": "valid"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"voyage", "voyageai"}, rulebuilder.MinEntropy(4.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"voyage", "voyageai"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(4.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "VOYAGEAI_API_KEY=pa-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9", "pa-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),
 		rulebuilder.Match("true positive 2", "VOYAGEAI_API_KEY=al-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9", "al-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH9"),

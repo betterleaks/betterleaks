@@ -59,7 +59,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{"algolia"}, []string{"algolia"}, []string{"app_id", "application_id"}, `(?i)[a-z0-9]{10}`),
 	Keywords:    []string{"algolia"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, `entropy(finding["secret"]) < 2.75 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, []string{"app_id", "application_id"}, `entropy(finding["secret"]) < 2.75 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "ALGOLIA_APPLICATION_ID=AB12CD34EF", "AB12CD34EF"),
 		rulebuilder.MatchComponent("true positive 2", `algoliaAppId: "a1b2c3d4e5"`, "a1b2c3d4e5"),
@@ -74,7 +74,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"algolia"}, []string{"algolia"}, []string{"api_key", "key"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"algolia"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"algolia"}, []string{"api_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Components: []config.Component{
 		{RuleID: "algolia-application-id"},
 	},

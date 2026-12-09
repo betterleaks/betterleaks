@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
   } : validate.unknown(r)`,
 	// Word-built names, such as a C macro in a USB_VENDOR_ID_IBM device
 	// table, tokenize efficiently; generated keys do not.
-	FilterExpr: `!(lower(finding["match"]) startsWith "bx" || inScope(finding, ["ibm", "ibmcloud"])) || ` + rulebuilder.MinEntropyAndTokenEfficiency,
+	FilterExpr: `!(lower(finding["match"]) startsWith "bx" || inScope(finding, ["ibm", "ibmcloud"], ["api_key", "iam_api_key"])) || ` + rulebuilder.MinEntropyAndTokenEfficiency,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "ibmcloud_apikey = q7xv0dk2m9rj5t_nb3fw8hz1ycp46sg0aue7ridk29j", "q7xv0dk2m9rj5t_nb3fw8hz1ycp46sg0aue7ridk29j"),
 		rulebuilder.Match("true positive 2", `ibm_platform_key="f-_RrJDVnuVh07HNTcmnQx_b6CbcQsxmEarVm9P_RWtF"`, "f-_RrJDVnuVh07HNTcmnQx_b6CbcQsxmEarVm9P_RWtF"),

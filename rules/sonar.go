@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"sonar[_.-]?(?:login|token)"}, []string{"sonar"}, []string{"token", "login", "api_token"}, `(?i)(?:squ_|sqp_|sqa_)?[a-z0-9=_\-]{40}`),
 	Keywords:    []string{"sonar"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"sonar"}, ""),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"sonar"}, []string{"token", "login", "api_token"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `sonarToken = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),
 		rulebuilder.Match("true positive 1", `const SONAR_LOGIN = "12345678ABCDEFH1234567890ABCDEFH12345678"`, "12345678ABCDEFH1234567890ABCDEFH12345678"),

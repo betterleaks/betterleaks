@@ -127,14 +127,14 @@ func writeProviderScopeGapAndFields(sb *strings.Builder, fields []string) {
 	})
 	sb.WriteString(`[^\n]*?(?:\n[^\n]*?){0,`)
 	sb.WriteString(strconv.Itoa(scopeLineLimit))
-	sb.WriteString(`}?[^\w.-](?i:(?:`)
+	sb.WriteString(`}?[^\w.-](?:(?i:(?:`)
 	for i, fp := range pats {
 		if i > 0 {
 			sb.WriteByte('|')
 		}
 		sb.WriteString(fp.pat)
 	}
-	sb.WriteString(`))(?:(?:\\?["'\x60])?[ \t]{0,3}(?:=>|:=|=|:)[ \t]{0,5}(?:\\?["'\x60])?|[ \t]{0,3}>[\s]{0,5})`)
+	sb.WriteString(`|(?:secret[_.-]?)?value))(?:(?:\\?["'\x60])?[ \t]{0,3}(?:=>|:=|=|:)(?:[ \t]{0,5}(?:\\?["'\x60])?|[ \t]{0,3}[|>][+-]?[ \t]*\r?\n[ \t]*)|(?:[ \t]+[^<>\n]*)?>(?:\r?\n[ \t]*|[ \t]{0,5})(?:<!\[CDATA\[(?:\r?\n[ \t]*|[ \t]{0,5}))?)|(?i:string)(?:[ \t]+[^<>\n]*)?>(?:\r?\n[ \t]*|[ \t]{0,5})(?:<!\[CDATA\[(?:\r?\n[ \t]*|[ \t]{0,5}))?)`)
 }
 
 func hasRegexMeta(values []string) bool {

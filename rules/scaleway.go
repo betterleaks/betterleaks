@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 		[]string{`(?:scaleway|scw).{0,20}?(?:secret|token)`}, []string{"scaleway", "scw"}, []string{"secret_key", "api_secret"},
 		`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
 	),
-	FilterExpr: rulebuilder.InScopeFilter([]string{"scaleway", "scw"}, rulebuilder.MinEntropy(3)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"scaleway", "scw"}, []string{"secret_key", "api_secret"}, rulebuilder.MinEntropy(3)),
 	Keywords:   []string{"scaleway", "scw"},
 	ValidateExpr: `let r = http.get("https://api.scaleway.com/instance/v1/zones/fr-par-1/servers", {
     "X-Auth-Token": secret,

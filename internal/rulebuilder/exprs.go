@@ -12,10 +12,11 @@ func MinEntropy(threshold float64) string {
 	return fmt.Sprintf(`entropy(finding["secret"]) < %.1f`, threshold)
 }
 
-// InScopeFilter prepends a !inScope(finding, owners) guard to baseFilter so
-// secondary-anchor field matches are only retained when directly provider-named
-// or inside a structured scope owned by one of owners.
-func InScopeFilter(owners []string, baseFilter string) string {
+// InScopeFilter prepends a !inScope(finding, owners, fields) guard to
+// baseFilter so secondary-anchor and structured value-record matches are only
+// retained when directly provider-named or inside a structured scope owned by
+// one of owners (with fields disambiguating generic value/<string> wrappers).
+func InScopeFilter(owners, fields []string, baseFilter string) string {
 	var sb strings.Builder
 	sb.WriteString(`!inScope(finding, [`)
 	for i, o := range owners {
@@ -24,7 +25,18 @@ func InScopeFilter(owners []string, baseFilter string) string {
 		}
 		sb.WriteString(strconv.Quote(o))
 	}
-	sb.WriteString(`])`)
+	sb.WriteString(`]`)
+	if len(fields) > 0 {
+		sb.WriteString(`, [`)
+		for i, f := range fields {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString(strconv.Quote(f))
+		}
+		sb.WriteByte(']')
+	}
+	sb.WriteByte(')')
 	baseFilter = strings.TrimSpace(baseFilter)
 	if baseFilter == "" {
 		return sb.String()

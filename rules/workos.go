@@ -26,7 +26,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"workos"}, `entropy(finding["secret"]) < 3.5
+	FilterExpr: rulebuilder.InScopeFilter([]string{"workos"}, []string{"api_key", "key"}, `entropy(finding["secret"]) < 3.5
 || matchesAny(finding["secret"], ["(?i)example"])`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "WORKOS_API_KEY=sk_live_a2V5XzAxS1BSWE1LTjBEWE1INlpBU0VEWjU2VFE3LFdjOWxFMTNDS29xRkdlYU9uMUpDbUpTZWE", "sk_live_a2V5XzAxS1BSWE1LTjBEWE1INlpBU0VEWjU2VFE3LFdjOWxFMTNDS29xRkdlYU9uMUpDbUpTZWE"),

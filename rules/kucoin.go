@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"kucoin",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"kucoin"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"kucoin"}, []string{"api_key", "access_key", "access_token", "key"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `kucoinToken = "1f7b169c846f218ab552fa82"`, "1f7b169c846f218ab552fa82"),
 	},
@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"kucoin",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"kucoin"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"kucoin"}, []string{"api_secret", "secret_key", "secret"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `kucoinToken = "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
 	},

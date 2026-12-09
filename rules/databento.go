@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Databento API key.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"databento"}, []string{"databento"}, []string{"api_key", "key"}, `(?i)db-[A-Za-z0-9]{29}`),
 	Keywords:    []string{"databento"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"databento"}, ""),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"databento"}, []string{"api_key", "key"}, ""),
 	ValidateExpr: `let r = http.get("https://hist.databento.com/v0/metadata.list_datasets", {
     "Authorization": "Basic " + base64.encode(bytes(finding["secret"] + ":"))
   }); r.status == 200 ? {

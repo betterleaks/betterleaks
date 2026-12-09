@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a pattern that resembles an Adobe OAuth Web Client ID, posing a risk of compromised Adobe integrations and data breaches.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"adobe"}, []string{"adobe"}, []string{"client_id", "api_key"}, `(?i)[a-f0-9]{32}`),
 	Keywords:    []string{"adobe"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"adobe"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"adobe"}, []string{"client_id", "api_key"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `adobeToken = "1f7b169c846f218ab552fa82fbf86758"`, "1f7b169c846f218ab552fa82fbf86758"),
 	},

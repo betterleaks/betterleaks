@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{"cypress"}, []string{"cypress"}, []string{"project_id"}, `[a-z0-9]{6}`),
 	Keywords:    []string{"cypress"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"cypress"}, `entropy(finding["secret"]) <= 2.0`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"cypress"}, []string{"project_id"}, `entropy(finding["secret"]) <= 2.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("shape 1", `cypress = "drex1b"`, `drex1b`),
 		rulebuilder.NoMatchComponent("near miss 1", `cypress = "titrk"`),
@@ -32,7 +32,7 @@ let r = http.post("https://api.cypress.io/runs/complete", {"Content-Type": "appl
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)
 )`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"cypress"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"cypress"}, []string{"record_key", "key"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		{
 			Name:   "shape 1",

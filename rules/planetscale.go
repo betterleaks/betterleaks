@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedPattern(`(?i)(?:pscale|planetscale)(?:.|[\n\r]){0,16}?(?:USER|ID|NAME)(?:.|[\n\r]){0,16}?([a-z0-9]{12})`, []string{"pscale", "planetscale"}, []string{"token_id", "service_token_id", "username", "user", "id"}, `(?i)[a-z0-9]{12}`),
 	Keywords:    []string{"pscale", "planetscale"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"pscale", "planetscale"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"pscale", "planetscale"}, []string{"token_id", "service_token_id", "username", "user", "id"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "pscale_user = 0dm7fw8prpel", "0dm7fw8prpel"),
 		rulebuilder.MatchComponent("true positive 2", "planetscale_id: 0dm7fw8prpel", "0dm7fw8prpel"),

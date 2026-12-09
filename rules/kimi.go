@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"kimi", "moonshot"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"kimi", "moonshot"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("kimi assignment", `kimiToken = "sk-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZ"`, "sk-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZ"),
 		rulebuilder.Match("moonshot assignment", `moonshotToken = "sk-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZ"`, "sk-WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZ"),

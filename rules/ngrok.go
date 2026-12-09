@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Authentication failed"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"ngrok"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"ngrok"}, []string{"api_key", "auth_token", "token"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "NGROK_AUTHTOKEN=2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa", "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"),
 		rulebuilder.Match("true positive 2", `ngrok api key: "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"`, "2RFbD56TI2smTyVsGd5Xav0yu99_1RFbD56TI2smTyVsGd5Xa"),

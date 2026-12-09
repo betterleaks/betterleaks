@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"deepseek"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"deepseek"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `deepseekToken = "sk-bf5c97d2d2a313e4f95957818a7b3edc"`, "sk-bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.NoMatch("Too short", "deepseek_key = sk-ba588036180d4d1d9cebbf"),

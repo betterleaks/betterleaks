@@ -22,7 +22,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid access key"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"weatherstack"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"weatherstack"}, []string{"api_key", "access_key", "key"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "WEATHERSTACK_API_KEY=5fbbd6p84oe7ut4qrttebiwar77s63do", "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", "API_KEY=abcdef0123456789abcdef0123456789"),

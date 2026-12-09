@@ -257,7 +257,7 @@ let r = http.get(endpoint + "/ping", {
   "result": "invalid",
   "reason": "Unauthorized"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"upstash"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"upstash"}, []string{"token", "rest_token", "redis_rest_token"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

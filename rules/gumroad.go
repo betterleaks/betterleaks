@@ -19,7 +19,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"gumroad"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"gumroad"}, []string{"access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "gumroad_access_token=abf11e4ab2850ffd50ef690257f7a1c998a443059513d1a4826f2b3159620505", "abf11e4ab2850ffd50ef690257f7a1c998a443059513d1a4826f2b3159620505"),
 		rulebuilder.Match("true positive 2", "gumroadPRIVATE=abf11e4ab2850ffd50ef690257f7a1c998a443059513d1a4826f2b3159620505", "abf11e4ab2850ffd50ef690257f7a1c998a443059513d1a4826f2b3159620505"),

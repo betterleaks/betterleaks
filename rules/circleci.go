@@ -56,7 +56,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"circleci"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"circleci"}, []string{"token", "api_token", "project_token"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "circleci_project_secret = 'ca61263bf9a4dceecd00edaaacb4eaee74e8682f'", "ca61263bf9a4dceecd00edaaacb4eaee74e8682f"),
 		rulebuilder.NoMatch("false positive 1", "other_project = 'ca61263bf9a4dceecd00edaaacb4eaee74e8682f'"),

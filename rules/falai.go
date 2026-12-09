@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": (r.json?.error?.message ?? "Invalid API key")
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"falai", "fal_ai", "fal-ai", "fal.ai", "fal-api", "fal_api", "fal_key", "fal-key"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"falai", "fal_ai", "fal-ai", "fal.ai", "fal-api", "fal_api", "fal_key", "fal-key"}, []string{"api_key", "credentials", "key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `fal.ai api key: "1f7b169c-1f7b-1f7b-1f7b-1f7b169c846f:bf5c97d2d2a313e4f95957818a7b3edc"`, "1f7b169c-1f7b-1f7b-1f7b-1f7b169c846f:bf5c97d2d2a313e4f95957818a7b3edc"),
 		rulebuilder.Match("true positive 2", "fal-api=1f7b169c-1f7b-1f7b-1f7b-1f7b169c846f:bf5c97d2d2a313e4f95957818a7b3edc", "1f7b169c-1f7b-1f7b-1f7b-1f7b169c846f:bf5c97d2d2a313e4f95957818a7b3edc"),

@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [200]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"zhipu", "bigmodel"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zhipu", "bigmodel"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `zhipu = "b02569a95cafbb3a7dc8d0c7f0c733cb.3jh5I4AJ8Q6JaYEfW"`, `b02569a95cafbb3a7dc8d0c7f0c733cb.3jh5I4AJ8Q6JaYEfW`),
 		rulebuilder.NoMatch("near miss 1", `zhipu = "b072711511b393692cdf537deb623ef.Im8eri9zT1kjtsPK"`),

@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"mailchimp",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"mailchimp"}, ""),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"mailchimp"}, []string{"api_key", "key"}, ""),
 	ValidateExpr: mailchimpValidateExpr,
 	AnalyzeExpr:  mailchimpAnalyzeExpr,
 	Tests: []config.RuleTest{

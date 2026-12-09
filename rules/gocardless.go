@@ -24,7 +24,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"gocardless"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"gocardless"}, []string{"access_token", "api_token", "token"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gocardlessToken = "live_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"`, "live_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"),
 	},

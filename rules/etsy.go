@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
       "result": "invalid",
       "reason": "Unauthorized"
     } : validate.unknown(r))`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"etsy", "x-api-key"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"etsy", "x-api-key"}, []string{"api_key", "keystring", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "x-api-key: 1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5", "1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5"),
 		rulebuilder.Match("true positive 2", "ETSY_API_KEY=1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5", "1aa2bb33c44d55eeeeee6fff:a1b2c3d4e5"),

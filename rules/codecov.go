@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"codecov"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"codecov"}, []string{"token", "access_token", "api_token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "codecov_token = 52acf265-3fc6-4ecd-304a-15940bd04653", "52acf265-3fc6-4ecd-304a-15940bd04653"),
 		rulebuilder.NoMatch("false positive 1", "codecov_token = short"),

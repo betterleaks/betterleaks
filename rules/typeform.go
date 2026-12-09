@@ -14,7 +14,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"tfp_",
 		"typeform",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"typeform"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"typeform"}, []string{"token", "access_token", "api_token", "api_key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `typeformAPITokenToken = "tfp_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa"`, "tfp_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa"),
 	},

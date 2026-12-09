@@ -62,7 +62,7 @@ r.status == 401 && isJSON && (body?.error ?? "") == "invalid_client" ? {
     "reason": "Refresh-token rejection did not establish client authentication"
   }
 ) : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"ebay"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"ebay"}, []string{"client_secret", "cert_id", "api_secret", "secret"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "secret with client ID",

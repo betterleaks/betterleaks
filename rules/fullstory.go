@@ -37,7 +37,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"fullstory", "fs_api"},
 	ValidateExpr: fullstoryValidateExpr,
 	AnalyzeExpr:  fullstoryAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"fullstory", "fs_api"}, rulebuilder.MinEntropy(3.3)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"fullstory", "fs_api"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.3)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `fullstory_api_token = "na1.5fbbd6p84oe7ut4qrttebiwar77s63do"`, "na1.5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", "FULLSTORY_API_KEY=na1.short"),

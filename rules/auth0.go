@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:   []string{"auth0"},
 	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, []string{"client_id"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "AUTH0_CLIENT_ID=WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps", "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
 		rulebuilder.MatchComponent("true positive 2", `auth0.client_id: "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"`, "WE6v05tg7Z5jXlNPAK_XEPcHzfjsqrps"),
@@ -74,7 +74,7 @@ oauthError == "invalid_grant" ? {
   "result": "invalid",
   "reason": "Invalid Auth0 client credentials"
 } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"auth0"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

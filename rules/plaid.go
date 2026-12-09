@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"plaid",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, []string{"client_id"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `plaidToken = "RFbD56TI2smTyVsGd5Xav0yu"`, "RFbD56TI2smTyVsGd5Xav0yu"),
 	},
@@ -27,7 +27,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"plaid",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, []string{"secret", "secret_key", "client_secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `plaidToken = "5fbbd6p84oe7ut4qrttebiwar77s63"`, "5fbbd6p84oe7ut4qrttebiwar77s63"),
 	},
@@ -44,7 +44,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"plaid",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"plaid"}, []string{"access_token", "api_token", "token"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `plaidToken = "access-production-f7b169c8-46f2-18ab-552f-a82fbf86758b"`, "access-production-f7b169c8-46f2-18ab-552f-a82fbf86758b"),
 	},

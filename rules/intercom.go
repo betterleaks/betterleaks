@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "medium",
 	Regex:       rulebuilder.ScopedAssignment([]string{"intercom"}, []string{"intercom"}, []string{"api_key", "access_token", "token"}, `(?i)[a-z0-9=_\-]{60}`),
 	Keywords:    []string{"intercom"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"intercom"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"intercom"}, []string{"api_key", "access_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `intercomToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa7"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa7"),
 	},

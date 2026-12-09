@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid API key"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"retell"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"retell"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "RETELL_API_KEY=key_1f7b169c846f218ab552fa82fbf8", "key_1f7b169c846f218ab552fa82fbf8"),
 		rulebuilder.Match("true positive 2", `retell.ai token: "key_1f7b169c846f218ab552fa82fbf8"`, "key_1f7b169c846f218ab552fa82fbf8"),

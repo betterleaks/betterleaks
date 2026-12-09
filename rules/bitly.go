@@ -40,7 +40,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"bitly"},
 	ValidateExpr: bitlyValidateExpr,
 	AnalyzeExpr:  bitlyAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"bitly"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"bitly"}, []string{"access_token", "api_token", "token", "api_key"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "bitly_token = 20e9817b9c5ddde1b0cec7622bfc557dbc823791", "20e9817b9c5ddde1b0cec7622bfc557dbc823791"),
 		rulebuilder.NoMatch("false positive 1", "token = 20e9817b9c5ddde1b0cec7622bfc557dbc823791"),

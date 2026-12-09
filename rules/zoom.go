@@ -19,7 +19,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{"zoom"}, []string{"zoom"}, []string{"client_id"}, `[A-Za-z0-9_\-]{21,22}`),
 	Keywords:    []string{"zoom"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, []string{"client_id"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("shape 1", `zoom = "w0tjTpYpsv3rtQ3P0ODDn"`, `w0tjTpYpsv3rtQ3P0ODDn`),
 		rulebuilder.NoMatchComponent("near miss 1", `zoom = "_F3jKUeS9x-SGPxVWgtl"`),
@@ -46,7 +46,7 @@ let r = http.post("https://zoom.us/oauth/token", {"Content-Type": "application/x
 (r.status in [400] && (r.json?.reason == "Invalid client_id or client_secret")) ? {"result": "invalid"} :
 validate.unknown(r)
 )`,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"zoom"}, []string{"client_secret"}, `entropy(finding["secret"]) <= 3.5`),
 	AnalyzeExpr: zoomAnalyzeExpr,
 	Tests: []config.RuleTest{
 		{

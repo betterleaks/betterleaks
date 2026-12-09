@@ -54,7 +54,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:   []string{"mux"},
 	SkipReport: true,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mux"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mux"}, []string{"token_id", "access_token_id"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "MUX_TOKEN_ID=1f7b169c-846f-218a-b552-fa82fbf86758", "1f7b169c-846f-218a-b552-fa82fbf86758"),
 		rulebuilder.MatchComponent("true positive 2", `mux_access_token_id: "1f7b169c-846f-218a-b552-fa82fbf86758"`, "1f7b169c-846f-218a-b552-fa82fbf86758"),
@@ -78,7 +78,7 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 	ValidateExpr: muxValidateExpr,
 	AnalyzeExpr:  muxAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"mux"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"mux"}, []string{"token_secret", "access_token_secret"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

@@ -26,7 +26,7 @@ var _ = rulebuilder.Add(config.Rule{
 	),
 	Keywords:     []string{"highnote"},
 	ValidateExpr: highnoteLiveValidationExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"highnote"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"highnote"}, []string{"api_key", "secret_key", "secret", "key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `HIGHNOTE_SK_LIVE="sk_live_a2V5XzVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0T"`, "sk_live_a2V5XzVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0T"),
 		rulebuilder.NoMatch("false positive 1", `HIGHNOTE_SK_LIVE="sk_live_short"`),

@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"okta",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"okta"}, `entropy(finding["secret"]) <= 4.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"okta"}, []string{"token", "api_token", "access_token"}, `entropy(finding["secret"]) <= 4.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `oktaToken = "00YiZCmtb-JDzrn8j8hg6cgcVBx6xLq4EBscMTKTbc"`, "00YiZCmtb-JDzrn8j8hg6cgcVBx6xLq4EBscMTKTbc"),
 		rulebuilder.Match("true positive 1", `"oktaApiToken": "00ebObu4zSNkyc6dimLvUwq4KpTEop-PCEnnfSTpD3",`, "00ebObu4zSNkyc6dimLvUwq4KpTEop-PCEnnfSTpD3"),

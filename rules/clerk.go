@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"clerk"}, `entropy(finding["secret"]) < 3.3`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"clerk"}, []string{"secret_key", "api_key", "secret"}, `entropy(finding["secret"]) < 3.3`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "clerk_secret = sk_test_4pX9kL2mN8qR3sT7vY1zA3bC6dE0fG2h", "sk_test_4pX9kL2mN8qR3sT7vY1zA3bC6dE0fG2h"),
 		rulebuilder.Match("true positive 2", "CLERK_SECRET_KEY=sk_live_aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV", "sk_live_aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV"),

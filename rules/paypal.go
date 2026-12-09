@@ -37,7 +37,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{`paypal[_.-]?(?:client[_.-]?)?(?:id|user)`}, []string{"paypal"}, []string{"client_id"}, `A[A-Za-z0-9_-]{78,99}`),
 	Keywords:    []string{"paypal"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"paypal"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"paypal"}, []string{"client_id"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "PAYPAL_CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f", "AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
 		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
@@ -62,7 +62,7 @@ var _ = rulebuilder.Add(config.Rule{
 		{RuleID: "paypal-client-id.1", Within: "5L"},
 	},
 	ValidateExpr: paypalValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"paypal"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"paypal"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
 	AnalyzeExpr:  paypalAnalyzeExpr,
 	Tests: []config.RuleTest{
 		{

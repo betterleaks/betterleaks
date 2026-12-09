@@ -83,7 +83,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:      rulebuilder.ScopedAssignment([]string{"alibaba", "aliyun", "secret", "key"}, []string{"alibaba", "aliyun"}, []string{"security_token", "sts_token", "session_token", "token"}, `(?i)CAIS[A-Za-z0-9+/_=-]{20,1000}[A-Za-z0-9+/_=-]{0,24}`),
 	Keywords:   []string{"alibaba", "aliyun", "cais"},
 	SkipReport: true,
-	FilterExpr: `!(matchesAny(lower(finding["match"]), ["^(?:secret|key)"]) || inScope(finding, ["alibaba", "aliyun"])) || entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+	FilterExpr: `!(matchesAny(lower(finding["match"]), ["^(?:secret|key)"]) || inScope(finding, ["alibaba", "aliyun"], ["security_token", "sts_token", "session_token", "token"])) || entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", `alibaba_token = "CAISuwJ1q6Ft5B2yu9Kiaa5E0VnVJ8q2o3P4r5S6t7U8v9W0xYz"`, "CAISuwJ1q6Ft5B2yu9Kiaa5E0VnVJ8q2o3P4r5S6t7U8v9W0xYz"),
 		rulebuilder.MatchComponent("true positive 2", "ALIBABA__TOKEN=CAIS/gF1q6Ft5B2yfSjIr5eDA9xjJCcl57eKC7A3ThnJA", "CAIS/gF1q6Ft5B2yfSjIr5eDA9xjJCcl57eKC7A3ThnJA"),

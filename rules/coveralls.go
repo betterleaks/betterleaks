@@ -28,7 +28,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:        rulebuilder.ScopedAssignment([]string{"coveralls"}, []string{"coveralls"}, []string{"api_token", "personal_token", "access_token", "token"}, `(?i)[A-Za-z0-9-]{36,37}`),
 	Keywords:     []string{"coveralls"},
 	ValidateExpr: coverallsValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"coveralls"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"coveralls"}, []string{"api_token", "personal_token", "access_token", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "coveralls_SECRETTOKEN=a1b2c3d4e5f6g7h8i9j0k1l2m3n4p5q6r7s8t", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4p5q6r7s8t"),
 		rulebuilder.Match("true positive 2", "coveralls-SECRET-KEY=m1n2p3q4r5s6t7u8v9w0x1y2z3a4b5c6d7e8f", "m1n2p3q4r5s6t7u8v9w0x1y2z3a4b5c6d7e8f"),
@@ -47,7 +47,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [500] && r.body contains "Build processing error.") ? {"result": "valid"} :
 (r.status in [422] && r.body contains "Couldn't find a repository matching this job.") ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"coveralls"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"coveralls"}, []string{"repo_token", "token"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `coveralls = "f70xzAUCYPFLXC6oqAtjsFQFqNFciWcVy"`, `f70xzAUCYPFLXC6oqAtjsFQFqNFciWcVy`),
 		rulebuilder.NoMatch("near miss 1", `coveralls = "141jQMttDmyt5Vvq4Hlu5jBDMvvHRNT4"`),

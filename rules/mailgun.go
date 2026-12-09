@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"mailgun",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, []string{"api_key", "key", "token"}, ""),
 	ValidateExpr: `let r = http.get("https://api.mailgun.net/v3/domains", {
     "Accept": "application/json",
     "Authorization": "Basic " + base64.encode(bytes("api:" + finding["secret"]))
@@ -36,7 +36,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"mailgun",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, []string{"public_api_key", "pub_key", "public_key", "api_key", "key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `mailgunToken = "pubkey-1f7b169c846f218ab552fa82fbf86758"`, "pubkey-1f7b169c846f218ab552fa82fbf86758"),
 	},
@@ -50,7 +50,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"mailgun",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mailgun"}, []string{"signing_key", "webhook_signing_key", "api_key", "key"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `mailgunToken = "1f7b169c846f218ab552fa82fbf86758-00001111-22223333"`, "1f7b169c846f218ab552fa82fbf86758-00001111-22223333"),
 	},

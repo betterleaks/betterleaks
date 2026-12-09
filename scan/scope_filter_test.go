@@ -752,7 +752,7 @@ func TestScopedFilterFullCatalogProviders(t *testing.T) {
 				require.Len(t, psFindings[0].ComponentSets, 1)
 				assert.Equal(t, "planetscale-id", psFindings[0].ComponentSets[0].Components[0].RuleID)
 
-				tab := `TableauClient(token_name="production_service", token="aB1cD2eF3gH4iJ5kL6mN7o==:9pQ8rS7tU6vW5xY4zA3bC2dE1fG0hI9j", server="https://prod-a.online.tableau.com")`
+				tab := `TableauClient(token_name="production_service", token="YMqNfVWiTSa0QgpoJ9GpCw==:0123456789abcdefghijklmnopqrstuv", server="https://prod-a.online.tableau.com")`
 				tabFindings := s.ScanString(tab)
 				require.Len(t, tabFindings, 1)
 				assert.Equal(t, "tableau-personal-access-token.1", tabFindings[0].RuleID)
@@ -797,6 +797,294 @@ ZoomClient(secret="pRFwiuYTaxYX44MsXXi9ViqakhhXiYje")
 				findings := s.ScanString(benign)
 				for _, f := range findings {
 					assert.Equal(t, "generic-api-key", f.RuleID, "unexpected provider rule %q on benign/tight-field snippet", f.RuleID)
+				}
+			})
+		})
+	}
+}
+
+func TestScopedFilterRegressionsAndStructuredValueRecords(t *testing.T) {
+	cfg := defaultTestConfig(t)
+
+	// Build a second config with generic-api-key removed to verify provider rules
+	// themselves fire (and don't silently fall back to generic-api-key).
+	noGenericCfg := *cfg
+	noGenericCfg.Rules = make([]config.Rule, 0, len(cfg.Rules))
+	for _, r := range cfg.Rules {
+		if r.ID == "generic-api-key" {
+			continue
+		}
+		noGenericCfg.Rules = append(noGenericCfg.Rules, r)
+	}
+
+	for _, eng := range scopeTestEngines {
+		t.Run(eng.name, func(t *testing.T) {
+			s, err := scan.New(cfg, scan.WithRegexEngine(eng.engine))
+			require.NoError(t, err)
+			sNoGen, err := scan.New(&noGenericCfg, scan.WithRegexEngine(eng.engine))
+			require.NoError(t, err)
+
+			t.Run("earlier comment before direct space-separated assignment stays detected", func(t *testing.T) {
+				for _, input := range []string{
+					"# deepgram\ndeepgram api_key = \"" + testDeepgramHex1 + "\"\n",
+					"{\n  \"note\": \"deepgram\",\n  \"deepgram api_key\": \"" + testDeepgramHex1 + "\"\n}\n",
+				} {
+					findings := sNoGen.ScanString(input)
+					require.Len(t, findings, 1, input)
+					assert.Equal(t, "deepgram-api-key", findings[0].RuleID, input)
+					assert.Equal(t, testDeepgramHex1, findings[0].Match.Value)
+				}
+			})
+
+			t.Run("operator-less multiline ScopedPattern direct matches stay detected", func(t *testing.T) {
+				amp := sNoGen.ScanString("amplitude API_KEY\n8b6f8d6594749cb659b1be03e6a0a2e7\n")
+				require.Len(t, amp, 1)
+				assert.Equal(t, "amplitude-secret-key", amp[0].RuleID)
+
+				bitly := sNoGen.ScanString("bitly token\n20e9817b9c5ddde1b0cec7622bfc557dbc823791\n")
+				require.Len(t, bitly, 1)
+				assert.Equal(t, "bitly-access-token", bitly[0].RuleID)
+
+				aivenTok := strings.Repeat("aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV", 11) + "aB1cD2eF3gH4iJ5kL6mN"
+				aiven := sNoGen.ScanString("aiven\n" + aivenTok + "\n")
+				require.Len(t, aiven, 1)
+				assert.Equal(t, "aiven-auth-token", aiven[0].RuleID)
+			})
+
+			t.Run("foreign qualified nested Client or Config stays generic", func(t *testing.T) {
+				for _, input := range []string{
+					`DeepgramClient(fallback=OtherProvider.Client(api_key="` + testDeepgramHex1 + `"))`,
+					`DeepgramClient(fallback=OtherProvider.Config(api_key="` + testDeepgramHex1 + `"))`,
+				} {
+					findings := s.ScanString(input)
+					require.Len(t, findings, 1, input)
+					assert.Equal(t, "generic-api-key", findings[0].RuleID, input)
+				}
+
+				goNeutral := `dg := deepgram.New("", &interfaces.ClientOptions{APIKey: "` + testDeepgramHex1 + `"})`
+				findings := s.ScanString(goNeutral)
+				require.Len(t, findings, 1)
+				assert.Equal(t, "deepgram-api-key", findings[0].RuleID)
+			})
+
+			t.Run("block-commented openers do not create live scopes", func(t *testing.T) {
+				for _, input := range []string{
+					"/* DeepgramClient( */\napi_key=\"" + testDeepgramHex1 + "\"\n",
+					"/*\nDeepgramClient(\n*/\napi_key=\"" + testDeepgramHex1 + "\"\n",
+				} {
+					findings := s.ScanString(input)
+					require.Len(t, findings, 1, input)
+					assert.Equal(t, "generic-api-key", findings[0].RuleID, input)
+				}
+
+				inline := `DeepgramClient(/* prod key */ api_key="` + testDeepgramHex1 + `")`
+				findings := s.ScanString(inline)
+				require.Len(t, findings, 1)
+				assert.Equal(t, "deepgram-api-key", findings[0].RuleID)
+			})
+
+			t.Run("JSON, XML, YAML, plist, CDATA, and YAML block scalar value records", func(t *testing.T) {
+				positives := []struct {
+					name   string
+					input  string
+					ruleID string
+				}{
+					{
+						name:   "JSON k8s/env name+value",
+						input:  `{"id": "env-1", "name": "DEEPGRAM_API_KEY", "value": "` + testDeepgramHex1 + `"}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON secretValue",
+						input:  `{"name": "/prod/deepgram/api_key", "secretValue": "` + testDeepgramHex1 + `"}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON compound wrapper object",
+						input:  `{"deepgram_api_key": {"sensitive": true, "value": "` + testDeepgramHex1 + `"}}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON owner -> field -> value",
+						input:  `{"deepgram": {"api_key": {"value": "` + testDeepgramHex1 + `"}}}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON owner bare value",
+						input:  `{"deepgram": {"tier": "nova", "value": "` + testDeepgramHex1 + `"}}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "JSON owner array of name+value",
+						input:  `{"deepgram": [{"name": "api_key", "value": "` + testDeepgramHex1 + `"}]}`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML k8s env list item",
+						input:  "env:\n  - name: DEEPGRAM_API_KEY\n    value: \"" + testDeepgramHex1 + "\"\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML compound parent -> value",
+						input:  "deepgram_api_key:\n  sensitive: true\n  value: \"" + testDeepgramHex1 + "\"\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML owner -> field -> value",
+						input:  "deepgram:\n  api_key:\n    value: \"" + testDeepgramHex1 + "\"\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML literal block scalar",
+						input:  "deepgram:\n  api_key: |-\n    " + testDeepgramHex1 + "\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "YAML folded block scalar",
+						input:  "deepgram:\n  api_key: >\n    " + testDeepgramHex1 + "\n",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML bare owner value",
+						input:  "<deepgram>\n  <model>nova</model>\n  <value>" + testDeepgramHex1 + "</value>\n</deepgram>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML owner -> api_key -> value",
+						input:  "<deepgram><api_key><value>" + testDeepgramHex1 + "</value></api_key></deepgram>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML owner -> api_key value attr",
+						input:  "<deepgram><api_key value=\"" + testDeepgramHex1 + "\"/></deepgram>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML compound tag -> value",
+						input:  "<deepgram_api_key><value>" + testDeepgramHex1 + "</value></deepgram_api_key>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML .NET add key+value",
+						input:  `<add key="Deepgram:ApiKey" value="` + testDeepgramHex1 + `"/>`,
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML Spring/Hadoop property name+value elements",
+						input:  "<property>\n  <name>deepgram_api_key</name>\n  <value>" + testDeepgramHex1 + "</value>\n</property>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML Android strings.xml",
+						input:  "<resources>\n  <string name=\"deepgram_api_key\">" + testDeepgramHex1 + "</string>\n</resources>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML field tag with attributes",
+						input:  "<deepgram><api_key encrypted=\"false\">" + testDeepgramHex1 + "</api_key></deepgram>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "XML field tag with CDATA",
+						input:  "<deepgram><api_key><![CDATA[" + testDeepgramHex1 + "]]></api_key></deepgram>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "Apple plist flat key+string",
+						input:  "<dict>\n  <key>DEEPGRAM_API_KEY</key>\n  <string>" + testDeepgramHex1 + "</string>\n</dict>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "Apple plist nested dict owner -> key -> string",
+						input:  "<dict>\n  <key>deepgram</key>\n  <dict>\n    <key>api_key</key>\n    <string>" + testDeepgramHex1 + "</string>\n  </dict>\n</dict>",
+						ruleID: "deepgram-api-key",
+					},
+					{
+						name:   "Bittrex access_key JSON record disambiguates",
+						input:  `{"name": "BITTREX_ACCESS_KEY", "value": "8b6f8d6594749cb659b1be03e6a0a2e7"}`,
+						ruleID: "bittrex-access-key",
+					},
+					{
+						name:   "Bittrex secret_key JSON record disambiguates",
+						input:  `{"name": "BITTREX_SECRET_KEY", "value": "8b6f8d6594749cb659b1be03e6a0a2e7"}`,
+						ruleID: "bittrex-secret-key",
+					},
+					{
+						name:   "Bitbucket client_id JSON record disambiguates",
+						input:  `{"name": "BITBUCKET_CLIENT_ID", "value": "5fbbd6p84oe7ut4qrttebiwar77s63do"}`,
+						ruleID: "bitbucket-client-id",
+					},
+					{
+						name:   "Bitbucket client_secret JSON record disambiguates",
+						input:  `{"name": "BITBUCKET_CLIENT_SECRET", "value": "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"}`,
+						ruleID: "bitbucket-client-secret",
+					},
+					{
+						name:   "Box access_token JSON record passes custom filter",
+						input:  `{"name": "BOXCLIENT_ACCESS_TOKEN", "value": "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV"}`,
+						ruleID: "box-api-access-token",
+					},
+				}
+
+				for _, tc := range positives {
+					t.Run(tc.name, func(t *testing.T) {
+						findings := sNoGen.ScanString(tc.input)
+						require.Len(t, findings, 1, "input:\n%s", tc.input)
+						assert.Equal(t, tc.ruleID, findings[0].RuleID, "input:\n%s", tc.input)
+					})
+				}
+
+				negatives := []struct {
+					name  string
+					input string
+				}{
+					{
+						name:  "JSON non-credential name",
+						input: `{"name": "DEEPGRAM_MODEL", "value": "` + testDeepgramHex1 + `"}`,
+					},
+					{
+						name:  "JSON DEEPGRAM_MONKEY word boundary",
+						input: `{"name": "DEEPGRAM_MONKEY", "value": "` + testDeepgramHex1 + `"}`,
+					},
+					{
+						name:  "JSON CHECKBOX_ACCESS_TOKEN word boundary",
+						input: `{"name": "CHECKBOX_ACCESS_TOKEN", "value": "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV"}`,
+					},
+					{
+						name:  "JSON bare owner with conflicting name sibling",
+						input: `{"deepgram": {"name": "model", "value": "` + testDeepgramHex1 + `"}}`,
+					},
+					{
+						name:  "YAML non-credential name",
+						input: "env:\n  - name: DEEPGRAM_MODEL\n    value: \"" + testDeepgramHex1 + "\"\n",
+					},
+					{
+						name:  "XML .NET non-credential key",
+						input: `<add key="DEEPGRAM_MODEL" value="` + testDeepgramHex1 + `"/>`,
+					},
+					{
+						name:  "Apple plist non-credential key",
+						input: "<dict>\n  <key>DEEPGRAM_MODEL</key>\n  <string>" + testDeepgramHex1 + "</string>\n</dict>",
+					},
+					{
+						name:  "SDK function call with value kwarg",
+						input: `DeepgramClient(value="` + testDeepgramHex1 + `")`,
+					},
+					{
+						name:  "Bitbucket bare owner value stays ambiguous",
+						input: `{"bitbucket": {"value": "5fbbd6p84oe7ut4qrttebiwar77s63do"}}`,
+					},
+					{
+						name:  "Box client_secret JSON record rejected by custom filter",
+						input: `{"name": "BOXCLIENT_CLIENT_SECRET", "value": "aB1cD2eF3gH4iJ5kL6mN7oP8qR9sT0uV"}`,
+					},
+				}
+
+				for _, tc := range negatives {
+					t.Run("rejects_"+tc.name, func(t *testing.T) {
+						findings := sNoGen.ScanString(tc.input)
+						assert.Empty(t, findings, "expected no provider finding for:\n%s", tc.input)
+					})
 				}
 			})
 		})

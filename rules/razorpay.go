@@ -45,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid Razorpay key ID or secret"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"razorpay"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"razorpay"}, []string{"key_secret", "api_secret", "secret"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

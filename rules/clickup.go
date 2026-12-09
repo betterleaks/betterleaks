@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"clickup"},
 	ValidateExpr: clickupValidateExpr,
 	AnalyzeExpr:  clickupAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"clickup"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"clickup"}, []string{"api_key", "api_token", "access_token", "token"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "CLICKUP_API_TOKEN=pk_204249739_138RCYNYCVO0GRJ8INODHFRMXN0QSV75", "pk_204249739_138RCYNYCVO0GRJ8INODHFRMXN0QSV75"),
 		rulebuilder.Match("true positive 2", `clickup_token: "pk_204249739_GSJCPRLQEX43KH4WN8093RZ9DW3CJGM4"`, "pk_204249739_GSJCPRLQEX43KH4WN8093RZ9DW3CJGM4"),

@@ -14,7 +14,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"travis",
 		"travisci",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"travis", "travisci"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"travis", "travisci"}, []string{"access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `travisToken = "5fbbd6p84oe7ut4qrttebi"`, "5fbbd6p84oe7ut4qrttebi"),
 	},

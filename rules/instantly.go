@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid API key"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"instantly"}, rulebuilder.MinEntropy(3.3)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"instantly"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.3)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "INSTANTLY_API_KEY=VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeY==", "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeY=="),
 		rulebuilder.Match("true positive 2", `instantly.ai token: "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeY=="`, "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeY=="),

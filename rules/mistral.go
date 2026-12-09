@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mistral"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mistral"}, []string{"api_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `mistralToken = "5FBBD6P84OE7UT4QRTTEBIWAR77S63DO"`, "5FBBD6P84OE7UT4QRTTEBIWAR77S63DO"),
 		rulebuilder.NoMatch("Too short", "mistral_token = 47cFZMzkoEo9DBapfvhrmMst3zfV"),

@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "WooCommerce REST API consumer secret, which may allow read or write access to a store with the associated consumer key.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"woo"}, []string{"woo", "woocommerce"}, []string{"consumer_secret", "api_secret", "secret"}, `(?i)cs_[a-f0-9]{40}`),
 	Keywords:    []string{"wooc", "woo-", "woo_", "cs_", "woocommerce"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"woo", "woocommerce"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"woo", "woocommerce"}, []string{"consumer_secret", "api_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `wooToken = "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.Match("true positive 1", `WOO_CONSUMER_SECRET="cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "cs_1f7b169c846f218ab552fa82fbf86758bf5c97d2"),

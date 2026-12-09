@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"pagerduty"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"pagerduty"}, []string{"api_key", "api_token", "auth_token", "token"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "PAGERDUTY_API_TOKEN=u+YiZCmtb+JDzrn7j7hg", "u+YiZCmtb+JDzrn7j7hg"),
 		rulebuilder.Match("true positive 2", `pagerduty authorization: "u+YiZCmtb+JDzrn7j7hg"`, "u+YiZCmtb+JDzrn7j7hg"),

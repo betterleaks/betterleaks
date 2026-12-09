@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"bittrex"}, []string{"bittrex"}, []string{"access_key", "api_key"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"bittrex"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bittrex"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"bittrex"}, []string{"access_key", "api_key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bittrexToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},
@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Regex:       rulebuilder.ScopedAssignment([]string{"bittrex"}, []string{"bittrex"}, []string{"secret_key", "api_secret", "secret"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"bittrex"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"bittrex"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"bittrex"}, []string{"secret_key", "api_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `bittrexToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},

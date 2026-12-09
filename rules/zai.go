@@ -28,7 +28,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"zai", "z_ai", "z.ai", "glm", "zlm"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"zai", "z_ai", "z.ai", "glm", "zlm"}, []string{"api_key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `zaiToken = "cbe5985d07804065b46efaf1daa82834.ZLV4IOHGbEEHPDt5"`, "cbe5985d07804065b46efaf1daa82834.ZLV4IOHGbEEHPDt5"),
 	},

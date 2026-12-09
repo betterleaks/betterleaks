@@ -25,7 +25,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"midtrans", "mid"}, rulebuilder.MinEntropy(2.8)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"midtrans", "mid"}, []string{"server_key", "client_key", "api_key", "key"}, rulebuilder.MinEntropy(2.8)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "MIDTRANS_SERVER_KEY=Mid-server-eoTtDxpQ4FWYcbMq", "Mid-server-eoTtDxpQ4FWYcbMq"),
 		rulebuilder.Match("true positive 2", "midtrans.client_key='Mid-client-eoTtDxpQ4FWYcbMq'", "Mid-client-eoTtDxpQ4FWYcbMq"),

@@ -36,7 +36,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"co_api_key",
 	},
 	ValidateExpr: cohereValidateExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"cohere", "co_api_key"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"cohere", "co_api_key"}, []string{"api_key", "key", "token"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	AnalyzeExpr:  cohereAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `cohere_api_token = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"`, "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),

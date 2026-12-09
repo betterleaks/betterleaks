@@ -45,6 +45,8 @@ var scopeGenericContainers = map[string]struct{}{
 	"clientoptions": {}, "clientconfig": {}, "settings": {}, "params": {},
 	"parameters": {}, "secrets": {}, "secret": {}, "client": {}, "api": {},
 	"dict": {}, "map": {}, "object": {}, "headers": {},
+	"env": {}, "environment": {}, "vars": {}, "variables": {},
+	"properties": {}, "props": {},
 }
 
 // scopeGenericFactories are generic client factory function names allowed on
@@ -57,17 +59,46 @@ var scopeGenericFactories = map[string]struct{}{
 	"apiclient": {}, "newapiclient": {}, "createapiclient": {},
 }
 
+// scopeGenericWrapperTypes are neutral wrapper call/struct names allowed to
+// inherit an enclosing provider owner (e.g. ClientOptions(...), Config{...}).
+// Client/SDK constructors (Client, NewClient, CreateClient) are deliberately
+// excluded so foreign constructors like OtherProvider.Client(...) cannot
+// inherit an outer provider's owner.
+var scopeGenericWrapperTypes = map[string]struct{}{
+	"auth": {}, "authentication": {}, "credentials": {}, "credential": {},
+	"creds": {}, "config": {}, "configuration": {}, "options": {}, "opts": {},
+	"clientoptions": {}, "clientconfig": {}, "settings": {}, "params": {},
+	"parameters": {}, "secrets": {}, "secret": {}, "headers": {},
+	"dict": {}, "map": {}, "object": {},
+}
+
+// scopeNeutralPackageQualifiers are non-provider package/module qualifiers
+// allowed before a generic wrapper type (e.g. interfaces.ClientOptions{...}).
+var scopeNeutralPackageQualifiers = map[string]struct{}{
+	"interfaces": {}, "types": {}, "models": {}, "config": {}, "configs": {},
+	"options": {}, "opts": {}, "common": {}, "shared": {}, "core": {},
+	"internal": {}, "pkg": {}, "pb": {}, "proto": {}, "sdk": {},
+	"v1": {}, "v2": {}, "v3": {},
+}
+
 var scopeHCLBlockTypes = map[string]struct{}{
 	"provider": {}, "resource": {}, "data": {}, "module": {}, "service": {},
 }
 
 // inScope reports whether finding is either a direct provider-named assignment
-// (Branch 1) or a secondary-anchor field assignment sitting inside a structured
-// call/brace/YAML/TOML/HCL scope owned by one of owners (Branch 2).
-func inScope(finding map[string]any, owners any) bool {
+// (Branch 1) or a secondary-anchor / structured value-record assignment sitting
+// inside a structured call/brace/JSON/YAML/TOML/HCL/XML scope owned by one of
+// owners (Branch 2). An optional third argument provides the rule's secondary
+// field names so generic value wrappers (`value`, `secret_value`, `<string>`)
+// disambiguate cleanly across multi-rule providers.
+func inScope(finding map[string]any, owners any, fields ...any) bool {
 	ownerList := toStringSlice(owners)
 	if len(ownerList) == 0 || finding == nil {
 		return false
+	}
+	var fieldList []string
+	if len(fields) > 0 {
+		fieldList = toStringSlice(fields[0])
 	}
 	raw, _ := finding["fragment_raw"].(string)
 	match, _ := finding["match"].(string)
@@ -84,10 +115,9 @@ func inScope(finding map[string]any, owners any) bool {
 	lhs := match[:secretInMatch]
 
 	// Fast path 1: direct single-assignment LHS naming one of owners
-	// (e.g. deepgram_api_key = "...", deepgramToken: "...", aivenv1 <tok>).
-	// Scoped matches containing delimiters/nested assignments (e.g.
-	// DeepgramClient(api_key=...) or deepgram:\n  api_key: ...) fall through
-	// to structural scope verification below.
+	// (e.g. deepgram_api_key = "...", deepgramToken: "...", aivenv1 <tok>,
+	// amplitude API_KEY\n<hex>). Scoped matches containing delimiters or nested
+	// assignments fall through to structural scope verification below.
 	if isDirectProviderLHS(lhs, ownerList) {
 		return true
 	}
@@ -102,7 +132,7 @@ func inScope(finding map[string]any, owners any) bool {
 	if secretPos > len(raw) {
 		return false
 	}
-	fieldStart, isXMLTag, ok := locateSecondaryFieldStart(raw, matchStart, secretPos)
+	fieldStart, fieldName, isXMLTag, ok := locateSecondaryFieldStart(raw, matchStart, secretPos)
 	if !ok {
 		return false
 	}
@@ -112,30 +142,33 @@ func inScope(finding map[string]any, owners any) bool {
 		return false
 	}
 
-	// Normalize owners into canonical lowercase forms once.
-	var canonOwners [8]string
-	nOwners := 0
-	var extraOwners []string
-	var buf [64]byte
-	for _, o := range ownerList {
-		c, ok := scopeCanonicalIdent(o, buf[:])
-		if !ok {
-			continue
-		}
-		cs := string(c)
-		if nOwners < len(canonOwners) {
-			canonOwners[nOwners] = cs
-			nOwners++
-		} else {
-			extraOwners = append(extraOwners, cs)
-		}
+	// Fast path 2: when an earlier comment/mention of the provider caused the
+	// provider-first regex to span into a direct assignment on the secret's own
+	// line (e.g. `# deepgram\ndeepgram api_key = "..."`), preserve the direct
+	// assignment by checking the secret's own statement.
+	if !isXMLTag && isDirectStatementOnSecretLine(raw, fieldStart, secretPos, ownerList) {
+		return true
 	}
-	if nOwners == 0 {
+
+	// Normalize owners and fields into canonical lowercase forms once.
+	ownerSlice := canonicalizeScopeList(ownerList)
+	if len(ownerSlice) == 0 {
 		return false
 	}
-	ownerSlice := canonOwners[:nOwners]
-	if len(extraOwners) > 0 {
-		ownerSlice = append(append([]string(nil), ownerSlice...), extraOwners...)
+	fieldSlice := canonicalizeScopeList(fieldList)
+
+	// Generic value wrappers (`value`, `secret_value`, XML `<string>`) use
+	// structured key/value record and nested-field disambiguation.
+	if isValueWrapperField(fieldName, isXMLTag) {
+		return checkValueRecordScope(raw, fieldStart, fieldName, isXMLTag, ownerSlice, fieldSlice)
+	}
+
+	// When the rule specifies its secondary fields, ensure the located field
+	// itself matches one of them (or an owner+field compound) so partial
+	// dotted/hyphenated names like `other.api_key` are rejected even when
+	// matchStart precedes `other`.
+	if len(fieldSlice) > 0 && !matchesFieldOnly(fieldName, fieldSlice) && !matchesOwnerAndField(fieldName, ownerSlice, fieldSlice) {
+		return false
 	}
 
 	// 0. XML elements (<deepgram><api_key>...</api_key></deepgram>) and
@@ -148,11 +181,13 @@ func inScope(finding map[string]any, owners any) bool {
 	}
 
 	matchLineStart := strings.LastIndexByte(raw[:fieldStart], '\n') + 1
-	matchCommented := isScopePosCommented(raw, matchLineStart, fieldStart)
+	matchCommented, matchInEarlierBlockComment := isScopePosCommentedFull(raw, matchLineStart, fieldStart)
+	if matchInEarlierBlockComment {
+		return false
+	}
 
 	// 1. Check enclosing (...) / {...} / [...] delimiters by scanning backward
-	// line-by-line (each line scanned forward so quotes, escapes, and comments
-	// are exact).
+	// (respecting quotes, escapes, line comments, and /* ... */ block comments).
 	if matched, decided := checkEnclosingDelimitedScope(raw, fieldStart, matchLineStart, matchCommented, ownerSlice); decided {
 		return matched
 	}
@@ -172,9 +207,42 @@ func inScope(finding map[string]any, owners any) bool {
 	return checkEnclosingYAMLScope(raw, fieldStart, matchLineStart, ownerSlice)
 }
 
+func canonicalizeScopeList(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	var buf [64]byte
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if c, ok := scopeCanonicalIdent(item, buf[:]); ok {
+			out = append(out, string(c))
+		}
+	}
+	return out
+}
+
+// isDirectStatementOnSecretLine checks whether the statement on fieldStart's
+// own line (starting at line start or after the last ';') is itself a direct
+// provider-named assignment (e.g. `# deepgram\ndeepgram api_key = "..."`).
+func isDirectStatementOnSecretLine(raw string, fieldStart, secretPos int, ownerList []string) bool {
+	lineStart := strings.LastIndexByte(raw[:fieldStart], '\n') + 1
+	stmtStart := lineStart
+	if semi := strings.LastIndexByte(raw[lineStart:fieldStart], ';'); semi >= 0 {
+		stmtStart = lineStart + semi + 1
+	}
+	stmt := strings.TrimLeft(raw[stmtStart:secretPos], " \t")
+	if strings.HasPrefix(stmt, "#") {
+		stmt = strings.TrimLeft(stmt[1:], " \t")
+	} else if strings.HasPrefix(stmt, "//") {
+		stmt = strings.TrimLeft(stmt[2:], " \t")
+	}
+	return isDirectProviderLHS(stmt, ownerList)
+}
+
 // isDirectProviderLHS reports whether lhs (the match prefix before the secret)
 // is a direct provider-named assignment rather than a multi-token scoped block.
 func isDirectProviderLHS(lhs string, ownerList []string) bool {
+	lhs = strings.TrimLeft(lhs, " \t\"'`")
 	if lhs == "" {
 		return false
 	}
@@ -195,7 +263,7 @@ func isDirectProviderLHS(lhs string, ownerList []string) bool {
 		case '(', ')', '{', '}', '[', ']', ';', '#':
 			return false
 		case '/':
-			if i+1 < len(lhs) && lhs[i+1] == '/' {
+			if i+1 < len(lhs) && (lhs[i+1] == '/' || lhs[i+1] == '*') {
 				return false
 			}
 		}
@@ -231,8 +299,11 @@ func isDirectProviderLHS(lhs string, ownerList []string) bool {
 		}
 	}
 	if opStart < 0 {
-		// Operator-less direct match (e.g. "Authorization: aivenv1 <token>").
-		return len(lhs) <= 48 && !strings.ContainsAny(lhs, "\r\n")
+		// Operator-less direct match from a custom ScopedPattern rule (e.g.
+		// "Authorization: aivenv1 <token>", "amplitude API_KEY\n<hex>").
+		// Branch 2 always requires an operator or '>', so a delimiter-free,
+		// operator-less LHS can only come from Branch 1.
+		return len(lhs) <= 80
 	}
 	// Reject multiline or quoted-value content before the operator when another
 	// identifier follows (e.g. `<other model="deepgram" api_key="..."/>`).
@@ -261,11 +332,20 @@ func isDirectProviderLHS(lhs string, ownerList []string) bool {
 }
 
 // locateSecondaryFieldStart walks backward from secretPos (the start of the
-// captured secret in raw) over the secondary-field assignment operator and
-// field name, returning the start index of the field (or '<' for an XML element
-// tag like <api_key>...</api_key>) and whether it is an XML opening tag.
-func locateSecondaryFieldStart(raw string, matchStart, secretPos int) (int, bool, bool) {
+// captured secret in raw) over optional XML CDATA / YAML block scalar / quotes,
+// assignment operator (or XML opening tag with optional attributes), and field
+// name, returning (fieldStart, fieldName, isXMLTag, ok).
+func locateSecondaryFieldStart(raw string, matchStart, secretPos int) (int, string, bool, bool) {
 	p := secretPos - 1
+	// Skip optional XML `<![CDATA[` wrapper and whitespace before secretPos.
+	q := p
+	for q >= matchStart && (raw[q] == ' ' || raw[q] == '\t' || raw[q] == '\n' || raw[q] == '\r') {
+		q--
+	}
+	if q >= matchStart+8 && raw[q-8:q+1] == "<![CDATA[" {
+		p = q - 9
+	}
+
 	// Optional opening quote (with optional escape backslash).
 	sawQuote := false
 	if p >= matchStart && (raw[p] == '"' || raw[p] == '\'' || raw[p] == '`') {
@@ -275,24 +355,58 @@ func locateSecondaryFieldStart(raw string, matchStart, secretPos int) (int, bool
 			p--
 		}
 	}
-	// Whitespace after operator (allow newlines only when unquoted for XML `<api_key>\n  val`).
+	// Whitespace after operator (allow newlines only when unquoted, for XML `<api_key>\n  val`
+	// or YAML block scalar `api_key: |-\n  val`).
+	crossedNL := false
 	for p >= matchStart {
 		b := raw[p]
-		if b == ' ' || b == '\t' || (!sawQuote && (b == '\n' || b == '\r')) {
+		if b == ' ' || b == '\t' {
+			p--
+			continue
+		}
+		if !sawQuote && (b == '\n' || b == '\r') {
+			crossedNL = true
 			p--
 			continue
 		}
 		break
 	}
 	if p < matchStart {
-		return 0, false, false
+		return 0, "", false, false
 	}
+
+	// YAML block scalar indicator: `api_key: |\n  val`, `api_key: >-\n  val`.
+	if crossedNL && !sawQuote {
+		b := raw[p]
+		if b == '+' || b == '-' {
+			if p > matchStart && (raw[p-1] == '|' || raw[p-1] == '>') {
+				p -= 2
+				for p >= matchStart && (raw[p] == ' ' || raw[p] == '\t') {
+					p--
+				}
+			}
+		} else if b == '|' || b == '>' {
+			// Distinguish YAML folded scalar `key: >\n  val` from XML `<key>\n  val`.
+			t := p - 1
+			for t >= matchStart && (raw[t] == ' ' || raw[t] == '\t') {
+				t--
+			}
+			if t >= matchStart && raw[t] == ':' {
+				p = t
+			}
+		}
+	}
+	if p < matchStart {
+		return 0, "", false, false
+	}
+
 	// Assignment operator: =>, :=, =, :, or XML opening tag '>' (reject ==).
 	isXMLOp := false
+	gtPos := -1
 	switch raw[p] {
 	case '=':
 		if p > matchStart && raw[p-1] == '=' {
-			return 0, false, false
+			return 0, "", false, false
 		}
 		if p > matchStart && raw[p-1] == ':' {
 			p -= 2
@@ -304,40 +418,22 @@ func locateSecondaryFieldStart(raw string, matchStart, secretPos int) (int, bool
 			p -= 2
 		} else if !sawQuote {
 			isXMLOp = true
+			gtPos = p
 			p--
 		} else {
-			return 0, false, false
+			return 0, "", false, false
 		}
 	case ':':
 		p--
 	default:
-		return 0, false, false
+		return 0, "", false, false
 	}
 	// Horizontal whitespace before operator.
 	for p >= matchStart && (raw[p] == ' ' || raw[p] == '\t') {
 		p--
 	}
 	if isXMLOp {
-		if p < matchStart || !isScopeIdentByte(raw[p]) {
-			return 0, false, false
-		}
-		for p >= matchStart && isScopeFieldByte(raw[p]) {
-			p--
-		}
-		// Require '<' (or '<ns:') immediately preceding the XML field tag name.
-		if p >= 0 && raw[p] == '<' {
-			return p, true, true
-		}
-		if p >= 1 && raw[p] == ':' {
-			q := p - 1
-			for q >= 0 && isScopeFieldByte(raw[q]) {
-				q--
-			}
-			if q >= 0 && q < p-1 && raw[q] == '<' {
-				return q, true, true
-			}
-		}
-		return 0, false, false
+		return locateXMLFieldTagStart(raw, gtPos)
 	}
 	// Optional closing quote around key name (e.g. "api_key": "..." or 'api_key' => '...').
 	if p >= matchStart && (raw[p] == '"' || raw[p] == '\'' || raw[p] == '`') {
@@ -347,12 +443,82 @@ func locateSecondaryFieldStart(raw string, matchStart, secretPos int) (int, bool
 		}
 	}
 	if p < matchStart || !isScopeIdentByte(raw[p]) {
-		return 0, false, false
+		return 0, "", false, false
 	}
+	nameEnd := p + 1
 	for p >= matchStart && isScopeFieldByte(raw[p]) {
 		p--
 	}
-	return p + 1, false, true
+	nameStart := p + 1
+	return nameStart, raw[nameStart:nameEnd], false, true
+}
+
+// locateXMLFieldTagStart locates the '<' of an XML opening field tag ending at
+// gtPos (e.g. `<api_key>`, `<cfg:api-key>`, `<api_key encrypted="false">`),
+// returning (ltPos, localTagName, true, true).
+func locateXMLFieldTagStart(raw string, gtPos int) (int, string, bool, bool) {
+	lineStart := strings.LastIndexByte(raw[:gtPos], '\n') + 1
+	lt := -1
+	var quote byte
+	for i := lineStart; i < gtPos; i++ {
+		b := raw[i]
+		if quote != 0 {
+			if b == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch b {
+		case '"', '\'':
+			quote = b
+		case '<':
+			if i+1 < gtPos && isXMLTagStartByte(raw[i+1]) {
+				lt = i
+			} else {
+				lt = -1
+			}
+		case '>', ';':
+			lt = -1
+		}
+	}
+	if lt < 0 || quote != 0 {
+		return 0, "", false, false
+	}
+	nameStart := lt + 1
+	nameEnd := nameStart
+	for nameEnd < gtPos && isXMLTagNameByte(raw[nameEnd]) {
+		nameEnd++
+	}
+	if nameEnd == nameStart {
+		return 0, "", false, false
+	}
+	// If attributes appear between nameEnd and gtPos, ensure whitespace separates
+	// them from the tag name and no code delimiters appear outside quotes.
+	if nameEnd < gtPos {
+		if raw[nameEnd] != ' ' && raw[nameEnd] != '\t' {
+			return 0, "", false, false
+		}
+		var aq byte
+		for i := nameEnd; i < gtPos; i++ {
+			b := raw[i]
+			if aq != 0 {
+				if b == aq {
+					aq = 0
+				}
+				continue
+			}
+			switch b {
+			case '"', '\'':
+				aq = b
+			case '(', ')', '{', '}', ';':
+				return 0, "", false, false
+			}
+		}
+		if aq != 0 {
+			return 0, "", false, false
+		}
+	}
+	return lt, stripXMLNamespace(raw[nameStart:nameEnd]), true, true
 }
 
 type scopeDelim struct {
@@ -366,6 +532,12 @@ type scopeDelim struct {
 // or (false, false) when matchStart is not inside any '(' or '{'.
 func checkEnclosingDelimitedScope(raw string, matchStart, matchLineStart int, matchCommented bool, owners []string) (bool, bool) {
 	limitStart := max(0, matchStart-scopeFilterMaxBytes)
+	// Fast path when block comments (`/* ... */`) appear in the bounded window:
+	// do one forward scan so multiline block comments are excluded accurately.
+	if !matchCommented && (strings.Contains(raw[limitStart:matchStart], "/*") || strings.Contains(raw[limitStart:matchStart], "*/")) {
+		return checkEnclosingDelimitedScopeBlockAware(raw, limitStart, matchStart, owners)
+	}
+
 	lineEnd := matchStart
 	lineStart := matchLineStart
 	linesScanned := 0
@@ -402,7 +574,7 @@ func checkEnclosingDelimitedScope(raw string, matchStart, matchLineStart int, ma
 				if matchesDelimitedOpener(raw, lineStart, d.pos, '(', owners) {
 					return true, true
 				}
-				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '(') {
+				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '(', owners) {
 					genericDepth++
 					continue
 				}
@@ -420,7 +592,7 @@ func checkEnclosingDelimitedScope(raw string, matchStart, matchLineStart int, ma
 				if matchesDelimitedOpener(raw, lineStart, d.pos, '{', owners) {
 					return true, true
 				}
-				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '{') {
+				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '{', owners) {
 					genericDepth++
 					continue
 				}
@@ -439,7 +611,7 @@ func checkEnclosingDelimitedScope(raw string, matchStart, matchLineStart int, ma
 				if matchesDelimitedOpener(raw, lineStart, d.pos, '[', owners) {
 					return true, true
 				}
-				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '[') {
+				if genericDepth < scopeFilterMaxDepth && isGenericDelimitedContainer(raw, lineStart, d.pos, '[', owners) {
 					genericDepth++
 					continue
 				}
@@ -490,6 +662,16 @@ func scanLineDelimiters(raw string, start, end int, allowCommented bool, out []s
 					return out
 				}
 				i++
+			} else if i+1 < end && raw[i+1] == '*' {
+				if !allowCommented {
+					endComment := strings.Index(raw[i+2:end], "*/")
+					if endComment < 0 {
+						return out
+					}
+					i += 2 + endComment + 1
+				} else {
+					i++
+				}
 			}
 		case '(', ')', '{', '}', '[', ']':
 			out = append(out, scopeDelim{pos: i, ch: b})
@@ -734,7 +916,7 @@ func matchesLHSAssignOwner(raw string, lineStart, factoryStart int, owners []str
 	return matchOwnerToken(raw[lhsStart:lhsEnd], owners, true, buf)
 }
 
-func isGenericDelimitedContainer(raw string, lineStart, openPos int, openChar byte) bool {
+func isGenericDelimitedContainer(raw string, lineStart, openPos int, openChar byte, owners []string) bool {
 	var buf [64]byte
 	p := openPos - 1
 	for p >= lineStart && (raw[p] == ' ' || raw[p] == '\t') {
@@ -775,7 +957,10 @@ func isGenericDelimitedContainer(raw string, lineStart, openPos int, openChar by
 		_, allowed := scopeGenericContainers[string(canon)]
 		return allowed
 	}
-	// Generic wrapper call or struct literal: `ClientOptions(`, `deepgram.ClientOptions{`.
+	// Generic wrapper call or struct literal: `ClientOptions(`, `interfaces.ClientOptions{`,
+	// `deepgram.ClientOptions{`. Client/SDK constructors and foreign provider qualifiers
+	// (e.g. `OtherProvider.Client(`, `OtherProvider.Config(`) are rejected so nested
+	// foreign credentials cannot inherit an outer provider's owner.
 	if isScopeIdentByte(raw[p]) {
 		nameEnd := p + 1
 		for p >= lineStart && isScopeIdentByte(raw[p]) {
@@ -786,11 +971,38 @@ func isGenericDelimitedContainer(raw string, lineStart, openPos int, openChar by
 		if !ok {
 			return false
 		}
-		if _, allowed := scopeGenericContainers[string(canon)]; allowed {
-			return true
+		if _, allowed := scopeGenericWrapperTypes[string(canon)]; !allowed {
+			return false
 		}
-		_, allowed := scopeGenericFactories[string(canon)]
-		return allowed
+		// If dot/scope-qualified (e.g. `pkg.ClientOptions{` or `OtherProvider.Config(`),
+		// allow only an owner qualifier or a neutral package qualifier.
+		q := nameStart - 1
+		if q >= lineStart && (raw[q] == '.' || (raw[q] == ':' && q > lineStart && raw[q-1] == ':')) {
+			if raw[q] == ':' {
+				q -= 2
+			} else {
+				q--
+			}
+			qEnd := q + 1
+			for q >= lineStart && isScopeIdentByte(raw[q]) {
+				q--
+			}
+			qStart := q + 1
+			if qStart >= qEnd {
+				return false
+			}
+			qual := raw[qStart:qEnd]
+			if matchOwnerToken(qual, owners, true, buf[:]) {
+				return true
+			}
+			qc, ok := scopeCanonicalIdent(qual, buf[:])
+			if !ok {
+				return false
+			}
+			_, neutral := scopeNeutralPackageQualifiers[string(qc)]
+			return neutral
+		}
+		return true
 	}
 	return false
 }

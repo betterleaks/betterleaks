@@ -160,8 +160,8 @@ func testRule(t testing.TB, id string) *config.Rule {
 }
 
 var (
-	inScopeOwnersRE   = stdregexp.MustCompile(`inScope\(finding,\s*\[([^\]]+)\]\)`)
-	secondaryFieldsRE = stdregexp.MustCompile(`\[\^\\w\.-\]\(\?i:\(\?:([^)]+)\)\)`)
+	inScopeOwnersRE   = stdregexp.MustCompile(`inScope\(finding,\s*\[([^\]]+)\]`)
+	secondaryFieldsRE = stdregexp.MustCompile(`\[\^\\w\.-\]\(\?:\(\?i:\(\?:([^)|]+)`)
 )
 
 func extractInScopeOwners(filterExpr string) []string {

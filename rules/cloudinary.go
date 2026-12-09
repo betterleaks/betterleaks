@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedPattern(`(?i)\bcloudinary(?:.|[\n\r]){0,32}?(?:CLOUD[_\s]?NAME|CLOUD)(?:.|[\n\r]){0,16}?\b([a-z0-9_-]{3,32})\b`, []string{"cloudinary"}, []string{"cloud_name"}, `(?i)[a-z0-9_-]{3,32}`),
 	Keywords:    []string{"cloudinary"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudinary"}, ""),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudinary"}, []string{"cloud_name"}, ""),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "CLOUDINARY_CLOUD_NAME=demo", "demo"),
 		rulebuilder.MatchComponent("true positive 2", "cloudinary cloud: product-images", "product-images"),
@@ -28,7 +28,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedPattern(`(?i)\bcloudinary(?:.|[\n\r]){0,32}?(?:API[_\s]?KEY|KEY)(?:.|[\n\r]){0,16}?\b([0-9]{15})\b`, []string{"cloudinary"}, []string{"api_key"}, `[0-9]{15}`),
 	Keywords:    []string{"cloudinary"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudinary"}, `entropy(finding["secret"]) < 2.75`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudinary"}, []string{"api_key"}, `entropy(finding["secret"]) < 2.75`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "CLOUDINARY_API_KEY=123456789012345", "123456789012345"),
 		rulebuilder.NoMatchComponent("false positive 1", "API_KEY=123456789012345"),
@@ -55,7 +55,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"cloudinary"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"cloudinary"}, []string{"api_secret", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",

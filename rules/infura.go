@@ -16,7 +16,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [403]) ? {"result": "valid"} :
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"infura"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"infura"}, []string{"api_key", "project_id", "key"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `infura = "3CDBCcBec62baa21b8AbE2904c09ABaD"`, `3CDBCcBec62baa21b8AbE2904c09ABaD`),
 		rulebuilder.NoMatch("near miss 1", `infura = "a6C9db4183efdEa2dEC6adBdC81D1D9"`),

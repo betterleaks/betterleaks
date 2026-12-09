@@ -12,7 +12,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{"poly.{0,20}secret"}, []string{"poly", "polymarket"}, []string{"api_secret", "secret"}, `[a-zA-Z0-9+/]{40,}={0,2}`),
 	Keywords:    []string{"poly", "polymarket"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, []string{"api_secret", "secret"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `poly_secretToken = "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"`, "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"),
 		rulebuilder.MatchComponent("poly_secret assignment 2", `poly_secretToken = "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81=="`, "VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81=="),
@@ -25,7 +25,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a Polymarket API passphrase, used as a component of authenticated Polymarket API requests.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"poly.{0,20}passphrase"}, []string{"poly", "polymarket"}, []string{"api_passphrase", "passphrase"}, `[a-zA-Z0-9_]{8,128}`),
 	Keywords:    []string{"poly", "polymarket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, ""),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, []string{"api_passphrase", "passphrase"}, ""),
 	SkipReport:  true,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `poly_passphraseToken = "eoTtDxpQ4FWY"`, "eoTtDxpQ4FWY"),
@@ -39,7 +39,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a Polymarket wallet address, used as a component of authenticated Polymarket API requests.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"poly.{0,20}address"}, []string{"poly", "polymarket"}, []string{"address", "wallet_address", "funder"}, `0x[a-fA-F0-9]{40}`),
 	Keywords:    []string{"poly", "polymarket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, ""),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, []string{"address", "wallet_address", "funder"}, ""),
 	SkipReport:  true,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `poly_addressToken = "0x1193D476664BABC675dad0AA9B5629Bc51d01b14"`, "0x1193D476664BABC675dad0AA9B5629Bc51d01b14"),
@@ -76,7 +76,7 @@ var _ = rulebuilder.Add(config.Rule{
         "result": "invalid",
         "reason": "Unauthorized"
       } : validate.unknown(r)))`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, `entropy(finding["secret"]) <= 3.0`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, []string{"api_key", "key"}, `entropy(finding["secret"]) <= 3.0`),
 	Tests: []config.RuleTest{
 		{
 			Name:  "assignment",
@@ -94,7 +94,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Discovered a Polymarket private key, which could allow unauthorized trading and fund transfers.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"poly.{0,20}private.{0,20}key"}, []string{"poly", "polymarket"}, []string{"private_key"}, `0x[a-fA-F0-9]{64}`),
 	Keywords:    []string{"poly", "polymarket"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, `entropy(finding["secret"]) <= 3.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"poly", "polymarket"}, []string{"private_key"}, `entropy(finding["secret"]) <= 3.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `poly_private_keyToken = "0x1193D476664BABC675dad0AA9B5629Bc51d01b14b6aFDFa05FF7d5c72AB1F452"`, "0x1193D476664BABC675dad0AA9B5629Bc51d01b14b6aFDFa05FF7d5c72AB1F452"),
 	},

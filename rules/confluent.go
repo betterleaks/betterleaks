@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"confluent",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"confluent"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"confluent"}, []string{"api_secret", "secret_key", "secret"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `confluentToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 	},
@@ -24,7 +24,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Confidence:  "high",
 	Description: "Identified a Confluent Access Token, which could compromise access to streaming data platforms and sensitive data flow.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"confluent"}, []string{"confluent"}, []string{"api_key", "access_key", "access_token", "key", "token"}, `(?i)[a-z0-9]{16}`),
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"confluent"}, rulebuilder.MinEntropyAndTokenEfficiency),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"confluent"}, []string{"api_key", "access_key", "access_token", "key", "token"}, rulebuilder.MinEntropyAndTokenEfficiency),
 	Keywords: []string{
 		"confluent",
 	},

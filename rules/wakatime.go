@@ -35,7 +35,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"},
 	ValidateExpr: wakaTimeAPIKeyValidateExpr,
 	AnalyzeExpr:  wakaTimeAPIKeyAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"wakatime", "waka_time", "waka-time", "waka time", "waka.time"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "WAKATIME_API_KEY=a1b2c3d4-e5f6-7890-abcd-ef1234567890", "a1b2c3d4-e5f6-7890-abcd-ef1234567890"),
 		rulebuilder.Match("true positive 2", `waka_time_api_key: "d4e5f6a7-b8c9-0123-4567-89abcdef0123"`, "d4e5f6a7-b8c9-0123-4567-89abcdef0123"),

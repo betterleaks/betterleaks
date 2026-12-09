@@ -44,7 +44,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords: []string{
 		"sentry",
 	},
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"sentry"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"sentry"}, []string{"auth_token", "access_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: sentryValidateExpr,
 	AnalyzeExpr:  sentryAnalyzeExpr,
 	Tests: []config.RuleTest{

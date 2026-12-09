@@ -16,7 +16,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"private_ai",
 		"private-ai",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"privateai", "private_ai", "private-ai"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"privateai", "private_ai", "private-ai"}, []string{"api_key", "api_token", "key", "token"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `privateai_api_token = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 		rulebuilder.NoMatch("false positive 1", `const privateaiToken = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";`),

@@ -68,7 +68,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ScopedAssignment([]string{`miro[_. -]*client[_. -]*id`}, []string{"miro"}, []string{"client_id"}, `(?i)[0-9]{15,21}`),
 	Keywords:    []string{"miro"},
 	SkipReport:  true,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"miro"}, rulebuilder.MinEntropy(2.5)),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"miro"}, []string{"client_id"}, rulebuilder.MinEntropy(2.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("assignment", `miro_client_idToken = "1779185060412984157"`, "1779185060412984157"),
 		rulebuilder.MatchComponent("true positive 1", "MIRO_CLIENT_ID=1779185060412984157", "1779185060412984157"),
@@ -107,7 +107,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": (r.json?.message ?? "Invalid client credentials")
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"miro"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"miro"}, []string{"client_secret", "secret"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		{
 			Name:  "assignment",

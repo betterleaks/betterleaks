@@ -16,8 +16,10 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "crates.io API key.",
 	Regex:       rulebuilder.ScopedAssignment([]string{`crates(?:[_.-]?io)?`}, []string{"crates", "cratesio", "crates_io", "crates-io"}, []string{"api_key", "api_token", "token"}, `(?i)cio[A-Za-z0-9]{32}`),
 	Keywords:    []string{"crates", "cratesio", "crates_io", "crates-io"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"crates", "cratesio", "crates_io", "crates-io"}, ""),
-	// crates.io rejects Go's default User-Agent with an empty 403. Scoped tokens lacking an endpoint scope get 403.
+	FilterExpr: rulebuilder.InScopeFilter([]string{"crates", "cratesio", "crates_io", "crates-io"}, []string{
+		// crates.io rejects Go's default User-Agent with an empty 403. Scoped tokens lacking an endpoint scope get 403.
+		"api_key", "api_token", "token"}, ""),
+
 	ValidateExpr: `let r = http.get("https://crates.io/api/v1/crates?following=1&per_page=1", {
     "Authorization": finding["secret"],
     "Accept": "application/json",

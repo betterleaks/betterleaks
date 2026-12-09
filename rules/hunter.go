@@ -32,7 +32,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     []string{"hunter"},
 	ValidateExpr: hunterValidateExpr,
 	AnalyzeExpr:  hunterAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"hunter"}, rulebuilder.MinEntropy(3.5)),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"hunter"}, []string{"api_key"}, rulebuilder.MinEntropy(3.5)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "HUNTER_API_KEY=1f7b169c846f218ab552fa82fbf86758bf5c97d2", "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.Match("true positive 2", `hunter key: "1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),

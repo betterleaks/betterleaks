@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 (r.status in [401]) ? {"result": "invalid"} :
 validate.unknown(r)`,
 	AnalyzeExpr: daytonaAnalyzeExpr,
-	FilterExpr: `entropy(finding["secret"]) <= 3.5`,
+	FilterExpr:  `entropy(finding["secret"]) <= 3.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("shape 1", `token = "dtn_e64cce737ed89b1396767201aaf4d58d11bf7e0622982b57fa8697a3002a111e"`, `dtn_e64cce737ed89b1396767201aaf4d58d11bf7e0622982b57fa8697a3002a111e`),
 		rulebuilder.NoMatch("near miss 1", `token = "dtn_633600a2f1ffc25873b01e1569c71300ae4cba766c2cdc991ca02d7b2ad006f"`),

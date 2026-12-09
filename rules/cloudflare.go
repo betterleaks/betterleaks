@@ -106,7 +106,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Cloudflare Global API Key, potentially compromising cloud application deployments and operational security.",
 	Regex:       rulebuilder.ScopedAssignment(cloudflareIdentifiers, []string{"cloudflare"}, []string{"global_api_key", "api_key", "key"}, `(?i)[a-f0-9]{37}`),
 	Keywords:    cloudflareIdentifiers,
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudflare"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"cloudflare"}, []string{"global_api_key", "api_key", "key"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `cloudflareToken = "1f7b169c846f218ab552fa82fbf86758bf5c9"`, "1f7b169c846f218ab552fa82fbf86758bf5c9"),
 		rulebuilder.Match("true positive 1", `cloudflare_global_api_key = "d3d1443e0adc9c24564c6c5676d679d47e2ca"`, "d3d1443e0adc9c24564c6c5676d679d47e2ca"),
@@ -128,7 +128,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Keywords:     cloudflareIdentifiers,
 	ValidateExpr: cloudflareAPITokenValidateExpr,
 	AnalyzeExpr:  cloudflareAPITokenAnalyzeExpr,
-	FilterExpr:   rulebuilder.InScopeFilter([]string{"cloudflare"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:   rulebuilder.InScopeFilter([]string{"cloudflare"}, []string{"api_token", "api_key", "token", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `cloudflareToken = "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"`, "4v8l67z---wfu0y1vd_3l1cmfzxoud8et6xy88z3"),
 		rulebuilder.Match("true positive 1", `cloudflare_api_key = "Bu0rrK-lerk6y0Suqo1qSqlDDajOk61wZchCkje4"`, "Bu0rrK-lerk6y0Suqo1qSqlDDajOk61wZchCkje4"),

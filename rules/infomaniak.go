@@ -11,7 +11,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected an Infomaniak API token, which may expose hosting, mail, and cloud services to unauthorized access.",
 	Regex:       rulebuilder.ScopedAssignment([]string{"infomaniak"}, []string{"infomaniak"}, []string{"api_token", "access_token", "token"}, `(?i)[A-Za-z0-9_\-]{60,100}`),
 	Keywords:    []string{"infomaniak"},
-	FilterExpr:  rulebuilder.InScopeFilter([]string{"infomaniak"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr:  rulebuilder.InScopeFilter([]string{"infomaniak"}, []string{"api_token", "access_token", "token"}, `entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	ValidateExpr: `let r = http.get("https://api.infomaniak.com/1/profile", {
     "Authorization": "Bearer " + finding["secret"]
   }); r.status == 200 && (r.body contains '"result"') ? {

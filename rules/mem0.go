@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": "Invalid API key"
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"mem0"}, rulebuilder.MinEntropy(3.0)),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"mem0"}, []string{"api_key", "key"}, rulebuilder.MinEntropy(3.0)),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "MEM0_API_KEY=m0-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA", "m0-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA"),
 		rulebuilder.Match("true positive 2", `mem0 token: "m0-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA"`, "m0-RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA"),

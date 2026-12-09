@@ -16,7 +16,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"new-relic",
 		"new_relic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, []string{"api_key", "user_api_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `new-relicToken = "NRAK-5fbbd6p84oe7ut4qrttebiwar77"`, "NRAK-5fbbd6p84oe7ut4qrttebiwar77"),
 	},
@@ -39,7 +39,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"newrelic",
 		"new_relic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"new-relic", "newrelic", "new_relic"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"new-relic", "newrelic", "new_relic"}, []string{"api_id", "user_api_id"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `new-relicToken = "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
 	},
@@ -56,7 +56,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"new-relic",
 		"new_relic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, []string{"license_key", "browser_api_token", "api_token", "token"}, `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `new-relicToken = "NRJS-1f7b169c846f218ab55"`, "NRJS-1f7b169c846f218ab55"),
 	},
@@ -73,7 +73,7 @@ var _ = rulebuilder.Add(config.Rule{
 		"new-relic",
 		"new_relic",
 	},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"newrelic", "new-relic", "new_relic"}, []string{"insert_key", "api_key", "key"}, `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `new-relicToken = "NRII-bf5c97d2d2a313e4f95957818a7b3edc"`, "NRII-bf5c97d2d2a313e4f95957818a7b3edc"),
 	},

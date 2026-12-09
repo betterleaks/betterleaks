@@ -49,7 +49,7 @@ var _ = rulebuilder.Add(config.Rule{
 		`[A-Za-z][A-Za-z0-9_-]{2,50}`,
 	),
 	Keywords:   []string{"tableau"},
-	FilterExpr: rulebuilder.InScopeFilter([]string{"tableau"}, ""),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"tableau"}, []string{"token_name", "pat_name", "personal_access_token_name"}, ""),
 	SkipReport: true,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "TABLEAU_TOKEN_NAME=test-token-6", "test-token-6"),

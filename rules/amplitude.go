@@ -28,7 +28,7 @@ var _ = rulebuilder.Add(config.Rule{
     "result": "invalid",
     "reason": (r.json?.error ?? "Unauthorized")
   } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.InScopeFilter([]string{"amplitude"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
+	FilterExpr: rulebuilder.InScopeFilter([]string{"amplitude"}, []string{"api_key", "secret_key", "key", "secret"}, `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "amplitude_api_key=8b6f8d6594749cb659b1be03e6a0a2e7", "8b6f8d6594749cb659b1be03e6a0a2e7"),
 		rulebuilder.Match("true positive 2", "AMPLITUDE_API_KEY=ef929907c3923e8f3da83c24f0255aa6", "ef929907c3923e8f3da83c24f0255aa6"),
