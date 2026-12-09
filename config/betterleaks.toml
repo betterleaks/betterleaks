@@ -144,25 +144,12 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
-# adobe-client-id
-# ──────────────────────────────────────────────────────────────────────────────
-[[rules]]
-id = "adobe-client-id"
-description = "Detected a pattern that resembles an Adobe OAuth Web Client ID, posing a risk of compromised Adobe integrations and data breaches."
-regex = '''(?i)(?:adobe)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
-confidence = "high"
-keywords = ["adobe"]
-filter = '''
-entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
-'''
-
-# ──────────────────────────────────────────────────────────────────────────────
 # adobe-client-secret
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "adobe-client-secret"
 description = "Discovered a potential Adobe Client Secret, which, if exposed, could allow unauthorized Adobe service access and data manipulation."
-regex = '''\b(p8e-(?i)(?:[a-z0-9]{32}|\-[a-zA-Z0-9]{18}\-[a-zA-Z]{9}\-[a-zA-Z]{2}|[a-zA-Z0-9]{16}_[a-zA-Z0-9]{15}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(p8e-[a-zA-Z0-9-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["p8e-"]
 validate = '''
@@ -185,19 +172,11 @@ components = [
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "adobe-client-secret-identifier"
-description = "Adobe Client ID companion"
-regex = '''(?i:(?:adobe_client_id|adobe_api_key|adobe_client|adobe_ims_client_id)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:[a-fA-F0-9]{32}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+description = "Adobe Client ID companion (sometimes called an Adobe API key)."
+regex = '''(?i:(?:client_id|clientid|client-id|api_key|apikey|api-key)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
-keywords = [
-    "adobe_client_id",
-    "adobe_api_key",
-    "adobe_client",
-    "adobe_ims_client_id",
-]
+keywords = ["p8e-"]
 skipReport = true
-filter = '''
-entropy(finding["secret"]) <= 0.0
-'''
 
 # ──────────────────────────────────────────────────────────────────────────────
 # age-secret-key
