@@ -12,6 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func clearNarrowing(s *Scanner) {
+	for i := range s.rulesBySpecificity {
+		r := &s.rulesBySpecificity[i]
+		r.guard = nil
+		r.anchorGuard = nil
+		r.literalGuard = nil
+		r.span = nil
+		r.searchAnchors = nil
+		r.requiredByte = 0
+		r.requiredExact = nil
+		r.requiredFolded = nil
+	}
+	clear(s.anchorRuleIndexes)
+}
+
 func TestStructuredRuleWindows(t *testing.T) {
 	cfg, err := config.Default()
 	require.NoError(t, err)
@@ -39,12 +54,7 @@ func TestStructuredRuleWindowsPreserveFindings(t *testing.T) {
 		t.Run(engine.Version(), func(t *testing.T) {
 			narrowed := mustNew(t, cfg, WithRegexEngine(engine))
 			original := mustNew(t, cfg, WithRegexEngine(engine))
-			for i := range original.rulesBySpecificity {
-				original.rulesBySpecificity[i].guard = nil
-				original.rulesBySpecificity[i].span = nil
-				original.rulesBySpecificity[i].searchAnchors = nil
-			}
-			clear(original.anchorRuleIndexes)
+			clearNarrowing(original)
 			for _, input := range []string{
 				"{\"credential\": {\n\"score\":42,\n\"category\":\"fixture\",\n\"enabled\":true,\n\"expires\":null,\n\"ratio\":-1.25e-3,\n\"value\":\"" + token + "\"}}",
 				"<auth></auth>\n<cfg:API_KEYS>\n<production>\n<site>" + token + "</site\n></production></cfg:API_KEYS>",
@@ -73,10 +83,7 @@ func TestSearchWindowsPreserveFindings(t *testing.T) {
 			cfg := &config.Config{Rules: []config.Rule{{ID: "token", Regex: pattern, Keywords: []string{"key", "keyword"}, ValueGroup: 2}}}
 			narrowed := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2), WithMatchContext("1L,20C"))
 			original := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2), WithMatchContext("1L,20C"))
-			for i := range original.rulesBySpecificity {
-				original.rulesBySpecificity[i].guard = nil
-				original.rulesBySpecificity[i].span = nil
-			}
+			clearNarrowing(original)
 			require.NotNil(t, narrowed.rulesBySpecificity[0].span)
 			for _, value := range []string{
 				"key=abcd1234;", "keyword=abcd1234;", "Key=abcd1234;", "key\n\t:abcd1234;",
@@ -111,9 +118,7 @@ func TestSearchWindowsKeepComponentCoordinates(t *testing.T) {
 	}}
 	narrowed := mustNew(t, cfg, WithMaxDecodeDepth(2), WithMatchContext("1L,20C"))
 	original := mustNew(t, cfg, WithMaxDecodeDepth(2), WithMatchContext("1L,20C"))
-	for i := range original.rulesBySpecificity {
-		original.rulesBySpecificity[i].span = nil
-	}
+	clearNarrowing(original)
 	for depth := 0; depth <= 2; depth++ {
 		value := "primary=secret account=identity"
 		for range depth {
@@ -135,11 +140,7 @@ func TestPrefixWindowsPreserveEligibility(t *testing.T) {
 			cfg := &config.Config{Rules: []config.Rule{{ID: "password", Regex: pattern, Keywords: []string{"password", "login(", "login (", "log_in(", "log_in (", "authenticate(", "authenticate ("}}}}
 			narrowed := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2), WithMatchContext("2L,20C"))
 			original := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2), WithMatchContext("2L,20C"))
-			for i := range original.rulesBySpecificity {
-				original.rulesBySpecificity[i].span = nil
-				original.rulesBySpecificity[i].searchAnchors = nil
-			}
-			clear(original.anchorRuleIndexes)
+			clearNarrowing(original)
 			require.NotNil(t, narrowed.rulesBySpecificity[0].searchAnchors)
 			for _, tc := range []struct {
 				raw   string
@@ -186,12 +187,7 @@ func FuzzSearchAnchorEligibility(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	for i := range original.rulesBySpecificity {
-		original.rulesBySpecificity[i].guard = nil
-		original.rulesBySpecificity[i].span = nil
-		original.rulesBySpecificity[i].searchAnchors = nil
-	}
-	clear(original.anchorRuleIndexes)
+	clearNarrowing(original)
 	for _, seed := range []string{
 		"", `login   (user,"hunter")`, "passw\nlogin   (user,\"hunter\")",
 		`login(user,"hunter") log_in    (user,"othersecret")`, "paſſword=secret", "\xffpassw=other",
@@ -219,11 +215,7 @@ func TestLiteralWindowsPreserveEligibility(t *testing.T) {
 			cfg := &config.Config{Rules: []config.Rule{{ID: "context", Regex: `\b(re_[a-z0-9]{8})\b`, Keywords: []string{"resend"}}}}
 			narrowed := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2))
 			original := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(2))
-			for i := range original.rulesBySpecificity {
-				original.rulesBySpecificity[i].span = nil
-				original.rulesBySpecificity[i].searchAnchors = nil
-			}
-			clear(original.anchorRuleIndexes)
+			clearNarrowing(original)
 			require.Equal(t, []string{"re_"}, narrowed.rulesBySpecificity[0].searchAnchors)
 			filler := strings.Repeat("ordinary text\n", 200)
 			for _, tc := range []struct {

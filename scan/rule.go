@@ -16,8 +16,13 @@ import (
 type compiledRule struct {
 	hash           string
 	guard          keywordGuard
+	anchorGuard    *contextGuard
+	literalGuard   *literalGuard
 	span           *regexspan.Plan
 	searchAnchors  []string
+	requiredByte   byte
+	requiredExact  []string
+	requiredFolded []string
 	rule           config.Rule
 	regex          *regexp.Regexp
 	path           *regexp.Regexp

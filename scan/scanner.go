@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/bits"
 	"regexp/syntax"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -17,17 +18,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/semaphore"
-
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/ahocorasick"
+	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
 	"github.com/betterleaks/betterleaks/v2/internal/contextwindow"
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/ownedsource"
 	"github.com/betterleaks/betterleaks/v2/internal/regexspan"
 	"github.com/betterleaks/betterleaks/v2/internal/ruletiming"
 	"github.com/betterleaks/betterleaks/v2/internal/tokenizer"
@@ -50,12 +51,15 @@ func logTrace(logger *slog.Logger, msg string, args ...any) {
 	logger.Log(context.Background(), levelTrace, msg, args...)
 }
 
+const maxRetainedLineOffsets = 2048
+
 type ruleCandidates struct {
 	// Indexes match rulesBySpecificity, preserving rule order without building
 	// a map and sorted slice for every fragment and decode pass.
 	marked      []uint64
 	windows     []regexspan.Windows
 	usedWindows []int
+	lineOffsets []int
 }
 
 func (c *ruleCandidates) mark(index int) {
@@ -88,6 +92,83 @@ func (c *ruleCandidates) reset() {
 		c.windows[i].Reset()
 	}
 	c.usedWindows = c.usedWindows[:0]
+	if cap(c.lineOffsets) > maxRetainedLineOffsets {
+		c.lineOffsets = nil
+	}
+}
+
+// fastSem is a counting semaphore with a lock-free atomic fast path.
+type fastSem struct {
+	avail   atomic.Int64
+	waiters atomic.Int64
+	mu      sync.Mutex
+	waitCh  chan struct{}
+}
+
+func newFastSem(n int) *fastSem {
+	s := new(fastSem)
+	s.avail.Store(int64(n))
+	return s
+}
+
+func (s *fastSem) tryAcquire() bool {
+	for {
+		cur := s.avail.Load()
+		if cur <= 0 {
+			return false
+		}
+		if s.avail.CompareAndSwap(cur, cur-1) {
+			return true
+		}
+	}
+}
+
+func (s *fastSem) Acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.tryAcquire() {
+		return nil
+	}
+	s.waiters.Add(1)
+	defer s.waiters.Add(-1)
+	for {
+		s.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		if s.tryAcquire() {
+			s.mu.Unlock()
+			return nil
+		}
+		ch := s.waitCh
+		if ch == nil {
+			ch = make(chan struct{})
+			s.waitCh = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+			if s.tryAcquire() {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (s *fastSem) Release() {
+	s.avail.Add(1)
+	if s.waiters.Load() > 0 {
+		s.mu.Lock()
+		if s.waitCh != nil {
+			close(s.waitCh)
+			s.waitCh = nil
+		}
+		s.mu.Unlock()
+	}
 }
 
 // Scanner is an immutable rule engine with thread-safe lazy regex compilation. A
@@ -102,7 +183,7 @@ type Scanner struct {
 	minimumConfidence   string
 	allowSignatures     []string
 	workers             int
-	workerSlots         *semaphore.Weighted
+	workerSlots         *fastSem
 	logger              *slog.Logger
 
 	keywordMatcher *ahocorasick.Matcher
@@ -174,6 +255,11 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 	anchorToRuleIndexes := make(map[string][]int)
 	noKeywordIndexes := make([]int, 0)
 	for ruleIndex, rule := range rulesBySpecificity {
+		// Component-only rules never run via top-level keyword/no-keyword
+		// dispatch; processComponents invokes them directly by ruleIndex.
+		if rule.rule.SkipReport {
+			continue
+		}
 		if len(rule.rule.Keywords) == 0 {
 			noKeywordIndexes = append(noKeywordIndexes, ruleIndex)
 			continue
@@ -204,9 +290,20 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 	sort.Strings(keywords)
 	keywordRuleIndexes := make([][]int, len(keywords))
 	anchorRuleIndexes := make([][]int, len(keywords))
+	patternIDForWord := make(map[string]int, len(keywords))
 	for patternID, keyword := range keywords {
 		keywordRuleIndexes[patternID] = keywordToRuleIndexes[keyword]
 		anchorRuleIndexes[patternID] = anchorToRuleIndexes[keyword]
+		patternIDForWord[keyword] = patternID
+	}
+	for i := range rulesBySpecificity {
+		rule := &rulesBySpecificity[i]
+		if cg, ok := rule.guard.(*contextGuard); ok {
+			cg.bindPatterns(patternIDForWord)
+		}
+		if rule.anchorGuard != nil {
+			rule.anchorGuard.bindPatterns(patternIDForWord)
+		}
 	}
 	s := &Scanner{
 		maxDecodeDepth:     settings.maxDecodeDepth,
@@ -215,7 +312,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		minimumConfidence:  settings.minimumConfidence,
 		allowSignatures:    settings.allowSignatures,
 		workers:            settings.workers,
-		workerSlots:        semaphore.NewWeighted(int64(settings.workers)),
+		workerSlots:        newFastSem(settings.workers),
 		logger:             logging.OrDiscard(settings.logger),
 		keywordMatcher:     ahocorasick.Compile(keywords, true),
 		exprRuntime:        exprRuntime,
@@ -362,23 +459,21 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 	// then publish its entire fragment without blocking on a handler, including
 	// handlers that start another scan on this Scanner. The reservations also
 	// bound queued and in-flight fragments when a consumer is slow.
-	resultSlots := make(chan struct{}, s.workers)
+	resultSlots := newFastSem(s.workers)
 	defer func() {
 		cancel()
 		for range resultsCh {
-			<-resultSlots
+			resultSlots.Release()
 		}
 		state.summary.BytesInspected = state.bytes.Load()
 		summary = state.summary
 	}()
 
 	reserveResult := func() error {
-		select {
-		case <-runCtx.Done():
+		if err := resultSlots.Acquire(runCtx); err != nil {
 			return errStopScan
-		case resultSlots <- struct{}{}:
-			return nil
 		}
+		return nil
 	}
 	emitError := func(err error) error {
 		if reserveErr := reserveResult(); reserveErr != nil {
@@ -387,42 +482,153 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 		resultsCh <- fragmentResult{err: err}
 		return nil
 	}
+	type detectionJob struct {
+		fragment sources.Fragment
+		ownedBuf *[]byte
+	}
+	const inlineFragmentThreshold = 8192
+
 	go func() {
 		defer close(resultsCh)
 
-		var workers sync.WaitGroup
-		sourceErr := source.Fragments(runCtx, func(fragment sources.Fragment, fragmentErr error) error {
+		var (
+			workers           sync.WaitGroup
+			spawnMu           sync.Mutex
+			workersSpawned    atomic.Int32
+			idleWorkers       atomic.Int32
+			activeDispatchers atomic.Int32
+			multiProducer     atomic.Bool
+		)
+		jobsCh := make(chan detectionJob, s.workers)
+		// Bound simultaneously queued large pooled buffers to avoid retaining
+		// 4*GOMAXPROCS x 125 KB buffers in flight on fast sequential reads.
+		ownedSlots := newFastSem(min(s.workers, max(2*runtime.GOMAXPROCS(0), 2)))
+
+		runJob := func(job detectionJob, candidates *ruleCandidates) {
+			state.bytes.Add(uint64(len(job.fragment.Raw)))
+			findings, err := s.detectWithScratch(runCtx, job.fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
+			if job.ownedBuf != nil {
+				chunkpool.Put(job.ownedBuf)
+				ownedSlots.Release()
+			}
+			if cap(candidates.lineOffsets) > maxRetainedLineOffsets {
+				candidates.lineOffsets = nil
+			}
+			s.workerSlots.Release()
+			if len(findings) == 0 && err == nil {
+				// An empty fragment result needs no handler or consumer wakeup.
+				resultSlots.Release()
+				return
+			}
+			resultsCh <- fragmentResult{findings: findings, err: err, fatal: err != nil}
+		}
+
+		spawnWorker := func() {
+			workers.Go(func() {
+				candidates := s.candidatePool.Get().(*ruleCandidates)
+				defer func() {
+					candidates.reset()
+					s.candidatePool.Put(candidates)
+				}()
+				for {
+					idleWorkers.Add(1)
+					job, ok := <-jobsCh
+					idleWorkers.Add(-1)
+					if !ok {
+						return
+					}
+					runJob(job, candidates)
+				}
+			})
+		}
+
+		dispatch := func(fragment sources.Fragment, ownedBuf *[]byte, fragmentErr error) error {
+			if activeDispatchers.Add(1) >= 2 {
+				multiProducer.Store(true)
+			}
+			defer activeDispatchers.Add(-1)
+
 			if fragmentErr != nil {
+				chunkpool.Put(ownedBuf)
 				if isPipelineStop(fragmentErr) {
 					return errStopScan
 				}
 				return emitError(fragmentErr)
 			}
 			if len(fragment.Raw) == 0 && fragment.Attr(sources.AttrPath) == "" {
+				chunkpool.Put(ownedBuf)
 				return nil
 			}
+			if ownedBuf != nil {
+				if err := ownedSlots.Acquire(runCtx); err != nil {
+					chunkpool.Put(ownedBuf)
+					return errStopScan
+				}
+			}
 			if err := reserveResult(); err != nil {
+				if ownedBuf != nil {
+					chunkpool.Put(ownedBuf)
+					ownedSlots.Release()
+				}
 				return err
 			}
-			// Acquire before starting a goroutine so concurrent scans do not
-			// create their own pools of idle detection workers.
-			if err := s.workerSlots.Acquire(runCtx, 1); err != nil {
-				<-resultSlots
+			// Acquire before dispatching so concurrent scans share the global
+			// worker cap without creating idle pools for tiny scans.
+			if err := s.workerSlots.Acquire(runCtx); err != nil {
+				resultSlots.Release()
+				if ownedBuf != nil {
+					chunkpool.Put(ownedBuf)
+					ownedSlots.Release()
+				}
 				return err
 			}
-			workers.Go(func() {
+			// Concurrent sources (such as git commit workers or filesystem
+			// readers) already saturate cores; run small unowned fragments
+			// inline to avoid channel and scheduler contention on millions of
+			// tiny diff hunks and small files.
+			if ownedBuf == nil && len(fragment.Raw) <= inlineFragmentThreshold && multiProducer.Load() {
+				candidates := s.candidatePool.Get().(*ruleCandidates)
 				state.bytes.Add(uint64(len(fragment.Raw)))
-				findings, err := s.detect(runCtx, fragment, state.ruleTimings, nil)
-				s.workerSlots.Release(1)
+				findings, err := s.detectWithScratch(runCtx, fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
+				candidates.reset()
+				s.candidatePool.Put(candidates)
+				s.workerSlots.Release()
 				if len(findings) == 0 && err == nil {
-					// An empty fragment result needs no handler or consumer wakeup.
-					<-resultSlots
-					return
+					resultSlots.Release()
+					return nil
 				}
 				resultsCh <- fragmentResult{findings: findings, err: err, fatal: err != nil}
-			})
+				return nil
+			}
+			// jobsCh has capacity s.workers and we hold a resultSlot, so send
+			// never blocks. Spawn a persistent worker only when none are idle.
+			jobsCh <- detectionJob{fragment: fragment, ownedBuf: ownedBuf}
+			if int(workersSpawned.Load()) < s.workers {
+				if idle := int(idleWorkers.Load()); idle == 0 || len(jobsCh) > idle {
+					spawnMu.Lock()
+					if int(workersSpawned.Load()) < s.workers {
+						workersSpawned.Add(1)
+						spawnWorker()
+					}
+					spawnMu.Unlock()
+				}
+			}
 			return nil
-		})
+		}
+
+		// Exact-type opt-in: only built-in concrete sources registered with
+		// ownedsource transfer pooled buffers directly to Scanner.run.
+		// External sources and decorators (including struct-embedding
+		// decorators) always fall through to source.Fragments.
+		var sourceErr error
+		if runOwned := ownedsource.Lookup(source); runOwned != nil {
+			sourceErr = runOwned(runCtx, source, dispatch)
+		} else {
+			sourceErr = source.Fragments(runCtx, func(fragment sources.Fragment, fragmentErr error) error {
+				return dispatch(fragment, nil, fragmentErr)
+			})
+		}
+		close(jobsCh)
 		workers.Wait()
 
 		if sourceErr != nil && !isPipelineStop(sourceErr) {
@@ -431,7 +637,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 	}()
 
 	for result := range resultsCh {
-		<-resultSlots
+		resultSlots.Release()
 		if !result.fatal && isPipelineStop(result.err) {
 			continue
 		}
@@ -513,10 +719,10 @@ func (s *Scanner) ScanString(content string) []report.Finding {
 }
 
 func (s *Scanner) detectFragment(ctx context.Context, fragment sources.Fragment) []report.Finding {
-	if err := s.workerSlots.Acquire(ctx, 1); err != nil {
+	if err := s.workerSlots.Acquire(ctx); err != nil {
 		return nil
 	}
-	defer s.workerSlots.Release(1)
+	defer s.workerSlots.Release()
 	findings, err := s.detect(ctx, fragment, nil, nil)
 	if err != nil {
 		s.logger.Error("could not scan fragment", "error", err)
@@ -525,17 +731,39 @@ func (s *Scanner) detectFragment(ctx context.Context, fragment sources.Fragment)
 }
 
 func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector) ([]report.Finding, error) {
+	candidates := s.candidatePool.Get().(*ruleCandidates)
+	defer func() {
+		candidates.reset()
+		s.candidatePool.Put(candidates)
+	}()
+	return s.detectWithScratch(ctx, fragment, ruleTimings, values, candidates, nil)
+}
+
+func (s *Scanner) detectWithScratch(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector, candidates *ruleCandidates, lineOffsetsBuf *[]int) ([]report.Finding, error) {
 	// Ensure default fields are properly set
 	fragment.SetDefaults()
 
 	detection := detectionState{values: values}
+	if lineOffsetsBuf != nil {
+		detection.lineOffsetsBuf = *lineOffsetsBuf
+	}
 
-	findings := []report.Finding{}
-	priorFindings := &findingIndex{}
+	var findings []report.Finding
+	var priorFindings findingIndex
 
 	// setup variables to handle different decoding passes
 	currentRaw := fragment.Raw
-	encodedSegments := []*codec.EncodedSegment{}
+	var encodedSegments []*codec.EncodedSegment
+	var decodeBufs [4]*[]byte
+	var extraDecodeBufs []*[]byte
+	defer func() {
+		for i := range decodeBufs {
+			chunkpool.Put(decodeBufs[i])
+		}
+		for _, b := range extraDecodeBufs {
+			chunkpool.Put(b)
+		}
+	}()
 	currentDecodeDepth := 0
 	var detectionErr error
 
@@ -545,12 +773,17 @@ ScanLoop:
 		case <-ctx.Done():
 			break ScanLoop
 		default:
-			candidates := s.candidatePool.Get().(*ruleCandidates)
 			// Keywords select rules; guards reject hits no match could use.
 			// Keep every eligible location for merging conservative search windows.
 			s.keywordMatcher.Visit(currentRaw, func(patternID, start, end int) bool {
 				for _, ruleIndex := range s.keywordRuleIndexes[patternID] {
 					rule := &s.rulesBySpecificity[ruleIndex]
+					if cg, ok := rule.guard.(*contextGuard); ok && rule.searchAnchors == nil {
+						if cg.addWindows(patternID, currentRaw, start, end, candidates, ruleIndex, rule.span) {
+							candidates.mark(ruleIndex)
+						}
+						continue
+					}
 					if rule.guard == nil || rule.guard.possible(currentRaw, start, end) {
 						candidates.mark(ruleIndex)
 					} else if rule.guard.narrowsWindows() {
@@ -562,7 +795,12 @@ ScanLoop:
 				}
 				// Additional anchors locate matches but never admit a rule.
 				for _, ruleIndex := range s.anchorRuleIndexes[patternID] {
-					candidates.addWindow(ruleIndex, currentRaw, start, end, s.rulesBySpecificity[ruleIndex].span)
+					rule := &s.rulesBySpecificity[ruleIndex]
+					if rule.anchorGuard != nil {
+						rule.anchorGuard.addWindows(patternID, currentRaw, start, end, candidates, ruleIndex, rule.span)
+					} else {
+						candidates.addWindow(ruleIndex, currentRaw, start, end, rule.span)
+					}
 				}
 				return true
 			})
@@ -586,7 +824,6 @@ ScanLoop:
 				select {
 				case <-ctx.Done():
 					candidates.reset()
-					s.candidatePool.Put(candidates)
 					break ScanLoop
 				default:
 					if values != nil {
@@ -606,7 +843,7 @@ ScanLoop:
 						continue
 					}
 					detection.spans = candidates.windows[ruleIndex].Spans
-					ruleFindings, err := s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, priorFindings, &detection)
+					ruleFindings, err := s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, &priorFindings, &detection)
 					if err != nil {
 						detectionErr = err
 						break RulesLoop
@@ -639,9 +876,8 @@ ScanLoop:
 					}
 				}
 			}
-			// Pool entries must be blank because later scans may run on any goroutine.
+			// Reset candidates before the next decode pass or fragment.
 			candidates.reset()
-			s.candidatePool.Put(candidates)
 			if detectionErr != nil {
 				break ScanLoop
 			}
@@ -657,19 +893,41 @@ ScanLoop:
 				break ScanLoop
 			}
 
-			// decode the currentRaw for the next pass
-			currentRaw, encodedSegments = codec.Decode(currentRaw, encodedSegments)
-
-			// stop the loop when there's nothing else to decode
+			// Decode currentRaw for the next pass. Only borrow a pooled 125 KB
+			// buffer when encoded segments are found and the decoded output is
+			// large enough to justify pooling.
+			var decodeBuf *[]byte
+			var decodedSlice []byte
+			currentRaw, encodedSegments, decodedSlice = codec.DecodeInto(currentRaw, encodedSegments, func(size int) []byte {
+				if size >= 8192 && size <= chunkpool.BufferSize+chunkpool.MaxPeekSize {
+					decodeBuf = chunkpool.Get()
+					return *decodeBuf
+				}
+				return nil
+			})
 			if len(encodedSegments) == 0 {
+				chunkpool.Put(decodeBuf)
 				break ScanLoop
+			}
+			// Keep decodeBuf alive until detachFindingText runs on exit.
+			if decodeBuf != nil {
+				*decodeBuf = decodedSlice
+				slot := currentDecodeDepth - 1
+				if slot < len(decodeBufs) {
+					decodeBufs[slot] = decodeBuf
+				} else {
+					extraDecodeBufs = append(extraDecodeBufs, decodeBuf)
+				}
 			}
 		}
 	}
-	if values != nil {
+	if lineOffsetsBuf != nil {
+		*lineOffsetsBuf = detection.lineOffsetsBuf
+	}
+	if values != nil || len(findings) == 0 {
 		return nil, detectionErr
 	}
-	findings = s.filterIndexed(findings, priorFindings)
+	findings = s.filterIndexed(findings, &priorFindings)
 	detachFindingText(findings)
 	return findings, detectionErr
 }
@@ -719,11 +977,12 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values      *spanCollector
-	higherSpans []Span
-	spans       []regexspan.Span
-	component   bool
-	lineOffsets []int
+	values         *spanCollector
+	higherSpans    []Span
+	spans          []regexspan.Span
+	component      bool
+	lineOffsets    []int
+	lineOffsetsBuf []int
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -775,6 +1034,23 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			}
 			if compiled.span == nil {
 				compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
+			}
+			if len(compiled.searchAnchors) > 0 {
+				compiled.anchorGuard = inferContextGuard(parsed, compiled.searchAnchors)
+			}
+			if compiled.span != nil && !rule.SkipReport {
+				compiled.requiredByte = compiled.span.RequiredByte
+				compiled.requiredExact = compiled.span.RequiredExact
+				compiled.requiredFolded = compiled.span.RequiredFolded
+			} else {
+				var req regexspan.Plan
+				regexspan.PopulateRequirements(&req, parsed, nil)
+				compiled.requiredByte = req.RequiredByte
+				compiled.requiredExact = req.RequiredExact
+				compiled.requiredFolded = req.RequiredFolded
+			}
+			if compiled.span == nil {
+				compiled.literalGuard = inferLiteralGuard(parsed)
 			}
 			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
 			if err != nil {
@@ -862,10 +1138,23 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	}
 
 	var matches [][]int
-	find := func(raw string) ([][]int, error) {
-		if r.span != nil && r.span.RequiredByte != 0 && strings.IndexByte(raw, r.span.RequiredByte) < 0 {
-			return nil, nil
+	hasRequirements := func(raw string) bool {
+		if r.requiredByte != 0 && strings.IndexByte(raw, r.requiredByte) < 0 {
+			return false
 		}
+		for _, lit := range r.requiredExact {
+			if !strings.Contains(raw, lit) {
+				return false
+			}
+		}
+		for _, lit := range r.requiredFolded {
+			if !regexspan.ContainsFoldASCII(raw, lit) {
+				return false
+			}
+		}
+		return true
+	}
+	findRegex := func(raw string) ([][]int, error) {
 		if err := r.regex.Compile(); err != nil {
 			return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
 		}
@@ -878,15 +1167,41 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 		return r.regex.FindAllStringIndex(raw, -1), nil
 	}
-	if len(state.spans) == 0 {
+	spans := state.spans
+	var localWindows regexspan.Windows
+	if len(spans) == 0 {
+		if !hasRequirements(currentRaw) {
+			return findings, nil
+		}
+		if r.literalGuard != nil {
+			if r.literalGuard.plan != nil {
+				r.literalGuard.collectWindows(currentRaw, &localWindows)
+				if len(localWindows.Spans) == 0 {
+					return findings, nil
+				}
+				spans = localWindows.Spans
+			} else if !r.literalGuard.possible(currentRaw) {
+				return findings, nil
+			}
+		}
+	}
+	if len(spans) == 0 {
 		var err error
-		matches, err = find(currentRaw)
+		matches, err = findRegex(currentRaw)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		for _, span := range state.spans {
-			part, err := find(currentRaw[span.Start:span.End])
+		skipUnchanged := len(encodedSegments) > 0 && len(r.components) == 0 && !state.component
+		for _, span := range spans {
+			if skipUnchanged && len(codec.SegmentsWithDecodedOverlap(encodedSegments, span.Start, span.End)) == 0 {
+				continue
+			}
+			seg := currentRaw[span.Start:span.End]
+			if !hasRequirements(seg) {
+				continue
+			}
+			part, err := findRegex(seg)
 			if err != nil {
 				return nil, err
 			}
@@ -979,7 +1294,8 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		// Locations describe the full match even when ValueGroup extracts
 		// a smaller value from it.
 		if state.lineOffsets == nil {
-			state.lineOffsets = computeLineOffsets(fragment.Raw)
+			state.lineOffsets = appendLineOffsets(state.lineOffsetsBuf, fragment.Raw)
+			state.lineOffsetsBuf = state.lineOffsets
 		}
 
 		loc := location(state.lineOffsets, fragment.Raw, matchIndex)
@@ -1071,28 +1387,36 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		var filterAttributes map[string]string
 		if hasGlobalFilter || hasRuleFilter {
 			filterAttributes = exprAttributes(finding)
-			findingMap = make(map[string]any, 12)
-			for key, value := range exprFinding(finding) {
-				findingMap[key] = value
-			}
-			findingMap["captures"] = finding.Match.Captures
-			findingMap["entropy"] = strconv.FormatFloat(shannonEntropy(finding.Match.Value), 'g', -1, 64)
-			findingMap["fragment_raw"] = currentRaw
-			findingMap["match_start_idx"] = filterMatchStartIdx
-			findingMap["match_end_idx"] = filterMatchEndIdx
-			findingMap["match_line_start_idx"] = 0
-			findingMap["match_line_end_idx"] = len(currentRaw)
-			if newline := strings.LastIndexAny(currentRaw[:filterMatchStartIdx], "\r\n"); newline >= 0 {
-				findingMap["match_line_start_idx"] = newline + 1
-			}
-			if newline := strings.IndexAny(currentRaw[filterMatchEndIdx:], "\r\n"); newline >= 0 {
-				findingMap["match_line_end_idx"] = filterMatchEndIdx + newline
-			}
+			line := finding.Match.Line
 			// For decoded segments, currentLine carries the decoded line text
 			// (via codec.CurrentLine). The old checkFindingAllowed used this for
 			// regexTarget="line". Preserve that behaviour in the Expr path.
 			if currentLine != "" {
-				findingMap["line"] = currentLine
+				line = currentLine
+			}
+			lineStartIdx := 0
+			if nl := lastIndexCRLF(currentRaw[:filterMatchStartIdx]); nl >= 0 {
+				lineStartIdx = nl + 1
+			}
+			lineEndIdx := len(currentRaw)
+			if nl := indexCRLF(currentRaw[filterMatchEndIdx:]); nl >= 0 {
+				lineEndIdx = filterMatchEndIdx + nl
+			}
+			findingMap = map[string]any{
+				"secret":               finding.Match.Value,
+				"match":                finding.Match.Full,
+				"line":                 line,
+				"rule_id":              finding.RuleID,
+				"description":          finding.Description,
+				"confidence":           finding.Confidence,
+				"context":              finding.Match.Context,
+				"captures":             finding.Match.Captures,
+				"entropy":              strconv.FormatFloat(shannonEntropy(finding.Match.Value), 'g', -1, 64),
+				"fragment_raw":         currentRaw,
+				"match_start_idx":      filterMatchStartIdx,
+				"match_end_idx":        filterMatchEndIdx,
+				"match_line_start_idx": lineStartIdx,
+				"match_line_end_idx":   lineEndIdx,
 			}
 		}
 		// Global filter: Expr path (attributes + finding).
