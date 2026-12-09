@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ func TestFileBrotliCompression(t *testing.T) {
 	}{
 		{"plain.txt.br", []byte(content)},
 		{"archive.tar.br", archive.Bytes()},
+		// The inner tar header identifies the stream without a .br name.
+		{"download", archive.Bytes()},
 	} {
 		var compressed bytes.Buffer
 		w, err := (archives.Brotli{}).OpenWriter(&compressed)
@@ -38,6 +41,9 @@ func TestFileBrotliCompression(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, w.Close())
 		for _, detect := range []bool{false, true} {
+			if !detect && !strings.HasSuffix(tc.name, ".br") {
+				continue
+			}
 			mode := "directory"
 			if detect {
 				mode = "container"
@@ -51,6 +57,39 @@ func TestFileBrotliCompression(t *testing.T) {
 					return nil
 				}))
 				require.Equal(t, []string{content}, fragments)
+			})
+		}
+	}
+}
+
+func TestFileDetectArchiveBrotliGuess(t *testing.T) {
+	// Binary data that mholt/archives identifies as brotli by content, though
+	// it was never compressed. Decoding it yields garbage and then
+	// io.ErrUnexpectedEOF, hiding the plain text that follows.
+	header := []byte{
+		0x04, 0x00, 0x47, 0x20, 0x45, 0x00, 0x05, 0x10, 0x4d, 0x0a, 0x4c, 0x0c,
+		0x47, 0x54, 0x80, 0x00, 0x41, 0x06, 0x00, 0x7f, 0x06, 0x03, 0x00, 0x07,
+		0x45, 0x04, 0x2b, 0x40, 0x06, 0x54, 0x54, 0x30, 0xff, 0x00, 0x00, 0x00,
+		0x2b, 0x40, 0x01, 0x00, 0x54, 0x0c, 0x4c, 0x54, 0x54, 0x01, 0x0b,
+	}
+	content := append(header, "\nTOKEN=plaintext-secret-value\n"...)
+	format, _, err := archives.Identify(t.Context(), "", bytes.NewReader(content))
+	require.NoError(t, err)
+	require.IsType(t, archives.Brotli{}, format, "fixture no longer looks like brotli")
+
+	for _, name := range []string{"Mogadishu", "notes.txt"} {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/strict=%t", name, strict), func(t *testing.T) {
+				s := File{Path: name, Content: bytes.NewReader(content), MaxArchiveDepth: 8, DetectArchive: true, StrictArchives: strict}
+				var output strings.Builder
+				require.NoError(t, s.Fragments(t.Context(), func(f sources.Fragment, err error) error {
+					if err != nil {
+						return err
+					}
+					output.WriteString(f.Raw)
+					return nil
+				}))
+				require.Contains(t, output.String(), "TOKEN=plaintext-secret-value")
 			})
 		}
 	}
