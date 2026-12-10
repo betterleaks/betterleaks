@@ -16,6 +16,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/analyze"
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
+	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
@@ -25,14 +26,36 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/prefilter"
 	"github.com/betterleaks/betterleaks/v2/version"
+	"golang.org/x/term"
 )
 
-var banner = fmt.Sprintf(`
- + ○
-   ▾
- betterleaks %s
+const (
+	bannerIndent = "  "
+	plainLogo    = bannerIndent + "+ ○\n" + bannerIndent + "  ▾"
+)
 
-`, version.Version)
+func isTerminalWriter(w io.Writer) bool {
+	file, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+func printBanner(w io.Writer, noColor bool) {
+	logo := plainLogo
+	if !noColor && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb" && isTerminalWriter(w) {
+		// Eight columns by four rows approximate a square in a typical terminal font.
+		const tile = "\x1b[1;38;2;255;255;255;48;2;15;89;132m"
+		const reset = "\x1b[0m"
+		rows := []string{
+			"        ",
+			"  +  ○  ",
+			"     ▾  ",
+			"        ",
+		}
+		const rowStart = bannerIndent + tile
+		logo = rowStart + strings.Join(rows, reset+"\n"+rowStart) + reset
+	}
+	_, _ = fmt.Fprintf(w, "\n%s\n\n%sbetterleaks %s\n\n", logo, bannerIndent, version.Version)
+}
 
 const configDescription = `config file path
 order of precedence:
@@ -63,6 +86,7 @@ type CLI struct {
 	HuggingFace HuggingFaceCmd `cmd:"" name:"huggingface" aliases:"hf" help:"Scan Hugging Face repositories and community resources for secrets."`
 	S3          S3Cmd          `cmd:"" name:"s3" help:"Scan an S3 or S3-compatible bucket for secrets."`
 	Container   ContainerCmd   `cmd:"" name:"container" aliases:"docker" help:"Scan container images, every platform, historical layers, and metadata."`
+	Redact      RedactCmd      `cmd:"" help:"Redact detected secrets from a file or stdin."`
 	Stdin       StdinCmd       `cmd:"" help:"Detect secrets from stdin."`
 	Fingerprint FingerprintCmd `cmd:"" help:"Generate a value fingerprint from stdin (SHA-256, or HMAC-SHA-256 with a key)."`
 	Validate    ValidateCmd    `cmd:"" help:"Validate a known secret without running detection."`
@@ -180,7 +204,7 @@ var bannerPrinted bool
 
 func initConfig(runtime *commandRuntime, globals *GlobalFlags, flags *ScanFlags) *config.Config {
 	if !flags.NoBanner && !flags.Silent && !bannerPrinted {
-		_, _ = fmt.Fprint(runtime.stderr, banner)
+		printBanner(runtime.stderr, globals.NoColor)
 		bannerPrinted = true
 	}
 	runtime.Logger().Debug("using regex engine", "version", runtime.regexEngine().Version())
@@ -190,7 +214,7 @@ func initConfig(runtime *commandRuntime, globals *GlobalFlags, flags *ScanFlags)
 	}
 	runtime.Logger().Debug("using config", "source", resolved.source)
 	// Apply rule selection once, before any target constructs its engines.
-	if err := applyRuleSelection(runtime.Logger(), flags, resolved.cfg); err != nil {
+	if err := applyRuleSelection(runtime.Logger(), flags.IsolateRule, flags.DisableRule, resolved.cfg); err != nil {
 		runtime.fatal("unable to apply rule selection", "error", err)
 	}
 	return resolved.cfg
@@ -253,8 +277,22 @@ func runCLIWithErrorHandling(args []string, runtime *commandRuntime) error {
 		return nil
 	}
 
+	// Redact is a Unix filter. Keep errors off stdout (Kong's UsageOnError
+	// writes help to stdout) and exit 2 on CLI, config, or runtime errors.
 	var parseErr *kong.ParseError
-	if !errors.As(err, &parseErr) {
+	isRedact := errors.As(err, &parseErr) && parseErr.Context != nil &&
+		parseErr.Context.Selected() != nil && parseErr.Context.Selected().Name == "redact"
+	if !isRedact {
+		routed := parser.commandFirstArgs(parser.Model.Node, args)
+		isRedact = len(routed) > 0 && routed[0] == "redact"
+	}
+	if isRedact {
+		fmt.Fprintln(runtime.stderr, "redact:", err)
+		runtime.exit(2)
+		return nil
+	}
+
+	if parseErr == nil {
 		return err
 	}
 	if strings.Contains(err.Error(), "unknown flag") {
@@ -293,8 +331,9 @@ func newCLIParser(cli *CLI, runtime *commandRuntime) (*cliParser, error) {
 		kong.Name("betterleaks"),
 		kong.Description("Betterleaks scans code, past or present, for secrets"),
 		kong.Vars{
-			"config_help":     configDescription,
-			"analyze_workers": strconv.Itoa(defaultAnalyzeWorkers),
+			"max_decode_depth": strconv.Itoa(limits.DefaultDecodeDepth),
+			"config_help":      configDescription,
+			"analyze_workers":  strconv.Itoa(defaultAnalyzeWorkers),
 		},
 		kong.Writers(runtime.stdout, runtime.stderr),
 		kong.Exit(runtime.exit),

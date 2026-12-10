@@ -10,7 +10,7 @@ func TestSDKDoesNotImportWASMBackend(t *testing.T) {
 	// Inspect production imports, not test imports: engine parity tests opt into
 	// RE2, while SDK users must be able to build without its WASM runtime.
 	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{.ImportPath}}",
-		".", "../analyze", "../pipeline", "../sources/prefilter")
+		".", "../analyze", "../pipeline", "../redact", "../sources/prefilter")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("list SDK dependencies: %v\n%s", err, output)
@@ -28,7 +28,7 @@ func TestSDKDoesNotImportSourceImplementations(t *testing.T) {
 	// Include Reader's package and the pipeline/prefilter entry points: making
 	// ScanString lightweight must also work for callers scanning their own streams.
 	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{.ImportPath}}",
-		".", "../report", "../analyze", "../pipeline", "../sources", "../sources/prefilter", "../scm")
+		".", "../report", "../analyze", "../pipeline", "../redact", "../sources", "../sources/prefilter", "../scm")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("list SDK dependencies: %v\n%s", err, output)

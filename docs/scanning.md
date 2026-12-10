@@ -363,8 +363,8 @@ report is finalized with the findings emitted before cancellation, including
 the closing delimiters required for valid JSON. Abrupt termination may prevent
 finalization; JSONL findings already written remain independently readable.
 
-`--silent` suppresses terminal findings and the banner. An explicit report is
-still written. Use `--no-banner` when only the banner should be hidden.
+`-s` / `--silent` hides terminal findings and the banner. The scan summary and
+explicit reports are still written. Use `--no-banner` to hide just the banner.
 
 ---
 
@@ -2122,6 +2122,85 @@ kubectl get secret app -o yaml | betterleaks stdin --set-attr path=k8s/app-secre
 repeated. A `path` attribute becomes the finding's `location.path` and is checked
 by `prefilter` and `filter` expressions like a file path; other keys appear under
 `attributes`. Values are literal, so commas are not separators.
+
+---
+
+## `redact`
+
+`betterleaks redact [file]` acts as a Unix filter: it reads a file or stdin
+(use `-` for explicit stdin) and writes redacted text to stdout.
+
+```sh
+# Redact a file using the default config
+betterleaks redact session.txt > safe.txt
+
+# Stream live line-oriented logs without waiting for a full chunk
+tail -f app.log | betterleaks redact --line-buffered
+
+# Limit line-buffered redaction to four concurrent workers
+betterleaks redact --line-buffered -j 4 session.jsonl > safe.jsonl
+
+# Buffer the full input to match multiline secrets across chunk boundaries
+producer | betterleaks redact --whole
+
+# Give repeated occurrences of the same secret the same placeholder
+producer | betterleaks redact --replacement='[REDACTED_{n}]'
+
+# Customize replacement text, confidence threshold, rules, and attributes
+producer | betterleaks redact \
+  --confidence=medium \
+  --replacement='***' \
+  --disable-rule generic-password \
+  --set-attr path=app.log
+```
+
+### Streaming modes
+
+`-j N` or `--jobs N` sets detection concurrency. Omitting the flag or passing
+`-j 0` uses the scanner default of `4 * GOMAXPROCS`. Use `-j 1` to scan serially.
+
+- **Default (chunked):** reads the same fragments as `betterleaks stdin`, scans
+  them in parallel, and writes them in input order.
+  A secret split across a fragment boundary can be missed,
+  and a streaming error can leave an already sanitized prefix on stdout.
+- **`--line-buffered`** scans each line independently, one line per worker.
+  It writes each redacted line as soon as preceding lines have been written,
+  even while stdin is open. EOF flushes a final line without a newline.
+  Secrets that span line boundaries can be missed in this mode.
+- **`--whole`** buffers the complete input until EOF before redacting, matching
+  multiline secrets across all read boundaries. Cannot be combined with
+  `--line-buffered`.
+
+### Semantics and exit codes
+
+- The default placeholder is `[REDACTED]`. A `{n}` in the replacement assigns
+  each distinct secret a number starting at 1, in order of first appearance
+  in the output. For example, values A, B, A produce `[REDACTED_1]`,
+  `[REDACTED_2]`, `[REDACTED_1]` with the template above. A plaintext secret
+  and an encoded copy share a number. If several different secrets occupy one
+  encoded segment, the segment gets one placeholder based on its original bytes.
+  Numbering spans the entire CLI run. In Go, pass the template to
+  `redact.WithReplacement`. Each message or stream call starts at 1 and keeps
+  one lookup entry per distinct replacement for the duration of that call.
+- Like `betterleaks stdin`, redaction decodes up to five layers by default.
+  If a secret is found inside an encoded segment, the whole segment
+  is replaced once, even when it contains several secrets. For example,
+  `echo <base64 payload>` becomes `echo [REDACTED]`. Set `--max-decode-depth`
+  to change the limit, or use `--max-decode-depth=0` to scan only plaintext.
+- In Go, `redact.New()` also defaults to five layers. A scanner created with
+  `scan.New(cfg)` defaults to zero. Use `scan.WithMaxDecodeDepth(5)` for the
+  same decoding coverage, or set both limits explicitly with
+  `scan.WithMaxDecodeDepth(n)` and `redact.WithMaxDecodeDepth(n)`.
+- Source prefilters (`prefilter`) pass excluded inputs through unchanged rather
+  than dropping them. Named files set `attributes["path"]` automatically; use
+  `--set-attr path=...` to supply or override attributes on stdin or files.
+- Rule `path` patterns, finding `filter` expressions, `--confidence`,
+  `-dr`/`--disable-rule`, `-ir`/`--isolate-rule`, and multipart `components`
+  all apply. Both primary and matched component values are replaced.
+- Input-controlled `betterleaks:allow` and `gitleaks:allow` markers never
+  suppress redaction.
+- Successful redaction exits `0` (even when secrets were redacted). CLI,
+  configuration, filter evaluation, and I/O errors write to stderr and exit `2`.
 
 ---
 

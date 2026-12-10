@@ -2,15 +2,17 @@
 
 Find leaked credentials in text, files, and Git history. The `betterleaks` npm package includes the Betterleaks CLI and an in-process scanner for Node.js.
 
-## Install the v2 release candidate
+## Install
 
 ```sh
-npm install betterleaks@next
+npm install betterleaks
 ```
+
+Use `npm install betterleaks@next` for the release candidate, including before the first stable v2 release.
 
 npm installs the prebuilt binary for your platform through an exact-version optional dependency. Keep optional dependencies enabled. Installation works with `--ignore-scripts` and requires no compiler or Go installation.
 
-For a Node application that only needs the scanning API, install `@betterleaks/sdk@next` and import it from `"@betterleaks/sdk"`. This installs the scanner without the CLI executable. See the [SDK quickstart](https://www.npmjs.com/package/@betterleaks/sdk).
+For a Node application that only needs the scanning API, install `@betterleaks/sdk` and import it from `"@betterleaks/sdk"`. See the [SDK quickstart](https://www.npmjs.com/package/@betterleaks/sdk).
 
 ## Scan from Node.js
 

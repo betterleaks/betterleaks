@@ -1,30 +1,34 @@
 # Betterleaks
-```
- + ○
-   ▾
-```
+
+<img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
 
 Betterleaks is a configurable, fast, and thorough secrets scanner. It is maintained by the folks who made Gitleaks, including the original author.
 Check out this series of blog posts to learn how the detection engine works: 1. [Regex is all you need](https://lookingatcomputer.substack.com/p/regex-is-almost-all-you-need), 2. [Rare Not Random](https://lookingatcomputer.substack.com/p/rare-not-random), 3. [Express YourCELf](https://lookingatcomputer.substack.com/p/express-yourcelf-filtering-and-validating), 4. [Better generic secrets detection](https://www.aikido.dev/blog/better-generic-secrets-detection-non-secrets).
 
 Development is supported by
-<a href="https://www.aikido.dev"><img src="docs/aikido_log.svg" alt="Aikido Security" width="80" /></a>
+<a href="https://www.aikido.dev"><img src="docs/assets/aikido_log.svg" alt="Aikido Security" width="80" /></a>
 
 ### Notable Features
 
 | Feature | Description |
 | :--- | :--- |
-| **Simple Prioritization** | Rank by confidence, validation status, and analyzed severity scores to make triage as simple as 123. |
+| **Fast scans** | About **30× the filesystem throughput of Gitleaks** on the full benchmark directory, using scanner-reported MB/s. [See benchmarks](#benchmarks). |
 | **Secrets Validation** | Validate if a detected secret is active by making asynchronous HTTP requests directly from within the rule definition using Expr. |
 | **Secrets Analysis** | Enrich valid credentials with provider-neutral identity, account, capability, and severity information. |
 | **Secrets Revocation** | Optionally revoke secrets. |
 | **Expr-based filtering** | Write contextual rule filters that evaluate fragment (data chunks) attributes (like git author, commit message, and file path) and finding data to reduce false positives. |
 | **BPE filtering** | Filter out natural language false positives by using BPE tokenization to measure how "rare" or non-human a string is. |
-| **Fast scans** | Achieve fast performance through sane default parallelization settings, ahocorasick keyword filters, and re2. |
 | **New Sources** | Support for sources like GitHub, GitLab, Hugging Face, S3, and more. It's easy to add new sources too!   |
 | **Container Images** | Scan all platforms, historical layers, configuration, and embedded attestations, with digest provenance and deleted/overwritten path reporting. See the [container guide](docs/scanning.md#container). |
 | **Portability** | Runs on any modern OS/Arch. The small binary can be integrated in any system. |
 
+### Benchmarks
+
+The charts compare Gitleaks v8.30.1 with five Betterleaks releases on an Apple M5 using RE2. The v2 measurements use Betterleaks v2.0.0-rc.16 (`feb20f2a`).
+
+![Filesystem throughput by release. Betterleaks v2 reached 1,460.26 MB/s on the GitLab checkout and 1,158.00 MB/s on the full benchmark directory.](docs/assets/fs-throughput-v2-milestones.svg)
+
+![Git history scan time by release. Gitleaks took 315.94 seconds on GitLab and 14.42 seconds on Rails. Betterleaks v2 took 41.42 and 2.38 seconds, respectively.](docs/assets/git-scan-time-v2-milestones.svg)
 
 ### Installation
 
@@ -163,6 +167,21 @@ Use `betterleaks config show ids --revocation` to find configured support and
 `betterleaks revoke --rule <id>` to execute it. Scans never run revocation.
 See the [revocation guide](docs/config.md#explicit-credential-revocation).
 
+### Redacting text
+
+`betterleaks redact [file]` reads a file or stdin (`-`) and writes sanitized
+text to stdout, replacing detected secret values with `[REDACTED]`.
+
+```sh
+betterleaks redact session.txt > safe.txt
+tail -f app.log | betterleaks redact --line-buffered
+producer | betterleaks redact --whole
+```
+
+See the [redaction guide](docs/scanning.md#redact) for flags, streaming modes,
+and exit codes, or use the [`redact` Go package](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/redact)
+([examples/redact.go](examples/redact.go), [examples/redact_custom.go](examples/redact_custom.go)).
+
 ### Go SDK
 
 Betterleaks can also be embedded as a Go library. Scanners and analyzers are silent by
@@ -199,7 +218,7 @@ func main() {
 }
 ```
 
-See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
+See the [examples directory](examples/) for runnable SDK examples covering redaction, custom configuration, analysis, regex engines, and concurrent scanning.
 
 See the [`scan` package documentation](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/scan)
 for complete default-config and custom-config examples.

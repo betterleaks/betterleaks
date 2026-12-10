@@ -14,7 +14,7 @@ import (
 type ScanFlags struct {
 	HMACKey           *string  `group:"scanning" name:"hmac-key" placeholder:"KEY" help:"HMAC fingerprint key; overrides BETTERLEAKS_FINGERPRINT_HMAC_KEY."`
 	Jobs              int      `group:"scanning" name:"jobs" short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
-	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"5" help:"Allow recursive decoding up to this depth."`
+	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth."`
 	DisableRule       []string `group:"scanning" name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
 	IsolateRule       []string `group:"scanning" name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
 	IgnoreFile        string   `group:"scanning" name:"ignore-file" placeholder:"PATH" help:"Read value fingerprints from PATH."`
@@ -23,7 +23,7 @@ type ScanFlags struct {
 
 	Output       string     `group:"output" name:"output" short:"o" placeholder:"PATH" help:"Write findings to PATH (.json or .jsonl; use '-' for stdout)."`
 	JSONL        bool       `group:"output" name:"jsonl" help:"Print findings as JSONL."`
-	Silent       bool       `group:"output" short:"s" help:"Suppress findings and banner."`
+	Silent       bool       `group:"output" short:"s" help:"Suppress terminal findings and the banner."`
 	NoBanner     bool       `group:"output" name:"no-banner" help:"Suppress banner."`
 	Confidence   string     `group:"output" help:"Minimum confidence to include (low, medium, high)."`
 	Redact       redactFlag `group:"output" placeholder:"PERCENT" help:"Redact secrets in findings, including report files. With no value, redact 100%; otherwise specify 0..100."`

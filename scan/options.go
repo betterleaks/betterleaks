@@ -96,7 +96,8 @@ func WithWorkers(workers int) Option {
 	}}
 }
 
-// WithMaxDecodeDepth limits recursive decoding passes. Zero disables decoding.
+// WithMaxDecodeDepth limits recursive decoding passes. The default is zero,
+// which scans only the original text.
 func WithMaxDecodeDepth(depth int) Option {
 	return Option{apply: func(options *scannerOptions) error {
 		if depth < 0 {

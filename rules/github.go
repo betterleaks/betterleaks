@@ -1,6 +1,9 @@
 package rules
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
@@ -175,3 +178,217 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", "ghr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
 	},
 })
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "github-app-client-id",
+	Confidence:  "medium",
+	Description: "Detected a GitHub Client ID, used to identify New GitHub OAuth or New/Legacy GitHub App integrations.",
+	Regex:       rulebuilder.Token(`(?i)(?:Iv1\.[0-9a-f]{16}|[IO]v23[A-Za-z0-9]{16})`),
+	Keywords:    []string{"iv1.", "iv23", "ov23"},
+	SkipReport:  true,
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("shape 1", `github = "Iv1.CBA68C7Eaa57cFE2"`, `Iv1.CBA68C7Eaa57cFE2`),
+		rulebuilder.MatchComponent("shape 2", `github = "Iv23CBA68C7Eaa57cFE2"`, `Iv23CBA68C7Eaa57cFE2`),
+		rulebuilder.MatchComponent("shape 3", `github = "Ov23CBA68C7Eaa57cFE2"`, `Ov23CBA68C7Eaa57cFE2`),
+		rulebuilder.NoMatchComponent("near miss 1", `github = "Iv1.1E911dc2BF4EdCe"`),
+		rulebuilder.NoMatchComponent("near miss 2", `github = "Iv23.1E911dc2BF4EdCe"`),
+		rulebuilder.NoMatchComponent("near miss 3", `github = "Ov231E911dc2BF4EdCe"`),
+	},
+})
+
+func githubClientSecretValidateExpr(clientIDRule string) string {
+	return fmt.Sprintf(`let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let client_id = components[%q]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
+(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
+validate.unknown(r)`, clientIDRule)
+}
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:           "github-app-client-secret",
+	Confidence:   "medium",
+	Description:  "Detected a GitHub Client Secret, which may compromise GitHub New OAuth or New/Legacy GitHub App integrations.",
+	Regex:        rulebuilder.Assignment([]string{"(?:client)?[_.-]?(?:token|key|secret|password)"}, `[0-9a-fA-F]{40}`),
+	Keywords:     []string{"iv1.", "iv23", "ov23"},
+	Components:   []config.Component{{RuleID: "github-app-client-id", Optional: false, Within: "5L"}},
+	ValidateExpr: githubClientSecretValidateExpr("github-app-client-id"),
+	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	Tests: []config.RuleTest{
+		{
+			Name:   "shape 1",
+			Input:  "github_client_secret = \"4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9\"\ngithub_client_id = \"Iv1.CBA68C7Eaa57cFE2\"",
+			Expect: []config.ExpectedFinding{{Secret: "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9", ComponentSets: []map[string]string{{"github-app-client-id": "Iv1.CBA68C7Eaa57cFE2"}}}},
+		},
+		{
+			Name:   "modern id in GitHub client id field",
+			Input:  "GH_CLIENT_ID = \"Iv23CBA68C7Eaa57cFE2\"\nclient_secret = \"4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9\"",
+			Expect: []config.ExpectedFinding{{Secret: "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9", ComponentSets: []map[string]string{{"github-app-client-id": "Iv23CBA68C7Eaa57cFE2"}}}},
+		},
+		rulebuilder.NoMatch("near miss 1", `client_secret = "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9"`),
+	},
+})
+
+const (
+	githubLegacyOAuthIDRule = "github-legacy-oauth-client-id"
+	githubProvider          = `(?:github|gh)`
+	githubFieldPrefix       = `(?:[a-z0-9]+[_.-]+)*` + githubProvider + `[a-z0-9_.-]*`
+	githubIDRoles           = `(?:client|id|app|key)`
+	githubSecretRoles       = `(?:secret|token)`
+	githubGenericID         = `client[_.-]*id`
+	githubGenericSecret     = `client[_.-]*` + githubSecretRoles
+	githubQualifiedID       = githubFieldPrefix + githubIDRoles + `[a-z0-9_.-]*`
+	githubQualifiedSecret   = githubFieldPrefix + githubSecretRoles + `[a-z0-9_.-]*`
+	githubOAuthContext      = `(?i)(?:\bgithub\.com/login/oauth/|(?:^|[^\w.-])(?:` + githubProvider + `|` + githubQualifiedID + `|` + githubQualifiedSecret + `)(?:$|[^\w.-]))`
+	githubOAuthAssignmentOp = `(?:\?=|:{1,3}=|=>|\|\||[=:>,])`
+)
+
+// Generic fields need provider context within 300 bytes of their assignment.
+// Qualified fields already carry that context in their name.
+func githubOAuthContextFilter(genericField string) string {
+	return `matchesAny(finding["match"], [` + "`(?i)^[^\\w]?" + genericField + `["'\x60]?[ \t]*` + githubOAuthAssignmentOp + "`" + `]) && (
+  let raw = finding["fragment_raw"];
+  let nearby = raw[max(finding["match_start_idx"] - 300, 0):min(finding["match_end_idx"] + 300, len(raw))];
+  !matchesAny(nearby, [` + "`" + githubOAuthContext + "`" + `])
+)`
+}
+
+// Legacy OAuth values are plain hex, so match the whole field name and require
+// quoted values to end immediately after the hex. The scanner extracts the
+// first participating value capture.
+func githubLegacyOAuthAssignment(fields, value string) string {
+	value = `(` + value + `)`
+	return `(?im)(?:^|[^\w.\-\r\n])(?:` + fields + `)["'\x60]?[ \t]*` + githubOAuthAssignmentOp + `[ \t]*` +
+		`(?:"` + value + `"|'` + value + `'|\x60` + value + `\x60|` + value + `(?:[\s,;)}\]]|$))`
+}
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          githubLegacyOAuthIDRule,
+	Confidence:  "medium",
+	Description: "Detected a legacy GitHub OAuth app client ID.",
+	Regex:       githubLegacyOAuthAssignment(githubQualifiedID+`|`+githubGenericID, `[0-9a-f]{20}`),
+	Keywords:    []string{"github"},
+	SkipReport:  true,
+	FilterExpr:  githubOAuthContextFilter(githubGenericID),
+	Tests: []config.RuleTest{
+		rulebuilder.NoMatchComponent("longer hex value", `GITHUB_ID = 9c1a4efcb2d380a7e651df`),
+		rulebuilder.NoMatchComponent("shorter hex value", `GITHUB_ID = 9c1a4efcb2d380a7e65`),
+		rulebuilder.NoMatchComponent("modern id", `GITHUB_ID = Iv23CBA68C7Eaa57cFE2`),
+		rulebuilder.NoMatchComponent("embedded short keyword", `searchid = 9c1a4efcb2d380a7e651`),
+		rulebuilder.NoMatchComponent("unrelated field", `GH_VERSION = 9c1a4efcb2d380a7e651`),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:           "github-legacy-oauth-client-secret",
+	Confidence:   "medium",
+	Description:  "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID.",
+	Regex:        githubLegacyOAuthAssignment(githubQualifiedSecret+`|`+githubGenericSecret, `[0-9a-f]{40}`),
+	Keywords:     []string{"github"},
+	FilterExpr:   githubOAuthContextFilter(githubGenericSecret),
+	Components:   []config.Component{{RuleID: githubLegacyOAuthIDRule, Optional: false, Within: "5L"}},
+	ValidateExpr: githubClientSecretValidateExpr(githubLegacyOAuthIDRule),
+	Tests:        githubLegacyOAuthTests(),
+})
+
+func githubLegacyOAuthTests() []config.RuleTest {
+	const (
+		id         = "9c1a4efcb2d380a7e651"
+		otherID    = "ae738d59bf24c6081e7a"
+		secret     = "e508db37ac14f6b290ed718ca025f4b3786c9dea"
+		idLine     = `GITHUB_APP2_KEY = "` + id + `"`
+		secretLine = `GITHUB_APP2_SECRET = "` + secret + `"`
+	)
+	// Each pair test expects one secret finding. Each supplied client ID must
+	// appear in its own component set on that finding.
+	pair := func(name, input string, ids ...string) config.RuleTest {
+		finding := config.ExpectedFinding{Secret: secret}
+		for _, id := range ids {
+			finding.ComponentSets = append(finding.ComponentSets, map[string]string{githubLegacyOAuthIDRule: id})
+		}
+		return config.RuleTest{Name: name, Input: input, Expect: []config.ExpectedFinding{finding}}
+	}
+
+	// These cases exercise same-line and multi-line pairing and provider context
+	// for generic fields.
+	tests := []config.RuleTest{
+		pair("same-line JSON", `{"GITHUB_APP_KEY":"`+id+`","clientSecret":"`+secret+`"}`, id),
+		pair("numbered app within four lines", idLine+"\n\n\n\n"+secretLine, id),
+		// Proximity allows both IDs when numbered slots are adjacent.
+		pair("adjacent numbered app candidates", `GITHUB_APP_KEY = `+otherID+"\n"+idLine+"\n"+secretLine, id, otherID),
+		pair("generic fields under GitHub provider", "github:\n  client_id: "+id+"\n  client_secret: "+secret, id),
+		pair("generic fields in GitHub JSON block", `{"github":{"client_id":"`+id+`","client_secret":"`+secret+`"}}`, id),
+		pair("generic fields before GitHub OAuth URL", "client_secret = "+secret+"\nclient_id = "+id+"\nurl = https://github.com/login/oauth/authorize", id),
+		pair("Makefile conditional assignment", "GITHUB_CLIENT_ID = "+id+"\nGITHUB_CLIENT_SECRET ?= "+secret, id),
+		pair("Makefile generic fields with provider context", "# GitHub\nclient_id ::= "+id+"\nclient_secret ?= "+secret, id),
+	}
+	for _, example := range []struct{ name, input string }{
+		{"id alone", idLine},
+		{"secret alone", secretLine},
+		{"outside window", secretLine + "\n\n\n\n\n" + idLine},
+		{"bare hex", idLine + "\n" + secret},
+		{"commit SHA", idLine + "\nGITHUB_SHA = " + secret},
+		{"secret-like SHA field", idLine + "\nclient_secret_sha = " + secret},
+		{"unrelated secret field", idLine + "\nother-client_secret = " + secret},
+		{"longer hex secret", idLine + "\nclient_secret = " + secret + "f"},
+		{"shorter hex secret", idLine + "\nclient_secret = " + secret[:39]},
+		{"hex prefix of quoted value", idLine + `
+client_secret = "` + secret + ` extra"`},
+		{"embedded short anchor", "searchid = " + id + "\nclient_secret = " + secret},
+		// A repository link does not identify the OAuth provider. A standalone
+		// GitHub mention or a github.com/login/oauth/ URL does count as context.
+		{"generic fields without provider marker", "# See https://github.com/example/project\nclient_id = " + id + "\nclient_secret = " + secret},
+		{"embedded gh is not a provider marker", "# search history\nclient_id = " + id + "\nclient_secret = " + secret},
+		{"Makefile generic secret outside provider context", idLine + "\n# " + strings.Repeat("x", 301) + "\nclient_secret ?= " + secret},
+		{"short provider names do not trigger scanning", "GH_ID = " + id + "\nGH_TOKEN = " + secret},
+		{"short provider hint does not trigger scanning", "# gh\nclient-id = " + id + "\nclient.secret = " + secret},
+		{"generic id too far from provider", "github:\n# " + strings.Repeat("x", 301) + "\nclient_id = " + id + "\nclient_secret = " + secret},
+		{"generic secret too far from provider", idLine + "\n# " + strings.Repeat("x", 301) + "\nclient_secret = " + secret},
+		{"21 character generic client id", "github:\n  client_id: " + id + "f\n  client_secret: " + secret},
+		{"21 character GitHub-qualified id", `githubclient_id = "` + id + `f"` + "\nclient_secret = " + secret},
+		{"modern id with legacy keyword", "GITHUB_CLIENT_ID = Iv23CBA68C7Eaa57cFE2\nclient_secret = " + secret},
+	} {
+		tests = append(tests, rulebuilder.NoMatch(example.name, example.input))
+	}
+	// Each row is an ID field, a secret field, and any nearby provider hint.
+	for _, fields := range []struct{ id, secret, context string }{
+		{"GITHUB_APP_KEY", "GITHUB_SECRET", ""},
+		{"GITHUB_APP2_KEY", "GITHUB_APP2_SECRET", ""},
+		{"GitHubApp2Key", "GitHubApp2Secret", ""},
+		{"GITHUB_ID", "client_secret", ""},
+		{"GitHubID", "clientSecret", ""},
+		{"github_client_id", "client_token", ""},
+		{"githubClientID", "clientToken", ""},
+		{"GH_APP_2_KEY", "GH_APP_2_TOKEN", "# GitHub\n"},
+		{"GHAppKey", "GitHubAppSecret", ""},
+		{"GITHUB_ID", "gh_token", ""},
+		{"GHID", "ghSecret", "# GitHub\n"},
+		{"GH_CLIENT-ID", "GH_CLIENT-TOKEN", "# GitHub\n"},
+		{"ghClientID", "GitHubClientSecret", ""},
+		{"GITHUB_APP1234_KEY", "GITHUB_APP1234_SECRET", ""},
+		{"GitHubAppBlue42Key", "GitHubAppBlue42Token", ""},
+		{"GITHUB-APP3-KEY", "GITHUB-APP3-SECRET", ""},
+		{"GITHUB-ID", "GITHUB-TOKEN", ""},
+		{"GitHub_ID_HASH", "GitHub_APP_TOKEN", ""},
+		{"MY_GITHUB_CLIENT_ID", "MY_GITHUB_CLIENT_SECRET", ""},
+		{"githubClientIdentifier", "githubClientSecret", ""},
+		{"github_client__id", "github_client__secret", ""},
+		{"GH_APP_PUBLIC_KEY", "GH_APP_PRIVATE_TOKEN", "# GitHub\n"},
+		{"GH_APP_2__KEY", "GH_APP_2__TOKEN", "# GitHub\n"},
+		{"new_github_app_id", "new_github_app_token", ""},
+		{"ghClientPublicKey", "ghClientPrivateSecret", "# GitHub\n"},
+		{"clientId", "clientToken", "# GitHub\n"},
+		{"client-id", "client.secret", "# gh\n# See https://github.com/example/project\n"},
+		{"client__id", "client__secret", "# github\n"},
+		{"client_id", "ghClientToken", "# See https://github.com/example/project\n"},
+	} {
+		idAssignment := fields.id + ` = "` + id + `"`
+		secretAssignment := fields.secret + ` = "` + secret + `"`
+		tests = append(tests,
+			pair(fields.id+" before "+fields.secret, fields.context+idAssignment+"\n"+secretAssignment, id),
+			pair(fields.id+" after "+fields.secret, fields.context+secretAssignment+"\n"+idAssignment, id),
+		)
+	}
+	return tests
+}
