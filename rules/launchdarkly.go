@@ -134,3 +134,26 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("assignment", `launchdarklyToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc"),
 	},
 })
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "launchdarkly-sdk-key",
+	Confidence:  "medium",
+	Specificity: 10,
+	Description: "Detected a LaunchDarkly server-side SDK key, which can read an environment's feature flag and segment configuration.",
+	Regex:       rulebuilder.Token(`sdk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`),
+	Keywords: []string{
+		"sdk-",
+	},
+	FilterExpr: `entropy(finding["secret"]) < 3.5`,
+	Tests: []config.RuleTest{
+		rulebuilder.Match("env file", `LAUNCH_DARKLY_SDK_KEY=sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f863`, "sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f863"),
+		rulebuilder.Match("jvm system property", `java -DLaunchDarklySdkKey=sdk-a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6 -jar app.jar`, "sdk-a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6"),
+		rulebuilder.Match("launchdarkly assignment", `launchdarkly_sdk_key = "sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f863"`, "sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f863"),
+		rulebuilder.NoMatch("mobile key", `LD_MOBILE_KEY=mob-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f863`),
+		rulebuilder.NoMatch("uppercase", `LD_SDK_KEY=sdk-3F6C2A91-7D4E-4B8A-9C15-E2A7B0D4F863`),
+		rulebuilder.NoMatch("truncated", `LD_SDK_KEY=sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f86`),
+		rulebuilder.NoMatch("too long", `LD_SDK_KEY=sdk-3f6c2a91-7d4e-4b8a-9c15-e2a7b0d4f8631`),
+		rulebuilder.NoMatch("placeholder", `LD_SDK_KEY=sdk-00000000-0000-0000-0000-000000000000`),
+		rulebuilder.NoMatch("sequential placeholder", `LD_SDK_KEY=sdk-12345678-1234-1234-1234-123456789012`),
+	},
+})

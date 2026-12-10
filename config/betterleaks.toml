@@ -6980,6 +6980,20 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# launchdarkly-sdk-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "launchdarkly-sdk-key"
+description = "Detected a LaunchDarkly server-side SDK key, which can read an environment's feature flag and segment configuration."
+regex = '''\b(sdk-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+specificity = 10
+confidence = "medium"
+keywords = ["sdk-"]
+filter = '''
+entropy(finding["secret"]) < 3.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # lichess-personal-access-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
