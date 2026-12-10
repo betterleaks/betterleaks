@@ -162,10 +162,11 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	lines := &d.lines
 	lines.reset(oldCount)
 	defer func() {
-		lines.release()
 		if oldCount > 65536 || newCount > 65536 {
-			d.shrink()
+			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
+			return
 		}
+		lines.release()
 	}()
 	d.classes = resize(d.classes, oldCount+newCount)
 	oldClasses, newClasses := d.classes[:oldCount], d.classes[oldCount:]
@@ -284,34 +285,6 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	return ctx.Err()
 }
 
-func (d *lineDiffer) shrink() {
-	const maxRetained = 65536
-	if cap(d.old) > maxRetained {
-		d.old = nil
-	}
-	if cap(d.current) > maxRetained {
-		d.current = nil
-	}
-	if cap(d.positions) > maxRetained {
-		d.positions = nil
-	}
-	if cap(d.starts) > maxRetained {
-		d.starts = nil
-	}
-	if cap(d.inOld) > maxRetained {
-		d.inOld = nil
-	}
-	if cap(d.inNew) > maxRetained {
-		d.inNew = nil
-	}
-	if cap(d.classes) > 2*maxRetained {
-		d.classes = nil
-	}
-	if cap(d.search.v) > 2*maxRetained {
-		d.search.v = nil
-	}
-}
-
 // lineTable assigns dense IDs to distinct parent lines in first-seen order.
 // Each slot packs the upper half of a line's hash with its ID, so probes touch
 // eight bytes and compare text only for a likely match. Lines are kept by ID,
@@ -342,24 +315,10 @@ func (t *lineTable) reset(n int) {
 	}
 	t.mask = len(t.slots) - 1
 	t.count = 0
-	if cap(t.lines) < n+1 {
-		t.lines = make([]string, 1, n+1)
-	} else {
-		t.lines = t.lines[:1]
-		t.lines[0] = ""
-	}
-	if cap(t.blank) < n+1 {
-		t.blank = make([]byte, 1, n+1)
-	} else {
-		t.blank = t.blank[:1]
-		t.blank[0] = 0
-	}
-	if cap(t.used) < n+1 {
-		t.used = make([]int32, 1, n+1)
-	} else {
-		t.used = t.used[:1]
-		t.used[0] = 0
-	}
+	// Reserve space for every parent line. ID zero is the permanent sentinel.
+	t.lines = resize(t.lines, n+1)[:1]
+	t.blank = resize(t.blank, n+1)[:1]
+	t.used = resize(t.used, n+1)[:1]
 }
 
 func (t *lineTable) release() {

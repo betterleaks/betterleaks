@@ -718,6 +718,49 @@ func TestObjectScanCancellationAndLinks(t *testing.T) {
 	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { t.Fatal("yield from linked object directory"); return nil }), "not a directory")
 }
 
+func TestTreeDiffChargesExpandedPaths(t *testing.T) {
+	path := initRepo(t)
+	require.NoError(t, os.Mkdir(filepath.Join(path, "sub"), 0700))
+	paths := []string{"a", "b", "c", "d", "e", "sub/a", "sub/m", "sub/z"}
+	changed := []string{"b", "d", "sub/m"}
+	writeTree := func(names []string, contents string) gitobj.Hash {
+		t.Helper()
+		for _, name := range names {
+			require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(contents), 0600))
+		}
+		gitFixture(t, path, "add", ".")
+		return gitobj.NewHash(gitFixture(t, path, "write-tree"))
+	}
+	old := writeTree(paths, "old")
+	current := writeTree(changed, "new")
+	repo, closeRepo, err := (&Source{RepoPath: path}).open(t.Context())
+	require.NoError(t, err)
+	defer closeRepo()
+
+	// Both sides visit every file and the subdirectory, including the
+	// unchanged names before, between and after the changed ones.
+	wantBytes := 2 * len("sub")
+	for _, name := range paths {
+		wantBytes += 2 * len(name)
+	}
+	d := treeDiff{
+		store:     repo.Storer,
+		entries:   maxTreeEntries - (len(paths) + 1),
+		pathBytes: maxTreePathBytes - wantBytes,
+	}
+	require.NoError(t, d.walk(t.Context(), &old, &current, ""))
+	require.Equal(t, maxTreeEntries, d.entries)
+	require.Equal(t, maxTreePathBytes, d.pathBytes)
+	var got []string
+	for _, change := range d.changes {
+		got = append(got, change.To.Name)
+	}
+	require.Equal(t, changed, got)
+
+	d = treeDiff{store: repo.Storer, pathBytes: maxTreePathBytes - wantBytes + 1}
+	require.True(t, isLimit(d.walk(t.Context(), &old, &current, "")))
+}
+
 // A tiny DAG represents more than 100,000 file paths, or over a million empty
 // directories. Neither may be expanded without a bound merely because its
 // unique objects fit in the cache.

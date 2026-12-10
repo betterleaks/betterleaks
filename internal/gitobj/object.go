@@ -34,8 +34,6 @@ type Tree struct {
 	Hash    Hash
 	Entries []TreeEntry
 	store   ObjectReader
-	// RawSize counts the backing string shared by decoded entry names.
-	RawSize int
 }
 type ChangeEntry struct {
 	Name      string
@@ -202,90 +200,68 @@ func parseType(s string) (ObjectType, error) {
 	return AnyObject, fmt.Errorf("invalid Git object type %q", s)
 }
 
-// NewTreeRef creates a lightweight Tree carrying only its object ID and reader
-// for rename detection without decoding its entry list.
-func NewTreeRef(store ObjectReader, id Hash) *Tree {
-	return &Tree{Hash: id, store: store}
+// OpenTree returns the tree and its encoded entries. Entry names decoded from
+// raw share its backing storage.
+func OpenTree(store ObjectReader, o EncodedObject) (*Tree, string, error) {
+	if o.Type() != TreeObject {
+		return nil, "", ErrObjectNotFound
+	}
+	raw, err := objectText(o)
+	if err != nil {
+		return nil, "", err
+	}
+	return &Tree{Hash: o.Hash(), store: store}, raw, nil
 }
 
-// ParseTreeEntry decodes one raw Git tree entry from the start of raw and
-// returns the entry along with the remaining bytes.
-func ParseTreeEntry(raw string, hashSize int, sha256 bool) (TreeEntry, string, error) {
-	sp := strings.IndexByte(raw, ' ')
-	if sp < 0 {
-		return TreeEntry{}, "", errors.New("malformed Git tree mode")
-	}
-	mode := raw[:sp]
-	rest := raw[sp+1:]
-	nul := strings.IndexByte(rest, 0)
-	if nul <= 0 || len(rest)-nul-1 < hashSize {
-		return TreeEntry{}, "", errors.New("malformed Git tree entry")
-	}
-	name := rest[:nul]
+// ParseEntry decodes the first entry and returns the unconsumed part of raw.
+func (t *Tree) ParseEntry(raw string) (TreeEntry, string, error) {
 	var entryMode filemode.FileMode
-	switch mode {
-	case "100644":
-		entryMode = filemode.Regular
-	case "40000":
-		entryMode = filemode.Dir
-	case "100755":
-		entryMode = filemode.Executable
+	switch {
+	case strings.HasPrefix(raw, "100644 "):
+		entryMode, raw = filemode.Regular, raw[len("100644 "):]
+	case strings.HasPrefix(raw, "40000 "):
+		entryMode, raw = filemode.Dir, raw[len("40000 "):]
+	case strings.HasPrefix(raw, "100755 "):
+		entryMode, raw = filemode.Executable, raw[len("100755 "):]
 	default:
+		mode, rest, ok := strings.Cut(raw, " ")
+		if !ok {
+			return TreeEntry{}, "", errors.New("malformed Git tree mode")
+		}
 		n, err := strconv.ParseUint(mode, 8, 32)
 		if err != nil {
 			return TreeEntry{}, "", err
 		}
-		entryMode = canonicalMode(filemode.FileMode(n))
+		entryMode, raw = canonicalMode(filemode.FileMode(n)), rest
 	}
-	id := Hash{sha256: sha256}
-	copy(id.data[:hashSize], rest[nul+1:nul+1+hashSize])
-	return TreeEntry{Name: name, Mode: entryMode, Hash: id}, rest[nul+1+hashSize:], nil
+	name, rest, ok := strings.Cut(raw, "\x00")
+	hashSize := t.Hash.Size()
+	if !ok || name == "" || len(rest) < hashSize {
+		return TreeEntry{}, "", errors.New("malformed Git tree entry")
+	}
+	id := Hash{sha256: t.Hash.sha256}
+	copy(id.data[:hashSize], rest[:hashSize])
+	return TreeEntry{Name: name, Mode: entryMode, Hash: id}, rest[hashSize:], nil
 }
 
 func DecodeTree(store ObjectReader, o EncodedObject) (*Tree, error) {
-	if o.Type() != TreeObject {
-		return nil, ErrObjectNotFound
-	}
-	raw, err := objectText(o)
+	t, raw, err := OpenTree(store, o)
 	if err != nil {
 		return nil, err
 	}
-	t := &Tree{Hash: o.Hash(), store: store, RawSize: len(raw)}
 	// Each entry has one NUL after its name. Hashes can contain extra NULs,
 	// so also bound the estimate by the shortest possible encoded entry.
-	hashSize := t.Hash.Size()
 	if len(raw) != 0 {
-		capacity := min(strings.Count(raw, "\x00"), len(raw)/(hashSize+4), 4096)
+		capacity := min(strings.Count(raw, "\x00"), len(raw)/(t.Hash.Size()+4), 4096)
 		t.Entries = make([]TreeEntry, 0, capacity)
 	}
 	for len(raw) > 0 {
-		mode, rest, ok := strings.Cut(raw, " ")
-		if !ok {
-			return nil, errors.New("malformed Git tree mode")
+		var entry TreeEntry
+		entry, raw, err = t.ParseEntry(raw)
+		if err != nil {
+			return nil, err
 		}
-		name, rest, ok := strings.Cut(rest, "\x00")
-		if !ok || name == "" || len(rest) < hashSize {
-			return nil, errors.New("malformed Git tree entry")
-		}
-		var entryMode filemode.FileMode
-		switch mode {
-		case "100644":
-			entryMode = filemode.Regular
-		case "40000":
-			entryMode = filemode.Dir
-		case "100755":
-			entryMode = filemode.Executable
-		default:
-			n, err := strconv.ParseUint(mode, 8, 32)
-			if err != nil {
-				return nil, err
-			}
-			entryMode = canonicalMode(filemode.FileMode(n))
-		}
-		id := Hash{sha256: t.Hash.sha256}
-		copy(id.data[:hashSize], rest[:hashSize])
-		t.Entries = append(t.Entries, TreeEntry{Name: name, Mode: entryMode, Hash: id})
-		raw = rest[hashSize:]
+		t.Entries = append(t.Entries, entry)
 	}
 	return t, nil
 }

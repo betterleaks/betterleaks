@@ -80,13 +80,8 @@ func (s *objectStorage) ObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
 		if offset < 12 || offset >= pack.end {
 			return gitobj.AnyObject, errors.New("git pack offset out of bounds")
 		}
-		var header gitpack.Header
-		if pack.data != nil {
-			header, _, err = gitpack.ReadHeaderBytes(pack.data[offset:pack.end], offset, pack.hashSize, math.MaxInt64)
-		} else {
-			input.input.Reset(io.NewSectionReader(pack.file, offset, pack.end-offset))
-			header, err = gitpack.ReadHeader(input.input, offset, pack.hashSize, math.MaxInt64)
-		}
+		input.input.Reset(io.NewSectionReader(pack.file, offset, pack.end-offset))
+		header, err := gitpack.ReadHeader(input.input, offset, pack.hashSize, math.MaxInt64)
 		if err != nil {
 			return gitobj.AnyObject, err
 		}
