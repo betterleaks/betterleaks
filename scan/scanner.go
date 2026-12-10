@@ -56,14 +56,28 @@ const maxRetainedLineOffsets = 2048
 type ruleCandidates struct {
 	// Indexes match rulesBySpecificity, preserving rule order without building
 	// a map and sorted slice for every fragment and decode pass.
-	marked      []uint64
-	windows     []regexspan.Windows
-	usedWindows []int
-	lineOffsets []int
+	marked            []uint64
+	directMarked      []uint64
+	windows           []regexspan.Windows
+	usedWindows       []int
+	scopedWindows     [][]scopedSpan
+	usedScopedWindows []int
+	lineOffsets       []int
 }
 
 func (c *ruleCandidates) mark(index int) {
 	c.marked[index/64] |= 1 << uint(index%64)
+}
+
+func (c *ruleCandidates) markDirect(index int) {
+	word := index / 64
+	bit := uint64(1) << uint(index%64)
+	c.marked[word] |= bit
+	c.directMarked[word] |= bit
+}
+
+func (c *ruleCandidates) isDirectMarked(index int) bool {
+	return c.directMarked[index/64]&(1<<uint(index%64)) != 0
 }
 
 // Yield in specificity order, visiting only set bits in each word.
@@ -86,12 +100,25 @@ func (c *ruleCandidates) addWindow(index int, raw string, start, end int, plan *
 	w.Add(raw, start, end, plan)
 }
 
+func (c *ruleCandidates) addScopedWindow(index int, sp scopedSpan) {
+	s := c.scopedWindows[index]
+	if len(s) == 0 {
+		c.usedScopedWindows = append(c.usedScopedWindows, index)
+	}
+	c.scopedWindows[index] = appendScopedSpan(s, sp)
+}
+
 func (c *ruleCandidates) reset() {
 	clear(c.marked)
+	clear(c.directMarked)
 	for _, i := range c.usedWindows {
 		c.windows[i].Reset()
 	}
 	c.usedWindows = c.usedWindows[:0]
+	for _, i := range c.usedScopedWindows {
+		c.scopedWindows[i] = c.scopedWindows[i][:0]
+	}
+	c.usedScopedWindows = c.usedScopedWindows[:0]
 	if cap(c.lineOffsets) > maxRetainedLineOffsets {
 		c.lineOffsets = nil
 	}
@@ -187,6 +214,7 @@ type Scanner struct {
 	logger              *slog.Logger
 
 	keywordMatcher *ahocorasick.Matcher
+	regexEngine    blregexp.Engine
 
 	tokenCounter     *tokenizer.Counter
 	tokenCounterOnce sync.Once
@@ -304,6 +332,9 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		if rule.anchorGuard != nil {
 			rule.anchorGuard.bindPatterns(patternIDForWord)
 		}
+		if rule.scoped != nil {
+			rule.scoped.bindPatterns(patternIDForWord, rule.rule.Keywords)
+		}
 	}
 	s := &Scanner{
 		maxDecodeDepth:     settings.maxDecodeDepth,
@@ -315,6 +346,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		workerSlots:        newFastSem(settings.workers),
 		logger:             logging.OrDiscard(settings.logger),
 		keywordMatcher:     ahocorasick.Compile(keywords, true),
+		regexEngine:        settings.regexEngine,
 		exprRuntime:        exprRuntime,
 		rulesBySpecificity: rulesBySpecificity,
 		ruleIndexByID:      ruleIndexByID,
@@ -329,9 +361,12 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		}
 	}
 	s.candidatePool.New = func() any {
+		words := (len(s.rulesBySpecificity) + 63) / 64
 		return &ruleCandidates{
-			marked:  make([]uint64, (len(s.rulesBySpecificity)+63)/64),
-			windows: make([]regexspan.Windows, len(s.rulesBySpecificity)),
+			marked:        make([]uint64, words),
+			directMarked:  make([]uint64, words),
+			windows:       make([]regexspan.Windows, len(s.rulesBySpecificity)),
+			scopedWindows: make([][]scopedSpan, len(s.rulesBySpecificity)),
 		}
 	}
 	exprRuntime.SetTokenCounterProvider(s.tokenCounterInstance)
@@ -354,6 +389,11 @@ func (s *Scanner) compileRegexes() error {
 		if rule.regex != nil {
 			if err := rule.regex.Compile(); err != nil {
 				return fmt.Errorf("compile rule %q regex: %w", rule.rule.ID, err)
+			}
+		}
+		if rule.scoped != nil && rule.scoped.regex != nil {
+			if err := rule.scoped.regex.Compile(); err != nil {
+				return fmt.Errorf("compile rule %q scoped regex: %w", rule.rule.ID, err)
 			}
 		}
 		if rule.path != nil {
@@ -778,14 +818,21 @@ ScanLoop:
 			s.keywordMatcher.Visit(currentRaw, func(patternID, start, end int) bool {
 				for _, ruleIndex := range s.keywordRuleIndexes[patternID] {
 					rule := &s.rulesBySpecificity[ruleIndex]
+					if rule.scoped != nil && rule.scoped.acceptsPattern(patternID) {
+						winEnd := scopedWindowEnd(currentRaw, end, rule.scoped.lineLimit)
+						if rule.scoped.possible(currentRaw[end:winEnd]) {
+							candidates.mark(ruleIndex)
+							candidates.addScopedWindow(ruleIndex, scopedSpan{AnchorStart: start, Start: end, End: winEnd})
+						}
+					}
 					if cg, ok := rule.guard.(*contextGuard); ok && rule.searchAnchors == nil {
 						if cg.addWindows(patternID, currentRaw, start, end, candidates, ruleIndex, rule.span) {
-							candidates.mark(ruleIndex)
+							candidates.markDirect(ruleIndex)
 						}
 						continue
 					}
 					if rule.guard == nil || rule.guard.possible(currentRaw, start, end) {
-						candidates.mark(ruleIndex)
+						candidates.markDirect(ruleIndex)
 					} else if rule.guard.narrowsWindows() {
 						continue
 					}
@@ -806,7 +853,7 @@ ScanLoop:
 			})
 			// Always include rules that have no keywords.
 			for _, ruleIndex := range s.noKeywordIndexes {
-				candidates.mark(ruleIndex)
+				candidates.markDirect(ruleIndex)
 			}
 
 			lastSpecificity := 0
@@ -839,10 +886,12 @@ ScanLoop:
 					if rule.regex == nil && (values != nil || currentDecodeDepth > 0 || fragment.Attr(sources.AttrFSFirstFragment) == "false") {
 						continue
 					}
-					if len(rule.searchAnchors) > 0 && len(candidates.windows[ruleIndex].Spans) == 0 {
+					if len(rule.searchAnchors) > 0 && len(candidates.windows[ruleIndex].Spans) == 0 && len(candidates.scopedWindows[ruleIndex]) == 0 {
 						continue
 					}
 					detection.spans = candidates.windows[ruleIndex].Spans
+					detection.scopedSpans = candidates.scopedWindows[ruleIndex]
+					detection.runDirect = candidates.isDirectMarked(ruleIndex)
 					ruleFindings, err := s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, &priorFindings, &detection)
 					if err != nil {
 						detectionErr = err
@@ -980,6 +1029,8 @@ type detectionState struct {
 	values         *spanCollector
 	higherSpans    []Span
 	spans          []regexspan.Span
+	scopedSpans    []scopedSpan
+	runDirect      bool
 	component      bool
 	lineOffsets    []int
 	lineOffsetsBuf []int
@@ -1023,6 +1074,22 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			if err != nil {
 				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
 			}
+			regexPattern := rule.Regex
+			if compiled.hasScopeFilter {
+				if decomposed := decomposeScopedRegex(rule.Regex, parsed.MaxCap()); decomposed != nil {
+					sm, err := compileScopedMatcher(decomposed, engine)
+					if err != nil {
+						return nil, nil, fmt.Errorf("compile rule %q scoped regex: %w", rule.ID, err)
+					}
+					directParsed, err := syntax.Parse(decomposed.directPattern, syntax.Perl)
+					if err != nil {
+						return nil, nil, fmt.Errorf("compile rule %q direct regex: %w", rule.ID, err)
+					}
+					compiled.scoped = sm
+					regexPattern = decomposed.directPattern
+					parsed = directParsed
+				}
+			}
 			if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
 				compiled.guard = guard
 			} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
@@ -1052,7 +1119,7 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			if compiled.span == nil {
 				compiled.literalGuard = inferLiteralGuard(parsed)
 			}
-			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
+			compiled.regex, err = blregexp.CompileWithEngine(regexPattern, engine)
 			if err != nil {
 				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
 			}
@@ -1160,61 +1227,110 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 		if r.regex.NumSubexp() > 0 {
 			found := r.regex.FindAllStringSubmatchIndex(raw, -1)
-			if len(found) > 0 && r.hasScopeFilter {
+			if len(found) > 0 && r.hasScopeFilter && r.scoped == nil {
 				found = expandScopedMatches(r.regex, r.rule.ValueGroup, raw, found)
 			}
 			return found, nil
 		}
 		return r.regex.FindAllStringIndex(raw, -1), nil
 	}
-	spans := state.spans
-	var localWindows regexspan.Windows
-	if len(spans) == 0 {
-		if !hasRequirements(currentRaw) {
-			return findings, nil
-		}
-		if r.literalGuard != nil {
-			if r.literalGuard.plan != nil {
-				r.literalGuard.collectWindows(currentRaw, &localWindows)
-				if len(localWindows.Spans) == 0 {
-					return findings, nil
+	runDirect := r.scoped == nil || state.component || state.runDirect
+	if runDirect {
+		spans := state.spans
+		var localWindows regexspan.Windows
+		if len(spans) == 0 {
+			if !hasRequirements(currentRaw) {
+				runDirect = false
+			} else if r.literalGuard != nil {
+				if r.literalGuard.plan != nil {
+					r.literalGuard.collectWindows(currentRaw, &localWindows)
+					if len(localWindows.Spans) == 0 {
+						runDirect = false
+					} else {
+						spans = localWindows.Spans
+					}
+				} else if !r.literalGuard.possible(currentRaw) {
+					runDirect = false
 				}
-				spans = localWindows.Spans
-			} else if !r.literalGuard.possible(currentRaw) {
-				return findings, nil
+			}
+		}
+		if runDirect {
+			if len(spans) == 0 {
+				var err error
+				matches, err = findRegex(currentRaw)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				skipUnchanged := len(encodedSegments) > 0 && len(r.components) == 0 && !state.component
+				for _, span := range spans {
+					if skipUnchanged && len(codec.SegmentsWithDecodedOverlap(encodedSegments, span.Start, span.End)) == 0 {
+						continue
+					}
+					seg := currentRaw[span.Start:span.End]
+					if !hasRequirements(seg) {
+						continue
+					}
+					part, err := findRegex(seg)
+					if err != nil {
+						return nil, err
+					}
+					// Translate every participating capture, keeping currentRaw intact
+					// for decoded mappings, filter context, and finding construction.
+					for _, indexes := range part {
+						for i, index := range indexes {
+							if index >= 0 {
+								indexes[i] += span.Start
+							}
+						}
+					}
+					matches = append(matches, part...)
+				}
 			}
 		}
 	}
-	if len(spans) == 0 {
-		var err error
-		matches, err = findRegex(currentRaw)
-		if err != nil {
-			return nil, err
+	if r.scoped != nil {
+		scopedSpans := state.scopedSpans
+		if state.component {
+			scopedSpans = r.scoped.findOwnerSpans(currentRaw)
 		}
-	} else {
-		skipUnchanged := len(encodedSegments) > 0 && len(r.components) == 0 && !state.component
-		for _, span := range spans {
-			if skipUnchanged && len(codec.SegmentsWithDecodedOverlap(encodedSegments, span.Start, span.End)) == 0 {
-				continue
+		if len(scopedSpans) > 0 {
+			if err := r.scoped.regex.Compile(); err != nil {
+				return nil, fmt.Errorf("compile rule %q scoped regex: %w", r.rule.ID, err)
 			}
-			seg := currentRaw[span.Start:span.End]
-			if !hasRequirements(seg) {
-				continue
-			}
-			part, err := findRegex(seg)
-			if err != nil {
-				return nil, err
-			}
-			// Translate every participating capture, keeping currentRaw intact
-			// for decoded mappings, filter context, and finding construction.
-			for _, indexes := range part {
-				for i, index := range indexes {
-					if index >= 0 {
-						indexes[i] += span.Start
-					}
+			skipUnchanged := len(encodedSegments) > 0 && len(r.components) == 0 && !state.component
+			var seenValues map[Span]struct{}
+			if len(matches) > 0 || len(scopedSpans) > 1 {
+				seenValues = make(map[Span]struct{}, len(matches)+len(scopedSpans))
+				for _, m := range matches {
+					seenValues[captureSpan(m, r.rule.ValueGroup, Span{m[0], m[1]})] = struct{}{}
 				}
 			}
-			matches = append(matches, part...)
+			for _, sp := range scopedSpans {
+				if skipUnchanged && len(codec.SegmentsWithDecodedOverlap(encodedSegments, sp.AnchorStart, sp.End)) == 0 {
+					continue
+				}
+				part := r.scoped.regex.FindAllStringSubmatchIndex(currentRaw[sp.Start:sp.End], -1)
+				for _, indexes := range part {
+					for i, index := range indexes {
+						if index >= 0 {
+							indexes[i] += sp.Start
+						}
+					}
+					if countNewlines(currentRaw[sp.Start:indexes[0]]) > r.scoped.lineLimit {
+						continue
+					}
+					indexes[0] = sp.AnchorStart
+					if seenValues != nil {
+						val := captureSpan(indexes, r.rule.ValueGroup, Span{indexes[0], indexes[1]})
+						if _, dup := seenValues[val]; dup {
+							continue
+						}
+						seenValues[val] = struct{}{}
+					}
+					matches = append(matches, indexes)
+				}
+			}
 		}
 	}
 	if len(matches) == 0 {
@@ -1506,6 +1622,23 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 		for _, m := range comp.regex.FindAllStringIndex(currentRaw, -1) {
 			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, m[0], m[1])) > 0 {
 				return true, nil
+			}
+		}
+		if comp.scoped != nil {
+			if spans := comp.scoped.findOwnerSpans(currentRaw); len(spans) > 0 {
+				if err := comp.scoped.regex.Compile(); err != nil {
+					return false, fmt.Errorf("compile rule %q scoped regex: %w", comp.rule.ID, err)
+				}
+				for _, sp := range spans {
+					for _, m := range comp.scoped.regex.FindAllStringIndex(currentRaw[sp.Start:sp.End], -1) {
+						if countNewlines(currentRaw[sp.Start:sp.Start+m[0]]) > comp.scoped.lineLimit {
+							continue
+						}
+						if len(codec.SegmentsWithDecodedOverlap(encodedSegments, sp.AnchorStart, sp.Start+m[1])) > 0 {
+							return true, nil
+						}
+					}
+				}
 			}
 		}
 	}

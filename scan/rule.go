@@ -29,6 +29,7 @@ type compiledRule struct {
 	pathSuffixes   []string
 	filter         exprruntime.Program
 	hasScopeFilter bool
+	scoped         *scopedMatcher
 	components     []compiledComponent
 }
 

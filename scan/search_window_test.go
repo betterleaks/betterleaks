@@ -15,6 +15,14 @@ import (
 func clearNarrowing(s *Scanner) {
 	for i := range s.rulesBySpecificity {
 		r := &s.rulesBySpecificity[i]
+		if r.scoped != nil {
+			re, err := regexp.CompileWithEngine(r.rule.Regex, s.regexEngine)
+			if err != nil {
+				panic(err)
+			}
+			r.regex = re
+			r.scoped = nil
+		}
 		r.guard = nil
 		r.anchorGuard = nil
 		r.literalGuard = nil
