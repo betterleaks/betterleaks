@@ -180,6 +180,9 @@ func TestProviderAssignment(t *testing.T) {
 		"dotted field prefix":        `AcmeClient(other.api_key="{s}")`,
 		"ruby constructor":           `AcmeClient.new(api_key: "{s}")`,
 		"multiline call":             "AcmeClient(\n    logger=get_logger(\"acme\"),\n    trace_id=\"9a3c4e5f60718293\",\n    api_key=\"{s}\",\n)",
+		"array before field":         `AcmeClient(headers=["x"], api_key="{s}")`,
+		"json array before field":    `{"acme": {"scopes": ["a", "b"], "token": "{s}"}}`,
+		"snake case owner":           `acme_client(api_key="{s}")`,
 		"quoted paren before field":  `AcmeClient(note="unbalanced ) inside", api_key="{s}")`,
 		"js options object":          "new Acme({\n  apiKey: \"{s}\",\n});",
 		"php array":                  `$c = new Acme(['api_key' => '{s}']);`,
@@ -192,7 +195,7 @@ func TestProviderAssignment(t *testing.T) {
 		"toml nested table":          "[services.acme.auth]\ntoken = \"{s}\"",
 		"hcl block":                  "provider \"acme\" {\n  region  = \"us\"\n  api_key = \"{s}\"\n}",
 		"block on the provider line": "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
-		"field on the last line":     "AcmeClient(\n" + strings.Repeat("  a=1,\n", 7) + "  api_key=\"{s}\")",
+		"field on the last line":     "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines-1) + "  api_key=\"{s}\")",
 		// A scope may descend into any bracket, which keeps the regex small.
 		// The field may then belong to another client.
 		"foreign nested call":      `AcmeClient(OtherClient(api_key="{s}"))`,
@@ -217,7 +220,7 @@ func TestProviderAssignment(t *testing.T) {
 		"toml foreign subtable":     "[acme.other_service]\napi_key = \"{s}\"",
 		"provider as a value":       `{"model": "acme", "api_key": "{s}"}`,
 		"bare value in a scope":     `{"acme": {"value": "{s}", "name": "model"}}`,
-		"field beyond the lines":    "AcmeClient(\n" + strings.Repeat("  a=1,\n", 8) + "  api_key=\"{s}\")",
+		"field beyond the lines":    "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines) + "  api_key=\"{s}\")",
 		"sibling object":            `{"acme": {"model": "x"}, "other": {"api_key": "{s}"}}`,
 		"value with a longer token": `AcmeClient(api_key="{s}extra")`,
 	}

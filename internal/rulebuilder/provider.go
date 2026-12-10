@@ -22,8 +22,10 @@ const (
 	fieldAssignment = `["'\x60]?(?:` + credentialField + `)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*["'\x60]?`
 
 	// scopeText is a line of a bracketed scope: any characters but closing
-	// brackets, plus strings and flat groups, which may contain them.
-	scopeText = `(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\})*?`
+	// brackets, plus strings and flat groups, which may contain them. A flat
+	// [...] needs a character before it on the line, so a [section] header
+	// still ends a table.
+	scopeText = `(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n)\]}"'\x60]\[[^\[\]\n]*\])*?`
 	// fieldStart precedes a field, so other_api_key and other-api-key do not
 	// contain an api_key field.
 	fieldStart = `[^\w\n"'\x60)\]}-]`

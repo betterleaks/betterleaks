@@ -24,7 +24,9 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ProviderAssignment([]string{"dropbox"}, `(?i)sl\.[a-z0-9\-=_]{135}`),
 	Keywords:    []string{"dropbox"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
-	Tests:       []config.RuleTest{},
+	Tests: []config.RuleTest{
+		rulebuilder.Match("assignment", `DROPBOX_TOKEN = "sl.5fbbd6p84oe7ut4qrttebiwar77s63do1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edcki=bm50nvcz3-wjwuth1tchax6992fd-41l48so"`, "sl.5fbbd6p84oe7ut4qrttebiwar77s63do1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edcki=bm50nvcz3-wjwuth1tchax6992fd-41l48so"),
+	},
 })
 
 var _ = rulebuilder.Add(config.Rule{
@@ -34,5 +36,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:       rulebuilder.ProviderAssignment([]string{"dropbox"}, `(?i)[a-z0-9]{11}(AAAAAAAAAA)[a-z0-9\-_=]{43}`),
 	Keywords:    []string{"dropbox"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
-	Tests:       []config.RuleTest{},
+	Tests: []config.RuleTest{
+		rulebuilder.Match("assignment", `DROPBOX_TOKEN = "5fbbd6p84oeAAAAAAAAAA7ut4qrttebiwar77s63do1f7b169c846f218ab552fa"`, "5fbbd6p84oeAAAAAAAAAA7ut4qrttebiwar77s63do1f7b169c846f218ab552fa"),
+	},
 })

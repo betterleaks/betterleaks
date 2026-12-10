@@ -1,23 +1,24 @@
 package rules
 
 import (
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/lucasjones/reggen"
 	"github.com/stretchr/testify/require"
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
-	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
 )
 
 // TestProviderScopes passes each positive test's secret to an SDK call named
-// for the rule's provider. With every rule active, a rule built with
-// ProviderAssignment must report it, and no rule may report it that does not
-// also report the test's own input: a sibling rule that also claimed the
+// for the provider of every rule built with ProviderAssignment. With every
+// rule active, the rule must report it, and no rule may report it that does
+// not also report the test's own input: a sibling rule that also claimed the
 // field would share the same shape, and should stay an Assignment.
 func TestProviderScopes(t *testing.T) {
 	cfg, err := rulebuilder.Config()
@@ -26,33 +27,51 @@ func TestProviderScopes(t *testing.T) {
 	require.NoError(t, err)
 	scoped := 0
 	for _, rule := range cfg.Rules {
-		if rule.SkipReport || len(rule.Components) > 0 || len(rule.Keywords) == 0 {
+		names := rulebuilder.ProviderNames(rule.Regex)
+		if names == nil {
 			continue
 		}
-		re := regexp.MustCompile(rule.Regex)
-		for _, test := range rule.Tests {
-			if len(test.Expect) != 1 || test.Expect[0].Secret == "" {
-				continue
-			}
-			secret := test.Expect[0].Secret
-			input := rule.Keywords[0] + `Client(api_key="` + secret + `")`
-			if !captures(re, input, secret) || captures(re, `OtherClient(api_key="`+secret+`")`, secret) {
-				continue // The rule does not attribute fields to a provider.
-			}
-			want := reporters(t, scanner, test.Input, secret)
-			if !slices.Contains(want, rule.ID) {
-				continue // A component, reported only with its parent.
-			}
-			scoped++
-			t.Run(rule.ID+"/"+test.Name, func(t *testing.T) {
+		scoped++
+		t.Run(rule.ID, func(t *testing.T) {
+			provider := providerName(t, names)
+			probed := 0
+			for _, test := range rule.Tests {
+				if len(test.Expect) != 1 || test.Expect[0].Secret == "" {
+					continue
+				}
+				secret := test.Expect[0].Secret
+				want := reporters(t, scanner, test.Input, secret)
+				if !slices.Contains(want, rule.ID) {
+					continue // A more specific rule reports this test's secret.
+				}
+				probed++
+				input := provider + `Client(api_key="` + secret + `")`
 				got := reporters(t, scanner, input, secret)
 				if !slices.Contains(got, rule.ID) || slices.ContainsFunc(got, func(id string) bool { return !slices.Contains(want, id) }) {
 					t.Errorf("%s: %s reported by %v, want %s and at most %v as for %q", rulebuilder.File(rule.ID), input, got, rule.ID, want, test.Input)
 				}
-			})
+			}
+			if probed == 0 {
+				t.Errorf("%s: no positive test reports %s with every rule active", rulebuilder.File(rule.ID), rule.ID)
+			}
+		})
+	}
+	require.NotZero(t, scoped, "no rule uses ProviderAssignment")
+}
+
+// providerName returns a literal name, or a sample of the first name when
+// every name is a pattern.
+func providerName(t *testing.T, names []string) string {
+	t.Helper()
+	for _, name := range names {
+		if re, err := syntax.Parse(name, syntax.Perl); err == nil && re.Op == syntax.OpLiteral {
+			return name
 		}
 	}
-	require.NotZero(t, scoped, "no rule matched a provider-scoped call")
+	generator, err := reggen.NewGenerator(names[0])
+	require.NoError(t, err)
+	generator.SetSeed(1)
+	return generator.Generate(1)
 }
 
 // reporters returns the sorted rule IDs that report secret in input.
@@ -68,9 +87,4 @@ func reporters(t *testing.T, scanner *scan.Scanner, input, secret string) []stri
 	require.NoError(t, err)
 	slices.Sort(ids)
 	return slices.Compact(ids)
-}
-
-func captures(re *regexp.Regexp, input, secret string) bool {
-	m := re.FindStringSubmatch(input)
-	return len(m) > 1 && slices.Contains(m[1:], secret)
 }

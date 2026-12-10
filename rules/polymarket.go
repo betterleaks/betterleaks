@@ -90,7 +90,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "polymarket-private-key",
 	Confidence:  "medium",
 	Description: "Discovered a Polymarket private key, which could allow unauthorized trading and fund transfers.",
-	Regex:       rulebuilder.ProviderAssignment([]string{"poly.{0,20}private.{0,20}key"}, `0x[a-fA-F0-9]{64}`),
+	Regex:       rulebuilder.Assignment([]string{"poly.{0,20}private.{0,20}key"}, `0x[a-fA-F0-9]{64}`),
 	Keywords:    []string{"poly"},
 	FilterExpr:  `entropy(finding["secret"]) <= 3.5`,
 	Tests: []config.RuleTest{

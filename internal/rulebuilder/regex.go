@@ -31,7 +31,18 @@ func Assignment(names []string, pattern string) string {
 // not a field. Use it for a provider's only credential of this shape.
 func ProviderAssignment(names []string, pattern string) string {
 	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
-	return providerAssignmentRegex(names, pattern, insensitive)
+	regex := providerAssignmentRegex(names, pattern, insensitive)
+	providerNames[regex] = names
+	return regex
+}
+
+// providerNames maps each regex that ProviderAssignment built to its names.
+var providerNames = map[string][]string{}
+
+// ProviderNames reports the names that ProviderAssignment built regex from,
+// or nil if it did not build regex, so tests can probe a rule's scopes.
+func ProviderNames(regex string) []string {
+	return providerNames[regex]
 }
 
 // Domain matches a credential passed as a URL query parameter on one of
