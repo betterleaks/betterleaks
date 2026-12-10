@@ -6,55 +6,47 @@ import (
 )
 
 // Provider scopes. RE2 cannot balance brackets or compare indentation, so a
-// scope is an opener named for the provider followed by entries the regex
-// can skip whole. Anything else, such as a closing bracket, a nested object
-// that is not a wrapper, or a new section, ends the scope.
+// scope is a bracket opened on the provider's line, or a section named for
+// it, followed by text the regex can skip. An unmatched closing bracket ends
+// a bracketed scope; a nested key that is not a wrapper ends a YAML one.
 const (
-	// credentialField is a field that holds the provider's credential. It
-	// must be the whole key, so other_api_key and api_key_id are not fields.
-	// A bare value field counts only in a record labeled for the provider.
+	// credentialField is a field that holds the provider's credential. A
+	// bare value field counts only in a record labeled for the provider.
 	credentialField = `(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value`
 
-	// wrapperName names a nested call, object, or section that keeps the
-	// enclosing provider, such as ClientOptions(...) or auth:.
+	// wrapperName names a section that keeps the enclosing provider, such as
+	// auth: under deepgram:.
 	wrapperName = `(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client`
 
 	// fieldAssignment is the credential field and its operator, up to the value.
 	fieldAssignment = `["'\x60]?(?:` + credentialField + `)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*["'\x60]?`
 
-	// Calls and objects separate entries with commas. An entry is an
-	// optional key and a string, word, number, or word with one flat call.
-	argSpace   = `[ \t]*(?:\r?\n[ \t]*)?`
-	argKey     = `["'\x60]?[\w$.-]+["'\x60]?[ \t]*(?:=>|[:=])[ \t]*`
-	argScalar  = `(?:"[^"\n]*"|'[^'\n]*'|[\w$.:/+-]+(?:\([^()\n]*\))?)`
-	arg        = `(?:` + argKey + `)?` + argScalar + `[ \t]*,` + argSpace
-	argWrapper = `(?:` + argKey + `)?&?(?:\w+\.)*["'\x60]?(?:` + wrapperName + `)["'\x60]?[ \t]*(?:(?:=>|[:=])[ \t]*)?[({\[][ \t]*[{\[]?` + argSpace
+	// scopeText is a line of a bracketed scope: any characters but closing
+	// brackets, plus strings and flat groups, which may contain them.
+	scopeText = `(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\})*?`
+	// fieldStart precedes a field, so other_api_key and other-api-key do not
+	// contain an api_key field.
+	fieldStart = `[^\w\n"'\x60)\]}-]`
 
-	// Tables, blocks, and YAML mappings put one entry on each line: a
-	// comment, or a key with a value that does not open a nested block.
-	lineEnd    = `[ \t]*(?:(?:#|//|;)[^\n]*)?\r?\n`
-	blockLine  = `[ \t]*(?:["'\x60]?[\w.-]+["'\x60]?[ \t]*[=:][ \t]*[^\s{\[][^\n]*)?` + lineEnd
-	yamlEnd    = `[ \t]*(?:#[^\n]*)?\r?\n`
-	yamlLine   = `[ \t]*(?:["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?` + yamlEnd
-	yamlParent = `[ \t]+["']?(?:` + wrapperName + `)["']?[ \t]*:` + yamlEnd
-
-	// constructor is a method that creates the provider's client, as in
-	// deepgram.New(...) or createClient(...).
-	constructor = `(?:new|create|init|client)\w*`
-	opener      = `[ \t]*(?:\([ \t]*[{\[]?|\{)`
+	// lineEnd ends a line, after an optional comment.
+	lineEnd = `[ \t]*(?:#[^\n]*)?\r?\n`
+	// YAML mappings put one entry on each line: a comment, or a key with a
+	// value that does not open a nested mapping.
+	yamlLine   = `[ \t]*(?:["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?` + lineEnd
+	yamlParent = `[ \t]+["']?(?:` + wrapperName + `)["']?[ \t]*:` + lineEnd
 
 	// recordGap separates a record's label from its value field.
 	recordGap = `(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)`
 
-	// scopeEntries bounds the entries skipped before the field, so that a
-	// match spans a bounded number of lines and keyword windows still apply.
-	scopeEntries = 8
+	// scopeLines bounds the lines between a scope's opener and its field, so
+	// that keyword windows still apply.
+	scopeLines = 8
 )
 
 func providerAssignmentRegex(names []string, secretRegex string, insensitive bool) string {
 	provider := `(?:` + strings.Join(names, "|") + `)`
-	skip := func(entry string) string {
-		return `(?:` + entry + `){0,` + strconv.Itoa(scopeEntries) + `}?`
+	lines := func(line string) string {
+		return `(?:` + line + `){0,` + strconv.Itoa(scopeLines) + `}?`
 	}
 
 	// The direct assignment, as Assignment writes it.
@@ -63,21 +55,17 @@ func providerAssignmentRegex(names []string, secretRegex string, insensitive boo
 	writeIdentifiers(&direct, names)
 	direct.WriteString(identifierCaseInsensitiveSuffix + operator + secretPadding)
 
-	// DeepgramClient(...), deepgram.New(...), DeepgramOptions{...}
-	call := `\b` + provider + `\w*(?:(?:\.|::)` + constructor + `)?` + opener
-	// deepgram: {...}, "deepgram": {...}, deepgram = createClient(...)
-	object := `\b` + provider + `[\w-]*["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:[{\[]|(?:new[ \t]+)?(?:\w+\.)*` + constructor + opener + `)`
+	// A bracket opened on the provider's line: DeepgramClient(...),
+	// deepgram.transcribe(...), "deepgram": {...}, provider "deepgram" {...}.
+	bracket := `\b` + provider + `[^\n(){}\[\];,]*[({\[]`
 	// [deepgram], [services.deepgram], [deepgram.auth]
-	table := `(?m:^)[ \t]*\[\[?[ \t]*(?:["']?[\w-]+["']?\.)*["']?` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
-	// provider "deepgram" {...}
-	block := `\b[a-z_][\w-]*[ \t]+"` + provider + `[\w-]*"(?:[ \t]+"[^"\n]*")?[ \t]*\{` + lineEnd
+	table := `(?m:^)[ \t]*\[\[?[^\]\n]*?\b` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
+	body := lines(scopeText+`\r?\n`) + `(?:` + scopeText + fieldStart + `)??`
 	// deepgram:
 	//   api_key: ...
-	yaml := `(?m:^)[ \t]*["']?` + provider + `[\w-]*["']?[ \t]*:` + yamlEnd
+	yaml := `(?m:^)[ \t]*["']?` + provider + `[\w-]*["']?[ \t]*:` + lineEnd + `(?:` + yamlParent + `)?` + lines(yamlLine) + `[ \t]+`
 	// A credential field inside one of those scopes.
-	scoped := `(?:(?:` + call + `|` + object + `)` + argSpace + skip(arg) + `(?:` + argWrapper + `)?` +
-		`|(?:` + table + `|` + block + `)` + skip(blockLine) + `[ \t]*` +
-		`|` + yaml + `(?:` + yamlParent + `)?` + skip(yamlLine) + `[ \t]+)` + fieldAssignment
+	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + `|` + yaml + `)` + fieldAssignment
 	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
 	// or <add key="Deepgram:ApiKey" value="..."/>.
 	record := `\b` + provider + `(?:[\w.-]|:\w)*["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`

@@ -24,12 +24,11 @@ func Assignment(names []string, pattern string) string {
 }
 
 // ProviderAssignment is Assignment that also matches a credential field, such
-// as api_key or token, inside a call, object, or config block owned by the
-// provider: DeepgramClient(api_key="..."), a deepgram: YAML block, a
-// [deepgram] table, or provider "deepgram" {...}. An owner's name must start
-// with one of names, so names must name the provider, not a field. Use it for
-// a provider's only credential of this shape; sibling rules that share a
-// shape would both claim the same field.
+// as api_key or token, inside a scope owned by the provider: a bracket opened
+// on a line that names it, as in deepgram.transcribe(api_key="...") or
+// provider "deepgram" {...}, a deepgram: YAML block, or a [deepgram] table.
+// An owner must start with one of names, so names must name the provider,
+// not a field. Use it for a provider's only credential of this shape.
 func ProviderAssignment(names []string, pattern string) string {
 	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
 	return providerAssignmentRegex(names, pattern, insensitive)
