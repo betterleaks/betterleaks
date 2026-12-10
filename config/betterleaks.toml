@@ -1653,6 +1653,47 @@ entropy(finding["secret"]) < 3.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# cadence-ci-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "cadence-ci-token"
+description = "Detected a Cadence.CI token, which may give access to an organization's runs, machines, clusters or artifacts."
+regex = '''\b(cad_[a-z]{1,2}_[0-9A-Za-z]{48}_[0-9A-Za-z]{6})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["cad_"]
+validate = '''
+let r = http.get("https://api.melodium.tech/0.1/token/check", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+r.status == 200 && ((r.json?.kind ?? "") != "") ? {
+    "result": "valid"
+  } : r.status in [401, 403] ? {
+    "result": "invalid",
+    "reason": "Unauthorized"
+  } : validate.unknown(r)
+
+'''
+revoke = '''
+let revoked = http.post("https://api.melodium.tech/0.1/token/revoke", {
+  "Content-Type": "application/json"
+}, toJSON({"tokens": [finding["secret"]]}));
+revoked.status != 202 ? revoke.unknown(revoked) : (
+  let check = http.get("https://api.melodium.tech/0.1/token/check", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+  check.status == 401 ? {
+    "result": "revoked",
+    "reason": "Cadence.CI no longer accepts the token"
+  } : check.status == 200 ? {
+    "result": "unknown",
+    "reason": "Cadence.CI still accepts the token"
+  } : revoke.unknown(check)
+)
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # cal-api-key
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
