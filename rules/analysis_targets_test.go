@@ -1063,6 +1063,7 @@ func TestCadenceCITokenValidation(t *testing.T) {
 		{"live token", 200, `{"kind":"run"}`, report.ValidationStatusValid},
 		{"success without kind", 200, `{}`, report.ValidationStatusUnknown},
 		{"unknown or revoked token", 401, ``, report.ValidationStatusInvalid},
+		{"forbidden", 403, ``, report.ValidationStatusUnknown},
 		{"rate limited", 429, ``, report.ValidationStatusUnknown},
 		{"unavailable", 503, ``, report.ValidationStatusUnknown},
 	} {

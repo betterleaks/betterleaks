@@ -1666,13 +1666,12 @@ let r = http.get("https://api.melodium.tech/0.1/token/check", {
     "Authorization": "Bearer " + finding["secret"],
     "Accept": "application/json"
   });
-r.status == 200 && ((r.json?.kind ?? "") != "") ? {
+r.status == 200 && (r.json?.kind ?? "") != "" ? {
     "result": "valid"
-  } : r.status in [401, 403] ? {
+  } : r.status == 401 ? {
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)
-
 '''
 revoke = '''
 let revoked = http.post("https://api.melodium.tech/0.1/token/revoke", {

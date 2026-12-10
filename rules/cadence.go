@@ -11,11 +11,18 @@ import (
 // (IEEE) of the rest as 6 base62 digits.
 
 // https://docs.cadence.ci/en/console/keys#checking-a-token
-// GET /token/check answers 200 {"kind": ...} for a live token and 401 otherwise.
-var cadenceValidateExpr = rulebuilder.BearerGetValidationExpr(
-	"https://api.melodium.tech/0.1/token/check",
-	`(r.json?.kind ?? "") != ""`,
-)
+// GET /token/check answers 200 {"kind": ...} for a live token and 401 otherwise;
+// only a 401 proves the token is refused.
+const cadenceValidateExpr = `let r = http.get("https://api.melodium.tech/0.1/token/check", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+r.status == 200 && (r.json?.kind ?? "") != "" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "invalid",
+    "reason": "Unauthorized"
+  } : validate.unknown(r)`
 
 // https://docs.cadence.ci/en/console/keys#when-a-token-leaks
 // POST /token/revoke answers 202 whether or not the token existed, so the
