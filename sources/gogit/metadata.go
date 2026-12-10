@@ -25,7 +25,6 @@ func (s *Source) notes(ctx context.Context, r *repository, yield sources.Fragmen
 		return err
 	}
 	defer refs.Close()
-	trees := &treeCache{r: r}
 	store := r.Storer.(*objectStorage)
 	accept := s.selector()
 	for {
@@ -62,19 +61,19 @@ func (s *Source) notes(ctx context.Context, r *repository, yield sources.Fragmen
 				continue
 			}
 			selected++
-			if err := s.noteVersion(ctx, store, trees, name.String(), commit, yield); err != nil {
+			if err := s.noteVersion(ctx, r, store, name.String(), commit, yield); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-func (s *Source) noteVersion(ctx context.Context, store *objectStorage, trees *treeCache, ref string, commit *gitobj.Commit, yield sources.FragmentsFunc) error {
+func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectStorage, ref string, commit *gitobj.Commit, yield sources.FragmentsFunc) error {
 	var parent gitobj.Hash
 	if parents := store.parents(commit); len(parents) > 0 {
 		parent = parents[0]
 	}
-	changes, err := treeChanges(ctx, trees, commit, parent)
+	changes, err := treeChanges(ctx, r, commit, parent)
 	if isLimit(err) {
 		s.skip(err, "notes commit %s", commit.Hash)
 		return nil
