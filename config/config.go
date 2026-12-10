@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp/syntax"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	gv "github.com/hashicorp/go-version"
 	"github.com/pelletier/go-toml/v2"
@@ -50,6 +53,10 @@ type Config struct {
 	// FilterExpr is a global expression (attributes + finding) evaluated per match.
 	// Returns true = skip (discard) this finding; false = keep.
 	FilterExpr string `toml:"filter"`
+
+	// Syntax remembered while loading TOML is immutable and keyed by the exact
+	// pattern. Programmatic edits always validate the new text.
+	patterns map[string]*syntax.Regexp
 }
 
 // LoadOption configures a config loading operation.
@@ -112,10 +119,45 @@ func ParseTOML(data []byte, path string, options ...LoadOption) (*Config, error)
 			rule.Tags = []string{}
 		}
 	}
+	cfg.cachePatterns()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return &cfg, nil
+}
+
+func (c *Config) cachePatterns() {
+	var patterns []string
+	seen := make(map[string]bool, len(c.Rules))
+	for _, rule := range c.Rules {
+		for _, pattern := range [...]string{rule.Path, rule.Regex, rule.YAMLRegex} {
+			if pattern != "" && !seen[pattern] {
+				patterns = append(patterns, pattern)
+				seen[pattern] = true
+			}
+		}
+	}
+	parsed := make([]*syntax.Regexp, len(patterns))
+	// For large configurations, distribute the parse work. Validation still
+	// reports rule errors in configuration order.
+	workers := min(4, runtime.GOMAXPROCS(0), max(1, len(patterns)/64))
+	parse := func(worker int) {
+		for i := worker; i < len(patterns); i += workers {
+			parsed[i], _ = parsePattern(patterns[i])
+		}
+	}
+	var wg sync.WaitGroup
+	for worker := 1; worker < workers; worker++ {
+		wg.Go(func() { parse(worker) })
+	}
+	parse(0)
+	wg.Wait()
+	c.patterns = make(map[string]*syntax.Regexp, len(patterns))
+	for i, pattern := range patterns {
+		if parsed[i] != nil {
+			c.patterns[pattern] = parsed[i]
+		}
+	}
 }
 
 func (rc *rawConfig) decode(data []byte) error {
@@ -209,11 +251,14 @@ func (c *Config) Hash() string {
 	data := appendHashString(nil, c.PrefilterExpr)
 	data = appendHashString(data, c.FilterExpr)
 	data = binary.AppendUvarint(data, uint64(len(c.Rules)))
+	hash := sha256.New()
+	_, _ = hash.Write(data)
 	for _, rule := range c.Rules {
 		// Every component definition is already present in the resolved rules.
-		data = appendHashRule(data, rule)
+		data = appendHashRule(data[:0], rule)
+		_, _ = hash.Write(data)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 // RuleHash identifies a rule and its required and optional component definitions,
@@ -244,20 +289,26 @@ func (c *Config) RuleHashes() (map[string]string, error) {
 		return nil, err
 	}
 	hashes := make(map[string]string, len(c.Rules))
+	var data []byte
 	for _, rule := range c.Rules {
-		hashes[rule.ID] = c.ruleHash(rule)
+		data = c.appendRuleWithComponents(data[:0], rule)
+		hashes[rule.ID] = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
 	return hashes, nil
 }
 
 func (c *Config) ruleHash(rule Rule) string {
-	data := appendHashRule(nil, rule)
+	return fmt.Sprintf("%x", sha256.Sum256(c.appendRuleWithComponents(nil, rule)))
+}
+
+func (c *Config) appendRuleWithComponents(data []byte, rule Rule) []byte {
+	data = appendHashRule(data, rule)
 	for _, component := range rule.Components {
 		// Validate ensures references exist and components have no components.
 		componentRule, _ := c.Rule(component.RuleID)
 		data = appendHashRule(data, componentRule)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return data
 }
 
 // Length prefixes preserve field boundaries and arbitrary string bytes. Keep
@@ -274,11 +325,14 @@ func appendHashRule(data []byte, rule Rule) []byte {
 	data = binary.AppendVarint(data, int64(rule.Specificity))
 	data = appendHashString(data, rule.Confidence)
 	data = appendHashString(data, rule.FilterExpr)
+	var flags byte
 	if rule.SkipReport {
-		data = append(data, 1)
-	} else {
-		data = append(data, 0)
+		flags |= 1
 	}
+	if rule.YAMLRegex != "" {
+		flags |= 2
+	}
+	data = append(data, flags)
 	data = binary.AppendUvarint(data, uint64(len(rule.Components)))
 	for _, component := range rule.Components {
 		data = appendHashString(data, component.RuleID)
@@ -292,6 +346,9 @@ func appendHashRule(data []byte, rule Rule) []byte {
 	data = appendHashString(data, rule.ValidateExpr)
 	data = appendHashString(data, rule.AnalyzeExpr)
 	data = appendHashString(data, rule.RevokeExpr)
+	if rule.YAMLRegex != "" {
+		data = appendHashString(data, rule.YAMLRegex)
+	}
 	return data
 }
 
@@ -308,15 +365,25 @@ func appendHashStrings(data []byte, values []string) []byte {
 	return data
 }
 
+// ParsePattern returns Go regexp syntax for a rule pattern. The returned tree
+// may be shared by scanners and must not be modified.
+func (c *Config) ParsePattern(pattern string) (*syntax.Regexp, error) {
+	if re := c.patterns[pattern]; re != nil {
+		return re, nil
+	}
+	return parsePattern(pattern)
+}
+
 // Validate checks the resolved declarative configuration without mutating it.
 func (c *Config) Validate() error {
 	if c == nil {
 		return errors.New("config is required")
 	}
+	parse := c.ParsePattern
 	ruleIDs := make(map[string]Rule, len(c.Rules))
 	for i := range c.Rules {
 		rule := c.Rules[i]
-		if err := rule.Validate(); err != nil {
+		if err := rule.validate(parse); err != nil {
 			return err
 		}
 		if _, exists := ruleIDs[rule.ID]; exists {

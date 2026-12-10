@@ -1,7 +1,9 @@
 package scan
 
 import (
+	"fmt"
 	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/config"
@@ -25,6 +27,7 @@ type compiledRule struct {
 	requiredFolded []string
 	rule           config.Rule
 	regex          *regexp.Regexp
+	yaml           *regexp.Regexp
 	path           *regexp.Regexp
 	pathSuffixes   []string
 	filter         exprruntime.Program
@@ -35,6 +38,98 @@ type compiledComponent struct {
 	ruleIndex int
 	window    contextwindow.Spec
 	optional  bool
+}
+
+func (r *compiledRule) findMatches(raw string, atLineStart bool, captures bool) ([][]int, error) {
+	if err := r.regex.Compile(); err != nil {
+		return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
+	}
+	if r.regex.NumSubexp() == 0 || (!captures && r.yaml == nil) {
+		return r.regex.FindAllStringIndex(raw, -1), nil
+	}
+	primary := r.regex.FindAllStringSubmatchIndex(raw, -1)
+	if r.yaml == nil || !strings.Contains(raw, "\n") {
+		return primary, nil
+	}
+	return r.matchYAMLScopes(raw, atLineStart, primary)
+}
+
+func (r *compiledRule) matchYAMLScopes(raw string, atLineStart bool, primary [][]int) ([][]int, error) {
+	if err := r.yaml.Compile(); err != nil {
+		return nil, fmt.Errorf("compile rule %q YAML regex: %w", r.rule.ID, err)
+	}
+	matches := r.yaml.FindAllStringSubmatchIndex(raw, -1)
+	matches = slices.DeleteFunc(matches, func(indexes []int) bool {
+		start := indexes[0]
+		startsLine := atLineStart
+		if start > 0 {
+			startsLine = raw[start-1] == '\n'
+		}
+		return !startsLine || indexes[2] < 0 || !yamlScopeOwnsField(raw[start:indexes[2]])
+	})
+	if len(matches) == 0 {
+		return primary, nil
+	}
+	if len(primary) == 0 {
+		return matches, nil
+	}
+	// Keep leftmost match order. An accepted YAML scope can include a later
+	// namespaced assignment.
+	matches = append(primary, matches...)
+	slices.SortStableFunc(matches, func(a, b []int) int { return a[0] - b[0] })
+	end := 0
+	return slices.DeleteFunc(matches, func(indexes []int) bool {
+		if indexes[0] < end {
+			return true
+		}
+		end = indexes[1]
+		return false
+	}), nil
+}
+
+// yamlScopeOwnsField checks the indentation of the owner, any intervening
+// entries, and the credential field. Blank lines and comments do not close a
+// scope. The matcher limits how many intervening lines are considered and is
+// responsible for recognizing the owner, wrapper, and credential field names.
+func yamlScopeOwnsField(prefix string) bool {
+	owner, rest, found := strings.Cut(prefix, "\n")
+	if !found {
+		return false
+	}
+	indent := leadingSpaces(owner)
+	first := true
+	for rest != "" {
+		line, tail, more := strings.Cut(rest, "\n")
+		if !more {
+			// The prefix ends just before the value. It may end at the
+			// opening quote or after the delimiter of an unquoted value.
+			return leadingSpaces(line) > indent
+		}
+		content := strings.TrimSpace(line)
+		if content != "" && content[0] != '#' {
+			depth := leadingSpaces(line)
+			if depth <= indent {
+				return false
+			}
+			if first {
+				_, value, _ := strings.Cut(content, ":")
+				value = strings.TrimSpace(value)
+				if value == "" || value[0] == '#' {
+					if depth != indent+2 {
+						return false
+					}
+					indent = depth
+				}
+			}
+		}
+		first = false
+		rest = tail
+	}
+	return false
+}
+
+func leadingSpaces(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
 }
 
 // Shorter anchors can locate complete windows even when a keyword contains

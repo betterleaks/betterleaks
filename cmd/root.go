@@ -401,6 +401,11 @@ func newScanPipeline(runtime *commandRuntime, globals *GlobalFlags, flags *ScanF
 	if flags.MatchContext != "" {
 		scannerOptions = append(scannerOptions, scan.WithMatchContext(flags.MatchContext))
 	}
+	if flags.Redact >= 100 {
+		scannerOptions = append(scannerOptions, scan.WithRejectedRedactionValues())
+	} else if flags.Redact > 0 {
+		scannerOptions = append(scannerOptions, scan.WithSharedRedactionValues())
+	}
 	scannerOptions = append(scannerOptions, scan.WithLogger(runtime.Logger()))
 	scannerOptions = append(scannerOptions, extraOptions...)
 	scanner, err := scan.New(cfg, scannerOptions...)

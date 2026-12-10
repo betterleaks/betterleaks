@@ -104,27 +104,7 @@ func MeasurePlan(before, after []*syntax.Regexp) *Plan {
 
 func analyze(re *syntax.Regexp, keywords []string) *Plan {
 	if literals, ok := literalAlternatives(re); ok {
-		combined := &Plan{}
-		for _, literal := range literals {
-			found := false
-			for _, keyword := range keywords {
-				keyword = strings.ToLower(keyword)
-				if index := strings.Index(strings.ToLower(literal), keyword); index >= 0 {
-					head := literal[:index]
-					tail := literal[index+len(keyword):]
-					combined.Before = max(combined.Before, index*utf8.UTFMax)
-					combined.BeforeNewlines = max(combined.BeforeNewlines, strings.Count(head, "\n")+strings.Count(head, newlineWildcard))
-					combined.After = max(combined.After, len(tail)*utf8.UTFMax)
-					combined.Newlines = max(combined.Newlines, strings.Count(tail, "\n")+strings.Count(tail, newlineWildcard))
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil
-			}
-		}
-		return combined
+		return literalPlan(literals, keywords)
 	}
 	switch re.Op {
 	case syntax.OpCapture:
@@ -139,10 +119,11 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 			for plan == nil && end < len(re.Sub) {
 				end++
 				joined := &syntax.Regexp{Op: syntax.OpConcat, Sub: re.Sub[i:end]}
-				if _, ok := literalAlternatives(joined); !ok {
+				literals, ok := literalAlternatives(joined)
+				if !ok {
 					break
 				}
-				plan = analyze(joined, keywords)
+				plan = literalPlan(literals, keywords)
 			}
 			if plan != nil {
 				plan.Before = add(before.bytes, plan.Before)
@@ -178,6 +159,30 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 		return combined
 	}
 	return nil
+}
+
+func literalPlan(literals, keywords []string) *Plan {
+	var combined Plan
+	for _, literal := range literals {
+		lower := strings.ToLower(literal)
+		found := false
+		for _, keyword := range keywords {
+			if index := strings.Index(lower, strings.ToLower(keyword)); index >= 0 {
+				head := literal[:index]
+				tail := literal[index+len(keyword):]
+				combined.Before = max(combined.Before, len(head)*utf8.UTFMax)
+				combined.BeforeNewlines = max(combined.BeforeNewlines, strings.Count(head, "\n")+strings.Count(head, newlineWildcard))
+				combined.After = max(combined.After, len(tail)*utf8.UTFMax)
+				combined.Newlines = max(combined.Newlines, strings.Count(tail, "\n")+strings.Count(tail, newlineWildcard))
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return &combined
 }
 
 // Wide classes and dots expand to one placeholder byte that no keyword may
@@ -247,7 +252,7 @@ func literalAlternatives(re *syntax.Regexp) ([]string, bool) {
 				if len(values)*len(next) > 64 {
 					return nil, false
 				}
-				var joined []string
+				joined := make([]string, 0, len(values)*len(next))
 				for _, prefix := range values {
 					for _, suffix := range next {
 						if len(prefix)+len(suffix) > 256 {

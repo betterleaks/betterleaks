@@ -21,16 +21,37 @@ const (
 )
 
 type scannerOptions struct {
-	regexEngine         regexp.Engine
-	workers             int
-	maxDecodeDepth      int
-	matchContext        contextwindow.Spec
-	minimumConfidence   string
-	allowSignatures     []string
-	ignoredFingerprints []fingerprint.Hash
-	fingerprintKey      []byte
-	precompile          bool
-	logger              *slog.Logger
+	regexEngine          regexp.Engine
+	workers              int
+	maxDecodeDepth       int
+	matchContext         contextwindow.Spec
+	minimumConfidence    string
+	allowSignatures      []string
+	ignoredFingerprints  []fingerprint.Hash
+	fingerprintKey       []byte
+	precompile           bool
+	shareRedactionValues bool
+	redactRejectedValues bool
+	logger               *slog.Logger
+}
+
+// WithSharedRedactionValues masks other findings from the same fragment when
+// a caller later redacts a finding. It does not change unredacted output.
+func WithSharedRedactionValues() Option {
+	return Option{apply: func(options *scannerOptions) error {
+		options.shareRedactionValues = true
+		return nil
+	}}
+}
+
+// WithRejectedRedactionValues shares findings' values and candidates discarded
+// by allow signatures or filters for later redaction.
+func WithRejectedRedactionValues() Option {
+	return Option{apply: func(options *scannerOptions) error {
+		options.shareRedactionValues = true
+		options.redactRejectedValues = true
+		return nil
+	}}
 }
 
 // Option configures a Scanner during construction. Options are created by the

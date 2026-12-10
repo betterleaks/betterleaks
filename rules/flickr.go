@@ -16,5 +16,6 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `flickrToken = "5fbbd6p84oe7ut4qrttebiwar77s63do"`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
+		rulebuilder.Match("JS consumer key", `createFlickr({consumerKey: "5fbbd6p84oe7ut4qrttebiwar77s63do"})`, "5fbbd6p84oe7ut4qrttebiwar77s63do"),
 	},
 })

@@ -110,13 +110,18 @@ from them.
      not unique enough on its own. Names are case-insensitive regex fragments
      and should match the rule's `Keywords`: both tell Betterleaks "_at least
      one of these strings must be present to be considered a leak_".
-   - `ProviderAssignment(names, pattern)` for a provider's only credential of
-     this shape. It is `Assignment` that also finds the credential in a field
-     such as `api_key` or `token` inside a call, object, or config block named
-     for the provider: `BeamerClient(api_key="b_...")`, a `beamer:` YAML block,
-     a `[beamer]` table, or `provider "beamer" {...}`. Here names must name the
-     provider, not a field. Keep `Assignment` for client IDs, component rules,
-     and sibling rules whose values share a shape.
+   - `ProviderAssignment(names, pattern)` finds provider-named assignments and
+     common credential fields in provider-owned calls, objects, and config blocks,
+     such as `BeamerClient(api_key="b_...")` or a `beamer:` YAML block. Use provider
+     names rather than SDK methods. Most rules need no options:
+     - `WithFields("api key")` narrows provider-owned fields and provider-prefixed
+       assignments. Write field names as words separated by spaces; the helper
+       accepts `PINECONE_API_KEY` and `pinecone.connect(apiKey=…)`, but excludes
+       `PINECONE_PROJECT_ID`.
+     - `WithAssignmentAliases("CO_API_KEY")` adds a case-insensitive direct
+       assignment name without making it a provider scope. Add `co_api_key` to
+       the rule's `Keywords` so the alias works on its own. Space-separated
+       aliases such as `"pinecone token"` accept the same spellings as fields.
 
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.

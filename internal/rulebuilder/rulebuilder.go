@@ -31,6 +31,9 @@ func Add(rules ...config.Rule) struct{} {
 		file = file[i+1:] // rules/acme.go or rules/generic/password.go
 	}
 	for _, rule := range rules {
+		if assignment, ok := providerAssignments[rule.Regex]; ok {
+			rule.YAMLRegex = assignment.yaml
+		}
 		registered = append(registered, registration{rule: rule, file: file})
 	}
 	return struct{}{}

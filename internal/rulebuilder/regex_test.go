@@ -171,51 +171,53 @@ func TestProviderAssignment(t *testing.T) {
 	const secret = "5f0c2a9e81d7b34c"
 	pattern := ProviderAssignment([]string{"acme"}, `(?i)[a-f0-9]{16}`)
 	valid := map[string]string{
-		"direct assignment":          `ACME_API_KEY = "{s}"`,
-		"call":                       `AcmeClient(api_key="{s}")`,
-		"call in a comment":          `# AcmeClient(api_key="{s}")`,
-		"call with bare key field":   `AcmeClient(key="{s}", token="0000")`,
-		"constructor method":         `acme.NewClient(token="{s}")`,
-		"arbitrary method":           `acme.transcribe(api_key="{s}")`,
-		"dotted field prefix":        `AcmeClient(other.api_key="{s}")`,
-		"ruby constructor":           `AcmeClient.new(api_key: "{s}")`,
-		"multiline call":             "AcmeClient(\n    logger=get_logger(\"acme\"),\n    trace_id=\"9a3c4e5f60718293\",\n    api_key=\"{s}\",\n)",
-		"array before field":         `AcmeClient(headers=["x"], api_key="{s}")`,
-		"json array before field":    `{"acme": {"scopes": ["a", "b"], "token": "{s}"}}`,
-		"snake case owner":           `acme_client(api_key="{s}")`,
-		"quoted paren before field":  `AcmeClient(note="unbalanced ) inside", api_key="{s}")`,
-		"js options object":          "new Acme({\n  apiKey: \"{s}\",\n});",
-		"php array":                  `$c = new Acme(['api_key' => '{s}']);`,
-		"go options struct":          `c := acme.New("", &interfaces.ClientOptions{APIAccessKey: "{s}"})`,
-		"factory assigned":           `const acme = createClient({ apiKey: "{s}" });`,
-		"json object":                `{"acme": {"x-api-key": "{s}"}}`,
-		"yaml block":                 "acme:\n  model: nova\n  api_key: {s}",
-		"yaml wrapper":               "services:\n  acme:\n    auth:\n      api-key: \"{s}\"",
-		"toml table":                 "[acme]\nmodel = \"nova\" # comment\n\napi_key = \"{s}\"",
-		"toml nested table":          "[services.acme.auth]\ntoken = \"{s}\"",
-		"hcl block":                  "provider \"acme\" {\n  region  = \"us\"\n  api_key = \"{s}\"\n}",
-		"block on the provider line": "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
-		"field on the last line":     "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines-1) + "  api_key=\"{s}\")",
-		// A scope may descend into any bracket, which keeps the regex small.
-		// The field may then belong to another client.
-		"foreign nested call":      `AcmeClient(OtherClient(api_key="{s}"))`,
-		"foreign factory assigned": `const acme = OtherClient({ apiKey: "{s}" });`,
-		"commented opener":         "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
-		"hcl nested block":         "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
-		"json record":              `{"name": "ACME_API_KEY", "value": "{s}"}`,
-		"yaml record":              "- name: ACME_API_KEY\n  value: \"{s}\"",
-		"xml record":               `<add key="Acme:ApiKey" value="{s}" />`,
+		"direct assignment":         `ACME_API_KEY = "{s}"`,
+		"call":                      `AcmeClient(api_key="{s}")`,
+		"call in a comment":         `# AcmeClient(api_key="{s}")`,
+		"call with bare key field":  `AcmeClient(key="{s}", token="0000")`,
+		"constructor method":        `acme.NewClient(token="{s}")`,
+		"arbitrary method":          `acme.transcribe(api_key="{s}")`,
+		"split method call":         "acme\r\n  .connect(api_key=\"{s}\")",
+		"newline before value":      "acme.transcribe(api_key=\n  \"{s}\")",
+		"OAuth2 token field":        `AcmeClient(oauth2_access_token="{s}")`,
+		"bearer token field":        `AcmeClient(bearerToken="{s}")`,
+		"prefixed constructor":      `createAcmeClient(api_key="{s}")`,
+		"ruby constructor":          `AcmeClient.new(api_key: "{s}")`,
+		"multiline call":            "AcmeClient(\n    logger=get_logger(\"acme\"),\n    trace_id=\"9a3c4e5f60718293\",\n    api_key=\"{s}\",\n)",
+		"array before field":        `AcmeClient(headers=["x"], api_key="{s}")`,
+		"json array before field":   `{"acme": {"scopes": ["a", "b"], "token": "{s}"}}`,
+		"snake case owner":          `acme_client(api_key="{s}")`,
+		"quoted paren before field": `AcmeClient(note="unbalanced ) inside", api_key="{s}")`,
+		"js options object":         "new Acme({\n  apiKey: \"{s}\",\n});",
+		"php array":                 `$c = new Acme(['api_key' => '{s}']);`,
+		"go options struct":         `c := acme.New("", &interfaces.ClientOptions{APIAccessKey: "{s}"})`,
+		"factory assigned":          `const acme = createClient({ apiKey: "{s}" });`,
+		"json object":               `{"acme": {"x-api-key": "{s}"}}`,
+		"toml table":                "[acme]\nmodel = \"nova\" # comment\n\napi_key = \"{s}\"",
+		"toml nested table":         "[services.acme.auth]\ntoken = \"{s}\"",
+		"hcl block":                 "provider \"acme\" {\n  region  = \"us\"\n  api_key = \"{s}\"\n}",
+		"field after seven options": "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines-1) + "  api_key=\"{s}\")",
+		"json record":               `{"name": "ACME_API_KEY", "value": "{s}"}`,
+		"yaml record":               "- name: ACME_API_KEY\n  value: \"{s}\"",
+		"xml record":                `<add key="Acme:ApiKey" value="{s}" />`,
 	}
 	invalid := map[string]string{
 		"other caller":              `OtherClient(api_key="{s}")`,
+		"foreign nested call":       `AcmeClient(OtherClient(api_key="{s}"))`,
+		"foreign factory assigned":  `const acme = OtherClient({ apiKey: "{s}" });`,
+		"commented opener":          "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
+		"hcl nested block":          "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
+		"block on provider line":    "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
+		"unrelated same-line name":  `if name == "acme": client = OtherClient(api_key="{s}")`,
+		"unrelated next line":       "acme\n  OtherClient(api_key=\"{s}\")",
+		"dotted field prefix":       `AcmeClient(other.api_key="{s}")`,
 		"provider inside a name":    `MockAcmeClient(api_key="{s}")`,
 		"underscore field prefix":   `AcmeClient(other_api_key="{s}")`,
 		"hyphen field prefix":       `AcmeClient(other-api-key="{s}")`,
 		"field suffix":              `AcmeClient(api_key_id="{s}")`,
 		"comparison":                `AcmeClient(api_key == "{s}")`,
 		"closed call":               `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
-		"yaml foreign child":        "acme:\n  other_service:\n    api_key: {s}",
-		"yaml sibling":              "acme:\n  model: nova\nother:\n  api_key: {s}",
+		"non-label record":          `{"description": "acme", "value": "{s}"}`,
 		"toml next table":           "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
 		"toml foreign subtable":     "[acme.other_service]\napi_key = \"{s}\"",
 		"provider as a value":       `{"model": "acme", "api_key": "{s}"}`,
@@ -240,6 +242,40 @@ func TestProviderAssignment(t *testing.T) {
 				input = strings.ReplaceAll(input, "{s}", secret)
 				if got := re.FindStringSubmatch(input); got != nil {
 					t.Errorf("%s: unexpected match %q\ninput: %s", name, got[0], input)
+				}
+			}
+		})
+	}
+}
+
+func TestProviderAssignmentOptions(t *testing.T) {
+	const secret = "5f0c2a9e81d7b34c"
+	regex := ProviderAssignment([]string{"acme"}, `[a-f0-9]{16}`,
+		WithFields("api key", "access token"), WithAssignmentAliases("AC_KEY", "ac.key", "ac token"))
+	for _, engine := range engines {
+		t.Run(engine.Version(), func(t *testing.T) {
+			re := compileForEngine(t, engine, regex)
+			for _, input := range []string{
+				`ACME_API_KEY     ="{s}"`, `PROD_ACME_API_KEY="{s}"`,
+				`-Dacme.apiKey={s}`, `java "-Dacme.apiKey={s}"`,
+				`acme.connect(apiKey="{s}")`, `acme.connect("access-token": "{s}")`,
+				`{"name": "ACME_API_KEY", "value": "{s}"}`, `<add key="Acme:APIKey" value="{s}" />`,
+				`export ac_key     ="{s}"`, `PROD_AC_KEY="{s}"`, `ac.key="{s}"`,
+				`AC_TOKEN="{s}"`, `acToken="{s}"`, `ac-token="{s}"`,
+			} {
+				if got := re.FindStringSubmatch(strings.ReplaceAll(input, "{s}", secret)); len(got) != 2 || got[1] != secret {
+					t.Errorf("%s: got %q, want the full value", input, got)
+				}
+			}
+			for _, input := range []string{
+				`ACME_PROJECT_ID="{s}"`, `ACME_API_KEY_ID="{s}"`, `NOTACME_API_KEY="{s}"`,
+				`java -Dacme.projectId={s}`, `java --Dacme.apiKey={s}`, `java -dacme.apiKey={s}`,
+				`acme.connect(project_id="{s}")`, `OtherClient(api_key="{s}")`,
+				`{"name": "ACME_PROJECT_ID", "value": "{s}"}`,
+				`AC_KEY_ID="{s}"`, `acXkey="{s}"`, `AC_KEY(api_key="{s}")`,
+			} {
+				if re.MatchString(strings.ReplaceAll(input, "{s}", secret)) {
+					t.Errorf("%s: unexpected match", input)
 				}
 			}
 		})

@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,6 +71,61 @@ func TestStructuredRuleWindowsPreserveFindings(t *testing.T) {
 				want := original.detectFragment(t.Context(), fragment)
 				require.Len(t, want, 2, input)
 				require.Equal(t, want, narrowed.detectFragment(t.Context(), fragment), input)
+			}
+		})
+	}
+}
+
+func TestProviderYAMLWindowsPreserveOwnership(t *testing.T) {
+	cfg, err := config.Default()
+	require.NoError(t, err)
+	rule, ok := cfg.Rule("deepgram-api-key")
+	require.True(t, ok)
+	require.NotEmpty(t, rule.YAMLRegex)
+	cfg.Rules = []config.Rule{rule}
+	const token = "17f86e9a5b2e9fb35d7c103e854a92cd8fb41f0a"
+	const other = "cd3918f10a7384c6339c8c88dd3a84a515a5ac81"
+	const field = `api_key: "` + token + `"`
+	owner := "deepgram:\n"
+	cases := []struct {
+		name, input string
+		want        []string
+	}{
+		{"block", owner + "  model: nova\n  api_key: " + token, []string{token}},
+		{"wrapper", "services:\n  deepgram:\n    auth:\n      " + field, []string{token}},
+		{"CRLF and comments", "deepgram: # owner\r\n  auth:\r\n  # comment\r\n\r\n    " + field, []string{token}},
+		{"quoted hash in value", owner + " model: \"#nova\"\n " + field, []string{token}},
+		{"maximum owner indent", strings.Repeat(" ", 16) + owner + strings.Repeat(" ", 17) + field, []string{token}},
+		{"foreign child", owner + "  other_service:\n    " + field, nil},
+		{"sibling", owner + "  model: nova\nother:\n  " + field, nil},
+		{"dedent", "  deepgram:\n    model: nova\nother: true\n  " + field, nil},
+		{"same indentation", "services:\n  deepgram:\n  " + field, nil},
+		{"mid-line owner", "ordinary text deepgram:\n  " + field, nil},
+		{"wrapper dedent", owner + "  auth:\n    model: nova\n  " + field, nil},
+		{"wrapper offset", owner + "   auth:\n     " + field, nil},
+		{"value boundary", owner + `  api_key: "` + token + `0"`, nil},
+		{"mixed providers", owner + "  model: nova\nother:\n  " + field + "\n" + owner + `  api_key: "` + other + `"`, []string{other}},
+		{"valid scope after rejected match", "  deepgram:\n  " + field + "\n" + owner + `  api_key: "` + other + `"`, []string{other}},
+		{"inline after scope", owner + "  " + field + "\n" + `DeepgramClient(api_key="` + other + `")`, []string{token, other}},
+	}
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		t.Run(engine.Version(), func(t *testing.T) {
+			narrowed := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(1))
+			full := mustNew(t, cfg, WithRegexEngine(engine), WithMaxDecodeDepth(1))
+			clearNarrowing(full)
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					for _, input := range []string{tc.input, base64.StdEncoding.EncodeToString([]byte(tc.input))} {
+						raw := strings.Repeat("unrelated text\n", 60) + input + "\n" + strings.Repeat("unrelated text\n", 60) + input
+						got := narrowed.ScanString(raw)
+						require.Equal(t, full.ScanString(raw), got)
+						var values []string
+						for _, finding := range got {
+							values = append(values, finding.Match.Value)
+						}
+						require.Equal(t, slices.Concat(tc.want, tc.want), values)
+					}
+				})
 			}
 		})
 	}

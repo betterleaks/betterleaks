@@ -46,6 +46,8 @@ type Finding struct {
 	ComponentSetsTruncated bool `json:"component_sets_truncated,omitempty"`
 
 	Tags []string `json:"tags,omitempty"`
+
+	redactionValues []string
 }
 
 // MarshalJSON omits internal attributes and limits Git message metadata to its
@@ -160,6 +162,8 @@ type ComponentFinding struct {
 // Redact removes sensitive information from a finding.
 func (f *Finding) Redact(percent uint) {
 	secrets := f.CredentialValues()
+	secrets = append(secrets, f.redactionValues...)
+	f.redactionValues = nil
 
 	// Replace all primary and component values in each match and its surrounding
 	// text. Longest values win when credentials overlap; replacements are applied
@@ -211,6 +215,26 @@ func (f *Finding) Redact(percent uint) {
 	f.Analysis = SanitizeAnalysis(f.Analysis, secrets)
 	for i := range f.ComponentSets {
 		f.ComponentSets[i].Analysis = SanitizeAnalysis(f.ComponentSets[i].Analysis, secrets)
+	}
+}
+
+// ShareRedactionValues makes redacted output for findings from one fragment
+// mask other findings' values and any extra candidates in the retained text.
+// Companion values are neither serialized nor used as credential components.
+func ShareRedactionValues(findings []Finding, extra ...string) {
+	if len(findings) == 0 || (len(findings) == 1 && len(extra) == 0) {
+		return
+	}
+	values := slices.Clone(extra)
+	for _, finding := range findings {
+		values = append(values, finding.CredentialValues()...)
+	}
+	values = credentialSecretsForRedaction(values)
+	for i := range values {
+		values[i] = strings.Clone(values[i])
+	}
+	for i := range findings {
+		findings[i].redactionValues = values
 	}
 }
 

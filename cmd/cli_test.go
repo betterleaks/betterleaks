@@ -289,6 +289,30 @@ func TestRedactedTraceOutput(t *testing.T) {
 	}
 }
 
+func TestRedactedOutputMasksSiblingFindings(t *testing.T) {
+	const api = "f2a8904e6b13c7d55ad43e812c069b7f"
+	const app = "h9YBimVRSLoJwlDuXxFK8EP0ccAIUQ7ln3CPDTyX"
+	input := "provider \"datadog\" {\n  api_key = \"" + api + "\"\n  app_key = \"" + app + "\"\n}\n"
+	for _, format := range [][]string{{}, {"--jsonl", "--output=-"}} {
+		for _, percent := range []string{"0", "100"} {
+			root, output := newTestCLI(t)
+			root.SetIn(strings.NewReader(input))
+			root.SetArgs(append([]string{"stdin", "--no-banner", "--no-color", "--redact=" + percent, "--exit-code=0"}, format...))
+			require.NoError(t, root.Execute())
+			for _, id := range []string{"datadog-api-key", "datadog-application-key"} {
+				require.Contains(t, output.String(), id)
+			}
+			for _, value := range []string{api, app} {
+				if percent == "0" {
+					require.Contains(t, output.String(), value)
+				} else {
+					require.NotContains(t, output.String(), value)
+				}
+			}
+		}
+	}
+}
+
 func TestDeprecatedScanCommandsRemoved(t *testing.T) {
 	for _, command := range []string{"detect", "protect", "dir", "directory", "file", "files"} {
 		// Removed command names and aliases are ordinary paths for the auto shorthand.

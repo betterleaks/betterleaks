@@ -15,11 +15,10 @@ import (
 	"github.com/betterleaks/betterleaks/v2/scan"
 )
 
-// TestProviderScopes passes each positive test's secret to an SDK call named
-// for the provider of every rule built with ProviderAssignment. With every
-// rule active, the rule must report it, and no rule may report it that does
-// not also report the test's own input: a sibling rule that also claimed the
-// field would share the same shape, and should stay an Assignment.
+// TestProviderScopes probes each rule using the default ProviderAssignment
+// fields by passing its positive test values to a call named for its provider.
+// With every rule active, the rule must report the value, and other rules may
+// report it only if they also report the test's own input.
 func TestProviderScopes(t *testing.T) {
 	cfg, err := rulebuilder.Config()
 	require.NoError(t, err)

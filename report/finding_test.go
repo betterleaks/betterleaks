@@ -73,6 +73,18 @@ func TestRedact_ComponentSets(t *testing.T) {
 	assert.Equal(t, "[redacted]", f.ComponentSets[0].Analysis.Debug["echo"])
 }
 
+func TestSharedRedactionValuesAreClearedFromRedactedCopy(t *testing.T) {
+	findings := []Finding{
+		{Match: Match{Value: "first-private-value", Full: "first-private-value second-private-value"}},
+		{Match: Match{Value: "second-private-value"}},
+	}
+	ShareRedactionValues(findings)
+	redacted := findings[0].RedactedCopy(100)
+	require.Equal(t, "REDACTED REDACTED", redacted.Match.Full)
+	require.Empty(t, redacted.redactionValues)
+	require.Equal(t, "first-private-value second-private-value", findings[0].Match.Full)
+}
+
 func TestRedact_RepeatedComponentValues(t *testing.T) {
 	// When the same ComponentFinding pointer appears in multiple sets (Cartesian product),
 	// partial redaction (percent < 100) must only mask the secret once.

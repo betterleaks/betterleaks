@@ -24,25 +24,82 @@ func Assignment(names []string, pattern string) string {
 }
 
 // ProviderAssignment is Assignment that also matches a credential field, such
-// as api_key or token, inside a scope owned by the provider: a bracket opened
-// on a line that names it, as in deepgram.transcribe(api_key="...") or
+// as api_key or token, inside a scope owned by the provider, as in
+// deepgram.transcribe(api_key="...") or
 // provider "deepgram" {...}, a deepgram: YAML block, or a [deepgram] table.
-// An owner must start with one of names, so names must name the provider,
-// not a field. Use it for a provider's only credential of this shape.
-func ProviderAssignment(names []string, pattern string) string {
+// Add attaches the accompanying YAML matcher when it registers the rule.
+// Names are case-insensitive provider patterns. Use WithFields when the field
+// matters, and WithAssignmentAliases for direct assignments with another name.
+func ProviderAssignment(names []string, pattern string, options ...ProviderAssignmentOption) string {
+	var opts providerAssignmentOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
-	regex := providerAssignmentRegex(names, pattern, insensitive)
-	providerNames[regex] = names
+	regex, yaml := providerAssignmentRegex(names, opts, pattern, insensitive)
+	assignment := providerAssignment{yaml: yaml}
+	if len(opts.fields) == 0 {
+		assignment.names = names
+	}
+	providerAssignments[regex] = assignment
 	return regex
 }
 
-// providerNames maps each regex that ProviderAssignment built to its names.
-var providerNames = map[string][]string{}
+type providerAssignmentOptions struct {
+	fields  []string
+	aliases []string
+}
 
-// ProviderNames reports the names that ProviderAssignment built regex from,
-// or nil if it did not build regex, so tests can probe a rule's scopes.
+// ProviderAssignmentOption customizes which names a provider assignment accepts.
+type ProviderAssignmentOption func(*providerAssignmentOptions)
+
+// WithFields limits matching to the listed field names in provider scopes and
+// provider-prefixed assignments and records. Write names as space-separated
+// words: "api key" also matches apiKey, API_KEY, api-key and api.key.
+func WithFields(fields ...string) ProviderAssignmentOption {
+	patterns := assignmentNamePatterns(fields)
+	return func(opts *providerAssignmentOptions) {
+		opts.fields = append(opts.fields, patterns...)
+	}
+}
+
+// WithAssignmentAliases adds case-insensitive direct assignment names, such as
+// "CO_API_KEY". Use spaces to allow the same spelling variations as WithFields.
+// Aliases apply even with WithFields and do not name provider scopes. If an alias
+// can appear without the provider name, include it in the rule's Keywords.
+func WithAssignmentAliases(names ...string) ProviderAssignmentOption {
+	patterns := assignmentNamePatterns(names)
+	return func(opts *providerAssignmentOptions) {
+		opts.aliases = append(opts.aliases, patterns...)
+	}
+}
+
+func assignmentNamePatterns(names []string) []string {
+	patterns := make([]string, len(names))
+	for i, name := range names {
+		words := strings.Fields(name)
+		if len(words) == 0 {
+			panic("rulebuilder: assignment names and fields must not be blank")
+		}
+		for j, word := range words {
+			words[j] = regexp.QuoteMeta(word)
+		}
+		patterns[i] = strings.Join(words, `[ _.-]?`)
+	}
+	return patterns
+}
+
+type providerAssignment struct {
+	names []string
+	yaml  string
+}
+
+var providerAssignments = map[string]providerAssignment{}
+
+// ProviderNames reports the provider names for a regex that accepts the default
+// credential fields, so tests can probe its scopes with api_key.
 func ProviderNames(regex string) []string {
-	return providerNames[regex]
+	return providerAssignments[regex].names
 }
 
 // Domain matches a credential passed as a URL query parameter on one of
@@ -70,7 +127,9 @@ const (
 	identifierCaseInsensitivePrefix = `(?i:`
 	identifierCaseInsensitiveSuffix = `)`
 	identifierPrefix                = `(?:`
-	identifierSuffix                = `)(?:[ \t\w.-]{0,20})[\s'"]{0,3}`
+	identifierTail                  = `(?:[ \t\w.-]{0,20})`
+	assignmentQuotes                = `[\s'"]{0,3}`
+	identifierSuffix                = `)` + identifierTail + assignmentQuotes
 
 	// commonly used assignment operators or function call
 	//language=regexp
@@ -81,13 +140,13 @@ const (
 	secretPadding      = `[\x60'"\s=]{0,5}`
 	secretPrefix       = secretPadding + `(`
 
-    // A secret ends at a quote, whitespace, a closer, an escaped newline, or
+	// A secret ends at a quote, whitespace, a closer, an escaped newline, or
 	// the end of the text.
 	secretTerminator = `\\?['"\x60]|[\s;)]|\\[nr]|$`
 	secretSuffix     = `)(?:` + secretTerminator + `)`
-    // A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
-	// trailing punctuation, or a closing bracket. 
-	// Assume that secrets in query values contain no "\", "&", ";", or "%", 
+	// A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
+	// trailing punctuation, or a closing bracket.
+	// Assume that secrets in query values contain no "\", "&", ";", or "%",
 	// so a single "\", "&", or "%" also covers "&amp;", "\u0026", and "%26".
 	domainSecretSuffix = `)(?:` + secretTerminator + `|[&#\\%.,/<>\]}])`
 
@@ -96,11 +155,11 @@ const (
 	// The host is case-insensitive.
 	domainPrefix = `(?:^|[^A-Za-z0-9-])(?i:`
 	// The character after the domain is "?", or ":", "/", "?", "\" (a JSON
-	// escape) starting a port or path, so google.com.example.io does not match. 
+	// escape) starting a port or path, so google.com.example.io does not match.
 	// The gap never crosses whitespace, quotes, or into the fragment.
 	domainGapPrefix = `)(?:\?|[:/?\\][^\s"'<>#]{0,`
 	// The parameter follows "?" or "&", including "&amp;" (HTML) and
-	// "\u0026" (JSON written by Go's encoding/json). 
+	// "\u0026" (JSON written by Go's encoding/json).
 	domainGapSuffix   = `}(?:\?|&(?:amp;)?|\\u0026))(?:`
 	domainParamSuffix = `)=(`
 )

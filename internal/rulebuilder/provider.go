@@ -5,78 +5,92 @@ import (
 	"strings"
 )
 
-// Provider scopes. RE2 cannot balance brackets or compare indentation, so a
-// scope is a bracket opened on the provider's line, or a section named for
-// it, followed by text the regex can skip. An unmatched closing bracket ends
-// a bracketed scope; a nested key that is not a wrapper ends a YAML one.
 const (
-	// credentialField is a field that holds the provider's credential. A
-	// bare value field counts only in a record labeled for the provider.
-	credentialField = `(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value`
+	// Match the whole field name. A bare value only counts in a labeled record.
+	credentialField = `(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token`
+	wrapperName     = `(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client`
+	fieldStart      = `["'\x60]?`
+	fieldOperator   = `["'\x60]?[ \t]*(?:=>|[:=])`
 
-	// wrapperName names a section that keeps the enclosing provider, such as
-	// auth: under deepgram:.
-	wrapperName = `(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client`
+	// Skip whole arguments, including flat calls and arrays. A field inside
+	// an unrelated argument does not belong to the enclosing provider.
+	argSpace   = `[ \t]*(?:\r?\n[ \t]*)?`
+	argKey     = `["'\x60]?[\w$.-]+["'\x60]?[ \t]*(?:=>|[:=])[ \t]*`
+	argScalar  = `(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*'|\x60[^\x60\n]*\x60|[\w$.:/+-]+(?:\([^()\n]*\))?|\[[^\[\]\n]*\]|\{[^{}\n]*\})`
+	arg        = `(?:` + argKey + `)?` + argScalar + `[ \t]*,` + argSpace
+	argWrapper = `(?:(?:` + argKey + `)?&?(?:\w+\.)*(?:` + wrapperName + `)[ \t]*[({\[]|["'\x60]?(?:` + wrapperName + `|api[ _.-]?key)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*[\[{])`
+	opener     = `[ \t]*(?:\(` + argSpace + `[\[{]?|\{)`
+	callMember = `(?:` + argSpace + `\.|::)\w+`
 
-	// fieldAssignment is the credential field and its operator, up to the value.
-	fieldAssignment = `["'\x60]?(?:` + credentialField + `)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*["'\x60]?`
-
-	// scopeText is a line of a bracketed scope: any characters but closing
-	// brackets, plus strings and flat groups, which may contain them. A flat
-	// [...] needs a character before it on the line, so a [section] header
-	// still ends a table.
-	scopeText = `(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n)\]}"'\x60]\[[^\[\]\n]*\])*?`
-	// fieldStart precedes a field, so other_api_key and other-api-key do not
-	// contain an api_key field.
-	fieldStart = `[^\w\n"'\x60)\]}-]`
-
-	// lineEnd ends a line, after an optional comment.
-	lineEnd = `[ \t]*(?:#[^\n]*)?\r?\n`
-	// YAML mappings put one entry on each line: a comment, or a key with a
-	// value that does not open a nested mapping.
-	yamlLine   = `[ \t]*(?:["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?` + lineEnd
-	yamlParent = `[ \t]+["']?(?:` + wrapperName + `)["']?[ \t]*:` + lineEnd
-
-	// recordGap separates a record's label from its value field.
+	lineEnd   = `[ \t]*(?:#[^\n]*)?\r?\n`
+	blockLine = `[ \t]*(?:["'\x60]?[\w.-]+["'\x60]?[ \t]*[=:][ \t]*[^\s{\[][^\r\n]*)?` + lineEnd
+	yamlEntry = `["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\r\n]*`
 	recordGap = `(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)`
 
-	// scopeLines bounds the lines between a scope's opener and its field, so
-	// that keyword windows still apply.
-	scopeLines = 8
+	// Match at the start of an identifier, after a qualifier such as PROD_,
+	// or after -D at the start of a JVM argument.
+	qualifiedNameStart = `(?:\b|_|(?:^|[\s"'\x60(])(?-i:-D))`
+	qualifiedNameEnd   = `[ \t]{0,20}`
+
+	scopeLines         = 8
+	maxYAMLOwnerIndent = 16
 )
 
-func providerAssignmentRegex(names []string, secretRegex string, insensitive bool) string {
+func providerAssignmentRegex(names []string, opts providerAssignmentOptions, secretRegex string, insensitive bool) (pattern, yaml string) {
 	provider := `(?:` + strings.Join(names, "|") + `)`
-	lines := func(line string) string {
-		return `(?:` + line + `){0,` + strconv.Itoa(scopeLines) + `}?`
+	fields := credentialField
+	direct := provider + identifierTail
+	// {"name": "DEEPGRAM_API_KEY", "value": ...} or <add key="Deepgram:ApiKey" value="..."/>.
+	recordLabel := provider + `(?:[\w.-]|:\w)*`
+	if len(opts.fields) != 0 {
+		fields = strings.Join(opts.fields, "|")
+		recordLabel = provider + `[ :_.-]?(?:` + fields + `)`
+		direct = qualifiedNameStart + recordLabel + qualifiedNameEnd
+	}
+	if len(opts.aliases) != 0 {
+		direct = `(?:` + direct + `|` + qualifiedNameStart + `(?:` + strings.Join(opts.aliases, "|") + `)` + qualifiedNameEnd + `)`
 	}
 
-	// The direct assignment, as Assignment writes it.
-	var direct strings.Builder
-	direct.WriteString(identifierCaseInsensitivePrefix)
-	writeIdentifiers(&direct, names)
-	direct.WriteString(identifierCaseInsensitiveSuffix + operator + secretPadding)
+	field := fieldStart + `(?:` + fields + `)` + fieldOperator
+	call := `\b(?:new|create|make|init|configure|setup|async)?_?` + provider + `[\w-]*(?:` + callMember + `){0,3}` + opener
+	object := `\b` + provider + `[\w-]*["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:[{\[]|(?:new[ \t]+)?(?:create|make|init)(?:client|config|options)?` + opener + `)`
+	table := `(?m:^)[ \t]*\[\[?[ \t]*(?:["']?[\w-]+["']?\.)*["']?` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
+	block := `(?m:^)[ \t]*(?:provider|resource|data|module)[ \t]+"` + provider + `[\w-]*"(?:[ \t]+"[^"\n]*")?[ \t]*\{` + lineEnd
+	record := `(?:^|[ \t,{<])["']?(?:name|key)["']?[ \t]*(?::|=)[ \t]*["']?` + recordLabel + `["']?` + recordGap + `["']?value` + fieldOperator + `[ \t]*` + fieldStart
+	inline := scopedFields(call+`|`+object) + field + argSpace + fieldStart
+	section := `(?:` + table + `|` + block + `)` + scopeEntries(blockLine, scopeLines-1) + `[ \t]*` + field + `[ \t]*` + fieldStart
+	yamlPrefix := yamlFieldPrefix(provider) + field + `[ \t]*` + fieldStart
+	yaml = `(?i:` + yamlPrefix + `)(` + secretRegex + secretSuffix
+	if insensitive {
+		yaml = caseInsensitive + yaml
+	}
+	return assignmentWithContext(direct, inline+`|`+section+`|`+record, secretRegex, insensitive), yaml
+}
 
-	// A bracket opened on the provider's line: DeepgramClient(...),
-	// deepgram.transcribe(...), "deepgram": {...}, provider "deepgram" {...}.
-	bracket := `\b` + provider + `[^\n(){}\[\];,]*[({\[]`
-	// [deepgram], [services.deepgram], [deepgram.auth]
-	table := `(?m:^)[ \t]*\[\[?[^\]\n]*?\b` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
-	body := lines(scopeText+`\r?\n`) + `(?:` + scopeText + fieldStart + `)??`
-	// deepgram:
-	//   api_key: ...
-	yaml := `(?m:^)[ \t]*["']?` + provider + `[\w-]*["']?[ \t]*:` + lineEnd + `(?:` + yamlParent + `)?` + lines(yamlLine) + `[ \t]+`
-	// A credential field inside one of those scopes.
-	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + `|` + yaml + `)` + fieldAssignment
-	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
-	// or <add key="Deepgram:ApiKey" value="..."/>.
-	record := `\b` + provider + `(?:[\w.-]|:\w)*["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
+func scopeEntries(entry string, maxEntries int) string {
+	return `(?:` + entry + `){0,` + strconv.Itoa(maxEntries) + `}?`
+}
 
+func scopedFields(owners string) string {
+	return `(?:` + owners + `)` + argSpace + scopeEntries(arg, scopeLines-1) + `(?:` + argWrapper + argSpace + scopeEntries(arg, scopeLines-1) + `)?`
+}
+
+func yamlFieldPrefix(provider string) string {
+	// The scanner checks relative indentation on the matched lines. Keep the
+	// grammar and line bounds in the regex without duplicating it per indent.
+	owner := `(?m:^)[ ]{0,` + strconv.Itoa(maxYAMLOwnerIndent) + `}["']?` + provider + `[\w-]*["']?[ \t]*:` + lineEnd
+	entry := `(?: +` + yamlEntry + `)?` + lineEnd
+	wrapper := ` +["']?(?:` + wrapperName + `)["']?[ \t]*:` + lineEnd
+	return owner + `(?:` + scopeEntries(entry, scopeLines-1) + `|` + wrapper + scopeEntries(entry, scopeLines-2) + `) +`
+}
+
+func assignmentWithContext(direct, scoped, secretRegex string, insensitive bool) string {
 	var sb strings.Builder
 	if insensitive {
 		sb.WriteString(caseInsensitive)
 	}
-	sb.WriteString(`(?:` + direct.String() + `|(?i:` + scoped + `|` + record + `))(`)
+	sb.WriteString(`(?:` + identifierCaseInsensitivePrefix + direct + assignmentQuotes + identifierCaseInsensitiveSuffix + operator + secretPadding)
+	sb.WriteString(`|(?i:` + scoped + `))(`)
 	sb.WriteString(secretRegex)
 	sb.WriteString(secretSuffix)
 	return sb.String()

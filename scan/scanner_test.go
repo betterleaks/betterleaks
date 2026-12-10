@@ -692,6 +692,7 @@ func compare(t *testing.T, got, want []report.Finding) {
 	got = stripFindingMetadata(append([]report.Finding(nil), got...))
 	want = stripFindingMetadata(append([]report.Finding(nil), want...))
 	if diff := cmp.Diff(want, got,
+		cmpopts.IgnoreUnexported(report.Finding{}), // redaction-only companion values
 		cmpopts.SortSlices(func(a, b report.Finding) bool {
 			if a.Attr(sources.AttrPath) != b.Attr(sources.AttrPath) {
 				return a.Attr(sources.AttrPath) < b.Attr(sources.AttrPath)

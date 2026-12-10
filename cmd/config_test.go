@@ -382,6 +382,21 @@ func TestConfigShowPreservesTOMLForms(t *testing.T) {
 	}
 }
 
+func TestConfigShowPreservesYAMLRegex(t *testing.T) {
+	path := writeTestConfig(t, `
+[[rules]]
+id = 'test-token'
+regex = 'fixture_token=([a-z0-9]+)'
+yamlRegex = '(?m:^ *)fixture:\n +token: ([a-z0-9]+)'
+`)
+	root, stdout := newTestCLI(t)
+	root.SetArgs([]string{"config", "show", "toml", path})
+	require.NoError(t, root.Execute())
+	cfg, err := configpkg.ParseTOMLString(stdout.String(), "")
+	require.NoError(t, err)
+	require.Equal(t, `(?m:^ *)fixture:\n +token: ([a-z0-9]+)`, cfg.Rules[0].YAMLRegex)
+}
+
 const ruleTestConfig = `
 prefilter = 'attributes["path"] == "ignored.env"'
 filter = 'finding["secret"] == "filtered"'

@@ -313,7 +313,9 @@ func compileKeywordTrie(cfg *configpkg.Config) {
 
 func compileRuleRegexps(cfg *configpkg.Config, engine regexp.Engine) error {
 	for _, rule := range cfg.Rules {
-		for _, entry := range []struct{ kind, pattern string }{{"regex", rule.Regex}, {"path regex", rule.Path}} {
+		for _, entry := range []struct{ kind, pattern string }{
+			{"regex", rule.Regex}, {"YAML regex", rule.YAMLRegex}, {"path regex", rule.Path},
+		} {
 			if entry.pattern == "" {
 				continue
 			}
@@ -343,6 +345,7 @@ type ruleView struct {
 	Description string               `toml:"description,omitempty"`
 	Path        string               `toml:"path,omitempty"`
 	Regex       string               `toml:"regex,omitempty"`
+	YAMLRegex   string               `toml:"yamlRegex,omitempty"`
 	ValueGroup  int                  `toml:"valueGroup,omitempty"`
 	Keywords    []string             `toml:"keywords,omitempty"`
 	Tags        []string             `toml:"tags,omitempty"`
@@ -377,6 +380,7 @@ func renderConfig(cfg *configpkg.Config) configView {
 			Description: rule.Description,
 			Path:        rule.Path,
 			Regex:       rule.Regex,
+			YAMLRegex:   rule.YAMLRegex,
 			ValueGroup:  rule.ValueGroup,
 			Keywords:    rule.Keywords,
 			Tags:        rule.Tags,
@@ -419,6 +423,7 @@ func renderConfigTOML(view configView) string {
 		writeString(&b, "description", rule.Description)
 		writeString(&b, "path", rule.Path)
 		writeString(&b, "regex", rule.Regex)
+		writeString(&b, "yamlRegex", rule.YAMLRegex)
 		writeInt(&b, "valueGroup", rule.ValueGroup)
 		writeStrings(&b, "keywords", rule.Keywords)
 		writeStrings(&b, "tags", rule.Tags)

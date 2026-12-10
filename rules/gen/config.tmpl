@@ -30,6 +30,8 @@ id = "{{$rule.ID}}"
 description = "{{$rule.Description}}"
 {{- with $rule.Regex }}
 regex = '''{{ . }}'''{{ end -}}
+{{- with $rule.YAMLRegex }}
+yamlRegex = '''{{ . }}'''{{ end -}}
 {{- with $rule.Path }}
 path = '''{{ . }}'''{{ end -}}
 {{- with $rule.ValueGroup }}

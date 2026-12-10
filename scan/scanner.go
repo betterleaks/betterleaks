@@ -175,15 +175,17 @@ func (s *fastSem) Release() {
 // owns its execution state and shares the Scanner's detection worker limit.
 // A Scanner must be constructed with New; its zero value is not usable.
 type Scanner struct {
-	ignoredFingerprints map[fingerprint.Hash]struct{}
-	fingerprintKey      []byte
-	maxDecodeDepth      int
-	matchContext        contextwindow.Spec
-	minimumConfidence   string
-	allowSignatures     []string
-	workers             int
-	workerSlots         *fastSem
-	logger              *slog.Logger
+	ignoredFingerprints  map[fingerprint.Hash]struct{}
+	fingerprintKey       []byte
+	maxDecodeDepth       int
+	matchContext         contextwindow.Spec
+	minimumConfidence    string
+	shareRedactionValues bool
+	redactRejectedValues bool
+	allowSignatures      []string
+	workers              int
+	workerSlots          *fastSem
+	logger               *slog.Logger
 
 	keywordMatcher *ahocorasick.Matcher
 
@@ -305,21 +307,23 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		}
 	}
 	s := &Scanner{
-		maxDecodeDepth:     settings.maxDecodeDepth,
-		fingerprintKey:     settings.fingerprintKey,
-		matchContext:       settings.matchContext,
-		minimumConfidence:  settings.minimumConfidence,
-		allowSignatures:    settings.allowSignatures,
-		workers:            settings.workers,
-		workerSlots:        newFastSem(settings.workers),
-		logger:             logging.OrDiscard(settings.logger),
-		keywordMatcher:     ahocorasick.Compile(keywords, true),
-		exprRuntime:        exprRuntime,
-		rulesBySpecificity: rulesBySpecificity,
-		ruleIndexByID:      ruleIndexByID,
-		keywordRuleIndexes: keywordRuleIndexes,
-		anchorRuleIndexes:  anchorRuleIndexes,
-		noKeywordIndexes:   noKeywordIndexes,
+		maxDecodeDepth:       settings.maxDecodeDepth,
+		fingerprintKey:       settings.fingerprintKey,
+		matchContext:         settings.matchContext,
+		minimumConfidence:    settings.minimumConfidence,
+		shareRedactionValues: settings.shareRedactionValues,
+		redactRejectedValues: settings.redactRejectedValues,
+		allowSignatures:      settings.allowSignatures,
+		workers:              settings.workers,
+		workerSlots:          newFastSem(settings.workers),
+		logger:               logging.OrDiscard(settings.logger),
+		keywordMatcher:       ahocorasick.Compile(keywords, true),
+		exprRuntime:          exprRuntime,
+		rulesBySpecificity:   rulesBySpecificity,
+		ruleIndexByID:        ruleIndexByID,
+		keywordRuleIndexes:   keywordRuleIndexes,
+		anchorRuleIndexes:    anchorRuleIndexes,
+		noKeywordIndexes:     noKeywordIndexes,
 	}
 	if len(settings.ignoredFingerprints) > 0 {
 		s.ignoredFingerprints = make(map[fingerprint.Hash]struct{}, len(settings.ignoredFingerprints))
@@ -353,6 +357,11 @@ func (s *Scanner) compileRegexes() error {
 		if rule.regex != nil {
 			if err := rule.regex.Compile(); err != nil {
 				return fmt.Errorf("compile rule %q regex: %w", rule.rule.ID, err)
+			}
+		}
+		if rule.yaml != nil {
+			if err := rule.yaml.Compile(); err != nil {
+				return fmt.Errorf("compile rule %q YAML regex: %w", rule.rule.ID, err)
 			}
 		}
 		if rule.path != nil {
@@ -928,6 +937,9 @@ ScanLoop:
 	}
 	findings = s.filterIndexed(findings, &priorFindings)
 	detachFindingText(findings)
+	if s.shareRedactionValues {
+		report.ShareRedactionValues(findings, detection.redactionValues...)
+	}
 	return findings, detectionErr
 }
 
@@ -976,12 +988,13 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values         *spanCollector
-	higherSpans    []Span
-	spans          []regexspan.Span
-	component      bool
-	lineOffsets    []int
-	lineOffsetsBuf []int
+	values          *spanCollector
+	higherSpans     []Span
+	spans           []regexspan.Span
+	component       bool
+	lineOffsets     []int
+	lineOffsetsBuf  []int
+	redactionValues []string
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -1013,10 +1026,20 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 		rule.Tags = slices.Clone(source.Tags)
 		compiled := compiledRule{rule: rule, hash: hashes[rule.ID]}
 		if rule.Regex != "" {
-			// Share one syntax tree across the internal analyses without retaining it.
-			parsed, err := syntax.Parse(rule.Regex, syntax.Perl)
+			// Reuse the syntax checked when the configuration was loaded.
+			parsed, err := cfg.ParsePattern(rule.Regex)
 			if err != nil {
 				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
+			}
+			compiled.regex = blregexp.FromParsed(rule.Regex, parsed, engine)
+			if rule.YAMLRegex != "" {
+				// Guards must admit either matcher, including YAML-only hits.
+				yaml, err := cfg.ParsePattern(rule.YAMLRegex)
+				if err != nil {
+					return nil, nil, fmt.Errorf("compile rule %q YAML regex: %w", rule.ID, err)
+				}
+				compiled.yaml = blregexp.FromParsed(rule.YAMLRegex, yaml, engine)
+				parsed = &syntax.Regexp{Op: syntax.OpAlternate, Sub: []*syntax.Regexp{parsed, yaml}}
 			}
 			if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
 				compiled.guard = guard
@@ -1046,10 +1069,6 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			}
 			if compiled.span == nil {
 				compiled.literalGuard = inferLiteralGuard(parsed)
-			}
-			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
 			}
 		}
 		if rule.Path != "" {
@@ -1149,15 +1168,6 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 		return true
 	}
-	findRegex := func(raw string) ([][]int, error) {
-		if err := r.regex.Compile(); err != nil {
-			return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
-		}
-		if r.regex.NumSubexp() > 0 {
-			return r.regex.FindAllStringSubmatchIndex(raw, -1), nil
-		}
-		return r.regex.FindAllStringIndex(raw, -1), nil
-	}
 	spans := state.spans
 	var localWindows regexspan.Windows
 	if len(spans) == 0 {
@@ -1178,7 +1188,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 	}
 	if len(spans) == 0 {
 		var err error
-		matches, err = findRegex(currentRaw)
+		matches, err = r.findMatches(currentRaw, true, true)
 		if err != nil {
 			return nil, err
 		}
@@ -1192,7 +1202,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			if !hasRequirements(seg) {
 				continue
 			}
-			part, err := findRegex(seg)
+			part, err := r.findMatches(seg, span.Start == 0 || currentRaw[span.Start-1] == '\n', true)
 			if err != nil {
 				return nil, err
 			}
@@ -1338,6 +1348,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 
 		// move to filter?
 		if s.containsAllowSignature(finding.Match.Line) {
+			if s.redactRejectedValues && state.values == nil {
+				state.redactionValues = append(state.redactionValues, finding.Match.Value)
+			}
 			logTrace(logger, "skipping finding: allow signature found", "rule_id", finding.RuleID)
 			continue
 		}
@@ -1421,6 +1434,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				}
 				logger.Warn("global filter eval error", "error", err)
 			} else if skip {
+				if s.redactRejectedValues && state.values == nil {
+					state.redactionValues = append(state.redactionValues, finding.Match.Value)
+				}
 				logTrace(logger, "skipping finding: global filter", "rule_id", finding.RuleID)
 				continue
 			}
@@ -1437,6 +1453,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				}
 				logger.Warn("rule filter eval error", "error", err)
 			} else if skip {
+				if s.redactRejectedValues && state.values == nil {
+					state.redactionValues = append(state.redactionValues, finding.Match.Value)
+				}
 				logTrace(logger, "skipping finding: rule filter", "rule_id", finding.RuleID)
 				continue
 			}
@@ -1491,10 +1510,11 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 				continue
 			}
 		}
-		if err := comp.regex.Compile(); err != nil {
-			return false, fmt.Errorf("compile rule %q regex: %w", comp.rule.ID, err)
+		matches, err := comp.findMatches(currentRaw, true, false)
+		if err != nil {
+			return false, err
 		}
-		for _, m := range comp.regex.FindAllStringIndex(currentRaw, -1) {
+		for _, m := range matches {
 			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, m[0], m[1])) > 0 {
 				return true, nil
 			}

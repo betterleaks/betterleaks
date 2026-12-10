@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp/syntax"
+	"slices"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
@@ -28,6 +29,10 @@ type Rule struct {
 	// Regex is a Go regular expression pattern used to detect secrets.
 	// An empty pattern disables content matching. Scanner owns compilation.
 	Regex string `toml:"regex"`
+	// YAMLRegex is a supplemental provider-scope pattern with the same capture
+	// layout as Regex. It starts with a YAML mapping header; its first capture
+	// begins at the value. The scanner verifies indentation between those points.
+	YAMLRegex string `toml:"yamlRegex,omitempty"`
 
 	// Path is a Go regular expression pattern used to filter secrets by path.
 	// An empty pattern matches any path when Regex is set.
@@ -110,6 +115,10 @@ type Component struct {
 
 // Validate guards against common misconfigurations.
 func (r *Rule) Validate() error {
+	return r.validate(parsePattern)
+}
+
+func (r *Rule) validate(parse func(string) (*syntax.Regexp, error)) error {
 	if r == nil {
 		return errors.New("rule is required")
 	}
@@ -138,7 +147,7 @@ func (r *Rule) Validate() error {
 		return fmt.Errorf("%s: invalid confidence %q (expected low, medium, or high)", r.ID, r.Confidence)
 	}
 
-	maxCapture, err := r.validatePatterns()
+	maxCapture, err := r.validatePatterns(parse)
 	if err != nil {
 		return err
 	}
@@ -180,22 +189,35 @@ func (r *Rule) Validate() error {
 	return r.validateTests()
 }
 
+func parsePattern(pattern string) (*syntax.Regexp, error) {
+	return syntax.Parse(pattern, syntax.Perl)
+}
+
 // validatePatterns checks syntax without creating runtime regex objects.
-// Translation also calls it before merging to reject invalid definitions even
-// when a later duplicate or extension would replace their patterns.
-func (r *Rule) validatePatterns() (int, error) {
+func (r *Rule) validatePatterns(parse func(string) (*syntax.Regexp, error)) (int, error) {
 	if r.Path != "" {
-		if _, err := syntax.Parse(r.Path, syntax.Perl); err != nil {
+		if _, err := parse(r.Path); err != nil {
 			return 0, fmt.Errorf("%s: invalid path regex %q: %w", r.ID, r.Path, err)
 		}
 	}
 	maxCapture := 0
 	if r.Regex != "" {
-		parsed, err := syntax.Parse(r.Regex, syntax.Perl)
+		parsed, err := parse(r.Regex)
 		if err != nil {
 			return 0, fmt.Errorf("%s: invalid regex %q: %w", r.ID, r.Regex, err)
 		}
 		maxCapture = parsed.MaxCap()
+		if r.YAMLRegex != "" {
+			yaml, err := parse(r.YAMLRegex)
+			if err != nil {
+				return 0, fmt.Errorf("%s: invalid YAML regex: %w", r.ID, err)
+			}
+			if yaml.MaxCap() == 0 || !slices.Equal(parsed.CapNames(), yaml.CapNames()) {
+				return 0, fmt.Errorf("%s: YAML regex must capture the credential and use the same captures as regex", r.ID)
+			}
+		}
+	} else if r.YAMLRegex != "" {
+		return 0, fmt.Errorf("%s: YAML regex requires a primary regex", r.ID)
 	}
 
 	return maxCapture, nil
