@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Identified a Twitter API Key, which may compromise Twitter application integrations and user data security.",
 	ID:          "twitter-api-key",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"twitter"}, `(?i)[a-z0-9]{25}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"twitter"}, `(?i)[a-z0-9]{25}`),
 	Keywords:    []string{"twitter"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a Twitter API Secret, risking the security of Twitter app integrations and sensitive data access.",
 	ID:          "twitter-api-secret",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"twitter"}, `(?i)[a-z0-9]{50}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"twitter"}, `(?i)[a-z0-9]{50}`),
 	Keywords:    []string{"twitter"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -33,7 +33,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Discovered a Twitter Bearer Token, potentially compromising API access and data retrieval from Twitter.",
 	ID:          "twitter-bearer-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"twitter"}, "(?i)A{22}[a-zA-Z0-9%]{80,100}"),
+	Regex:       rulebuilder.ProviderAssignment([]string{"twitter"}, "(?i)A{22}[a-zA-Z0-9%]{80,100}"),
 	Keywords:    []string{"twitter"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -45,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Twitter Access Token, posing a risk of unauthorized account operations and social media data exposure.",
 	ID:          "twitter-access-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"twitter"}, "(?i)[0-9]{15,25}-[a-zA-Z0-9]{20,40}"),
+	Regex:       rulebuilder.ProviderAssignment([]string{"twitter"}, "(?i)[0-9]{15,25}-[a-zA-Z0-9]{20,40}"),
 	Keywords:    []string{"twitter"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -57,7 +57,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Uncovered a Twitter Access Secret, potentially risking unauthorized Twitter integrations and data breaches.",
 	ID:          "twitter-access-secret",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"twitter"}, `(?i)[a-z0-9]{45}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"twitter"}, `(?i)[a-z0-9]{45}`),
 	Keywords:    []string{"twitter"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{

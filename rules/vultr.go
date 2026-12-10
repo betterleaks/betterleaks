@@ -36,7 +36,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "vultr-api-key.1",
 	Confidence:   "medium",
 	Description:  "Vultr API key, which may allow management of cloud account resources.",
-	Regex:        rulebuilder.Assignment([]string{"vultr"}, `(?i)[a-f0-9]{36}`),
+	Regex:        rulebuilder.ProviderAssignment([]string{"vultr"}, `(?i)[a-f0-9]{36}`),
 	Keywords:     []string{"vultr"},
 	ValidateExpr: vultrValidateExpr,
 	FilterExpr:   rulebuilder.MinEntropy(3.4),

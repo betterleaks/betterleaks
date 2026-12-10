@@ -165,6 +165,80 @@ func TestSemiGenericRegex(t *testing.T) {
 	}
 }
 
+// TestProviderAssignment checks which scopes attribute a credential field to
+// the provider. {s} is the secret; every valid string must capture it.
+func TestProviderAssignment(t *testing.T) {
+	const secret = "5f0c2a9e81d7b34c"
+	pattern := ProviderAssignment([]string{"acme"}, `(?i)[a-f0-9]{16}`)
+	valid := map[string]string{
+		"direct assignment":         `ACME_API_KEY = "{s}"`,
+		"call":                      `AcmeClient(api_key="{s}")`,
+		"call in a comment":         `# AcmeClient(api_key="{s}")`,
+		"call with bare key field":  `AcmeClient(key="{s}", token="0000")`,
+		"constructor method":        `acme.NewClient(token="{s}")`,
+		"ruby constructor":          `AcmeClient.new(api_key: "{s}")`,
+		"multiline call":            "AcmeClient(\n    logger=get_logger(\"acme\"),\n    trace_id=\"9a3c4e5f60718293\",\n    api_key=\"{s}\",\n)",
+		"quoted paren before field": `AcmeClient(note="unbalanced ) inside", api_key="{s}")`,
+		"js options object":         "new Acme({\n  apiKey: \"{s}\",\n});",
+		"php array":                 `$c = new Acme(['api_key' => '{s}']);`,
+		"go options struct":         `c := acme.New("", &interfaces.ClientOptions{APIAccessKey: "{s}"})`,
+		"factory assigned":          `const acme = createClient({ apiKey: "{s}" });`,
+		"json object":               `{"acme": {"x-api-key": "{s}"}}`,
+		"yaml block":                "acme:\n  model: nova\n  api_key: {s}",
+		"yaml wrapper":              "services:\n  acme:\n    auth:\n      api-key: \"{s}\"",
+		"toml table":                "[acme]\nmodel = \"nova\" # comment\n\napi_key = \"{s}\"",
+		"toml nested table":         "[services.acme.auth]\ntoken = \"{s}\"",
+		"hcl block":                 "provider \"acme\" {\n  region  = \"us\"\n  api_key = \"{s}\"\n}",
+		"json record":               `{"name": "ACME_API_KEY", "value": "{s}"}`,
+		"yaml record":               "- name: ACME_API_KEY\n  value: \"{s}\"",
+		"xml record":                `<add key="Acme:ApiKey" value="{s}" />`,
+	}
+	invalid := map[string]string{
+		"other caller":              `OtherClient(api_key="{s}")`,
+		"provider inside a name":    `MockAcmeClient(api_key="{s}")`,
+		"arbitrary method":          `acme.transcribe(api_key="{s}")`,
+		"underscore field prefix":   `AcmeClient(other_api_key="{s}")`,
+		"hyphen field prefix":       `AcmeClient(other-api-key="{s}")`,
+		"dotted field prefix":       `AcmeClient(other.api_key="{s}")`,
+		"field suffix":              `AcmeClient(api_key_id="{s}")`,
+		"comparison":                `AcmeClient(api_key == "{s}")`,
+		"foreign nested call":       `AcmeClient(OtherClient(api_key="{s}"))`,
+		"closed call":               `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
+		"commented opener":          "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
+		"foreign factory assigned":  `const acme = OtherClient({ apiKey: "{s}" });`,
+		"yaml foreign child":        "acme:\n  other_service:\n    api_key: {s}",
+		"yaml sibling":              "acme:\n  model: nova\nother:\n  api_key: {s}",
+		"toml next table":           "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
+		"toml foreign subtable":     "[acme.other_service]\napi_key = \"{s}\"",
+		"hcl foreign block":         "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
+		"comparison block":          "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
+		"provider as a value":       `{"model": "acme", "api_key": "{s}"}`,
+		"bare value in a scope":     `{"acme": {"value": "{s}", "name": "model"}}`,
+		"field beyond the entries":  `AcmeClient(a=1, b=2, c=3, d=4, e=5, f=6, g=7, h=8, i=9, api_key="{s}")`,
+		"value with a longer token": `AcmeClient(api_key="{s}extra")`,
+	}
+	for _, engine := range engines {
+		t.Run(engine.Version(), func(t *testing.T) {
+			re := compileForEngine(t, engine, pattern)
+			if re.NumSubexp() != 1 {
+				t.Fatalf("expected one capture group, got %d\n%s", re.NumSubexp(), re)
+			}
+			for name, input := range valid {
+				input = strings.ReplaceAll(input, "{s}", secret)
+				if got := re.FindStringSubmatch(input); len(got) != 2 || got[1] != secret {
+					t.Errorf("%s: got %q, want %q\ninput: %s", name, got, secret, input)
+				}
+			}
+			for name, input := range invalid {
+				input = strings.ReplaceAll(input, "{s}", secret)
+				if got := re.FindStringSubmatch(input); got != nil {
+					t.Errorf("%s: unexpected match %q\ninput: %s", name, got[0], input)
+				}
+			}
+		})
+	}
+}
+
 func TestUniqueTokenRegex(t *testing.T) {
 	tests := []struct {
 		name              string

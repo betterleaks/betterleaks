@@ -23,6 +23,18 @@ func Assignment(names []string, pattern string) string {
 	return semiGenericRegex(names, pattern, insensitive)
 }
 
+// ProviderAssignment is Assignment that also matches a credential field, such
+// as api_key or token, inside a call, object, or config block owned by the
+// provider: DeepgramClient(api_key="..."), a deepgram: YAML block, a
+// [deepgram] table, or provider "deepgram" {...}. An owner's name must start
+// with one of names, so names must name the provider, not a field. Use it for
+// a provider's only credential of this shape; sibling rules that share a
+// shape would both claim the same field.
+func ProviderAssignment(names []string, pattern string) string {
+	pattern, insensitive := strings.CutPrefix(pattern, "(?i)")
+	return providerAssignmentRegex(names, pattern, insensitive)
+}
+
 // Domain matches a credential passed as a URL query parameter on one of
 // domains, or a subdomain of one. Domains and params are literals. The host
 // is case-insensitive; parameter names are case-sensitive. pattern is the
@@ -56,7 +68,8 @@ const (
 
 	// boundaries for the secret
 	secretPrefixUnique = `\b(`
-	secretPrefix       = `[\x60'"\s=]{0,5}(`
+	secretPadding      = `[\x60'"\s=]{0,5}`
+	secretPrefix       = secretPadding + `(`
 
     // A secret ends at a quote, whitespace, a closer, an escaped newline, or
 	// the end of the text.

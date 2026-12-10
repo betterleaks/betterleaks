@@ -23,7 +23,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "plaid-secret-key",
 	Confidence:  "medium",
 	Description: "Detected a Plaid Secret key, risking unauthorized access to financial accounts and sensitive transaction data.",
-	Regex:       rulebuilder.Assignment([]string{"plaid"}, `(?i)[a-z0-9]{30}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"plaid"}, `(?i)[a-z0-9]{30}`),
 	Keywords: []string{
 		"plaid",
 	},
@@ -37,7 +37,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "plaid-api-token",
 	Confidence:  "high",
 	Description: "Discovered a Plaid API Token, potentially compromising financial data aggregation and banking services.",
-	Regex: rulebuilder.Assignment(
+	Regex: rulebuilder.ProviderAssignment(
 		[]string{"plaid"},
 		`(?i)access-(?:sandbox|development|production)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
 	),

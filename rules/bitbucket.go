@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Discovered a potential Bitbucket Client Secret, posing a risk of compromised code repositories and unauthorized access.",
 	ID:          "bitbucket-client-secret",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"bitbucket"}, `(?i)[a-z0-9=_\-]{64}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"bitbucket"}, `(?i)[a-z0-9=_\-]{64}`),
 	Keywords:    []string{"bitbucket"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{

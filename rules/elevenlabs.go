@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "elevenlabs-api-key",
 	Confidence:   "high",
 	Description:  "Detected an ElevenLabs API Key, which may expose AI voice synthesis services to unauthorized access.",
-	Regex:        rulebuilder.Assignment([]string{"elevenlabs"}, `(?i)sk_[0-9a-f]{48}`),
+	Regex:        rulebuilder.ProviderAssignment([]string{"elevenlabs"}, `(?i)sk_[0-9a-f]{48}`),
 	Keywords:     []string{"elevenlabs"},
 	FilterExpr:   `entropy(finding["secret"]) <= 3.5`,
 	ValidateExpr: elevenlabsValidateExpr,

@@ -45,9 +45,18 @@ func Config() (*config.Config, error) {
 	}
 	cfg := baseConfig()
 	files := make(map[string]string, len(registered))
+	patterns := make(map[string]string, len(registered))
 	for _, r := range registered {
 		if previous, ok := files[r.rule.ID]; ok {
 			return nil, fmt.Errorf("%s: rule %q is already defined in %s", r.file, r.rule.ID, previous)
+		}
+		// Identical regexes report every match twice under different names;
+		// one rule should describe the format.
+		if pattern := r.rule.Path + "\x00" + r.rule.Regex; r.rule.Regex != "" {
+			if previous, ok := patterns[pattern]; ok {
+				return nil, fmt.Errorf("%s: rule %q has the same regex and path as rule %q", r.file, r.rule.ID, previous)
+			}
+			patterns[pattern] = r.rule.ID
 		}
 		if err := r.rule.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.file, err)

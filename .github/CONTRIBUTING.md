@@ -86,7 +86,7 @@ from them.
        Confidence:  "medium",
 
        // Regex used for detecting secrets. See below for more details
-       Regex: rulebuilder.Assignment([]string{"beamer"}, `(?i)b_[a-z0-9=_\-]{44}`),
+       Regex: rulebuilder.ProviderAssignment([]string{"beamer"}, `(?i)b_[a-z0-9=_\-]{44}`),
 
        // Lowercase keywords used for string matching on fragments (think of this as a prefilter)
        Keywords: []string{"beamer"},
@@ -100,7 +100,7 @@ from them.
    ```
 
    To help with maintenance, _most_ rules should be uniform, so build the regex
-   with one of two `rulebuilder` helpers:
+   with one of three `rulebuilder` helpers:
 
    - `Token(pattern)` for a credential distinctive enough to stand alone. It
      adds the standard token boundaries. Pulumi's API token has the prefix
@@ -110,12 +110,19 @@ from them.
      not unique enough on its own. Names are case-insensitive regex fragments
      and should match the rule's `Keywords`: both tell Betterleaks "_at least
      one of these strings must be present to be considered a leak_".
+   - `ProviderAssignment(names, pattern)` for a provider's only credential of
+     this shape. It is `Assignment` that also finds the credential in a field
+     such as `api_key` or `token` inside a call, object, or config block named
+     for the provider: `BeamerClient(api_key="b_...")`, a `beamer:` YAML block,
+     a `[beamer]` table, or `provider "beamer" {...}`. Here names must name the
+     provider, not a field. Keep `Assignment` for client IDs, component rules,
+     and sibling rules whose values share a shape.
 
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.
-   Write a raw `Regex` only when neither helper fits.
+   Write a raw `Regex` only when no helper fits.
 
-   Both helpers are tested once across common assignment syntaxes (env files,
+   The helpers are tested once across common assignment syntaxes (env files,
    JSON, YAML, source code), so a rule's tests only need to prove its format:
 
    - `Match(name, input, secret)`: `input` must produce exactly one finding,

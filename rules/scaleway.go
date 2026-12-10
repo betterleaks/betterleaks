@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "scaleway-secret-key",
 	Confidence:  "high",
 	Description: "Identified a standalone Scaleway Secret Key. This can be used to authenticate API requests.",
-	Regex: rulebuilder.Assignment(
+	Regex: rulebuilder.ProviderAssignment(
 		[]string{`(?:scaleway|scw).{0,20}?(?:secret|token)`},
 		`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
 	),

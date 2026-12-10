@@ -14,7 +14,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "crates-io-api-key",
 	Confidence:  "high",
 	Description: "crates.io API key.",
-	Regex:       rulebuilder.Assignment([]string{`crates(?:[_.-]?io)?`}, `(?i)cio[A-Za-z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{`crates(?:[_.-]?io)?`}, `(?i)cio[A-Za-z0-9]{32}`),
 	Keywords:    []string{"crates"},
 	// crates.io rejects Go's default User-Agent with an empty 403. Scoped tokens lacking an endpoint scope get 403.
 	ValidateExpr: `let r = http.get("https://crates.io/api/v1/crates?following=1&per_page=1", {

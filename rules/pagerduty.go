@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "pagerduty-authorization-token.1",
 	Confidence:  "high",
 	Description: "PagerDuty authorization token, which may allow access to PagerDuty account and incident data.",
-	Regex:       rulebuilder.Assignment([]string{"pagerduty"}, `u\+[A-Za-z0-9_+-]{18}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"pagerduty"}, `u\+[A-Za-z0-9_+-]{18}`),
 	Keywords:    []string{"pagerduty"},
 	ValidateExpr: `let r = http.get("https://api.pagerduty.com/users?limit=1", {
     "Authorization": "Token token=" + finding["secret"],
