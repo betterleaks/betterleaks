@@ -139,6 +139,29 @@ description = "Identified a potential Adafruit API Key, which could lead to unau
 regex = '''(?i)(?:adafruit)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9_-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["adafruit"]
+validate = '''
+let r = http.get("https://io.adafruit.com/api/v2/user", {"X-AIO-Key": finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["user", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["user", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["user", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "name": type(input["name"]) == "string" ? input["name"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
