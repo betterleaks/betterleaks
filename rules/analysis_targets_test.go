@@ -1046,3 +1046,80 @@ func TestRecursionAPIKeyValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCadenceCITokenValidation(t *testing.T) {
+	fixture := targetFixture{
+		ruleID:     "cadence-ci-token",
+		url:        "https://api.melodium.tech/0.1/token/check",
+		authHeader: "Authorization",
+		authValue:  "Bearer fixture-secret-us20",
+	}
+	for _, test := range []struct {
+		name   string
+		status int
+		body   string
+		want   report.ValidationStatus
+	}{
+		{"live token", 200, `{"kind":"run"}`, report.ValidationStatusValid},
+		{"success without kind", 200, `{}`, report.ValidationStatusUnknown},
+		{"unknown or revoked token", 401, ``, report.ValidationStatusInvalid},
+		{"rate limited", 429, ``, report.ValidationStatusUnknown},
+		{"unavailable", 503, ``, report.ValidationStatusUnknown},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, _ := runTargetFixture(t, testRule(t, fixture.ruleID), fixture, test.status, test.body, false)
+			assert.Equal(t, test.want, result.Status)
+		})
+	}
+}
+
+func TestCadenceCITokenRevocation(t *testing.T) {
+	type reply struct {
+		status int
+		body   string
+	}
+	const token = "cad_r_fixture"
+	accepted := reply{202, ``}
+	rule := testRule(t, "cadence-ci-token")
+	for _, tc := range []struct {
+		name    string
+		replies []reply
+		want    string
+	}{
+		{"confirmed by check", []reply{accepted, {401, ``}}, "revoked"},
+		{"still accepted", []reply{accepted, {200, `{"kind":"run"}`}}, "unknown"},
+		{"check rate limited", []reply{accepted, {429, ``}}, "unknown"},
+		{"revoke rate limited", []reply{{429, ``}}, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				require.Less(t, calls, len(tc.replies), "unexpected request to %s", req.URL)
+				if calls == 0 {
+					assert.Equal(t, "https://api.melodium.tech/0.1/token/revoke", req.URL.String())
+					assert.Equal(t, http.MethodPost, req.Method)
+					assert.Equal(t, "application/json", req.Header.Get("Content-Type"))
+					assert.Empty(t, req.Header.Get("Authorization"))
+					payload, err := io.ReadAll(req.Body)
+					require.NoError(t, err)
+					assert.JSONEq(t, `{"tokens":["cad_r_fixture"]}`, string(payload))
+				} else {
+					assert.Equal(t, "https://api.melodium.tech/0.1/token/check", req.URL.String())
+					assert.Equal(t, http.MethodGet, req.Method)
+					assert.Equal(t, "Bearer "+token, req.Header.Get("Authorization"))
+				}
+				reply := tc.replies[calls]
+				calls++
+				return &http.Response{StatusCode: reply.status, Body: io.NopCloser(strings.NewReader(reply.body))}, nil
+			})})
+			require.NoError(t, err)
+			program, err := runtime.CompileRevocation(rule.RevokeExpr)
+			require.NoError(t, err)
+			result, err := runtime.EvalRevocationWithComponents(t.Context(), program,
+				map[string]string{"rule_id": rule.ID, "secret": token}, nil, nil, exprruntime.EvalOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.Value.(map[string]any)["result"])
+			assert.Equal(t, len(tc.replies), calls)
+		})
+	}
+}

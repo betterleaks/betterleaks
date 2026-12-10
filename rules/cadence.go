@@ -5,16 +5,19 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
+// https://docs.cadence.ci/en/console/keys#format
 // Cadence.CI tokens are cad_<kind>_<random>_<checksum>, where kind is 1 or 2
 // lowercase letters, random is 48 base62 characters and checksum is the CRC32
 // (IEEE) of the rest as 6 base62 digits.
 
+// https://docs.cadence.ci/en/console/keys#checking-a-token
 // GET /token/check answers 200 {"kind": ...} for a live token and 401 otherwise.
 var cadenceValidateExpr = rulebuilder.BearerGetValidationExpr(
 	"https://api.melodium.tech/0.1/token/check",
 	`(r.json?.kind ?? "") != ""`,
 )
 
+// https://docs.cadence.ci/en/console/keys#when-a-token-leaks
 // POST /token/revoke answers 202 whether or not the token existed, so the
 // revocation is confirmed by /token/check refusing the token afterwards.
 const cadenceRevokeExpr = `let revoked = http.post("https://api.melodium.tech/0.1/token/revoke", {
