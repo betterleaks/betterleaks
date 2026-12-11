@@ -4,7 +4,7 @@ High-performance in-process secret and credential detection powered by Go (bindi
 """
 
 import os
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from betterleaks_sdk._lib import (
     _NativeRedactorBacking,
@@ -127,12 +127,13 @@ class Scanner:
         max_input_bytes: Optional[int] = None,
         max_findings: Optional[int] = None,
         redact: bool = False,
-        local_checks: Optional[Literal["validate", "analyze"]] = None,
         minimum_confidence: Optional[str] = None,
         match_context: Optional[str] = None,
         allow_signatures: Optional[Sequence[str]] = None,
         ignored_fingerprints: Optional[Sequence[str]] = None,
         fingerprint_key: Optional[bytes] = None,
+        validate: bool = False,
+        analyze: bool = False,
     ) -> None:
         self._backing = create_backing(
             config_path=config_path,
@@ -142,12 +143,13 @@ class Scanner:
             max_input_bytes=max_input_bytes,
             max_findings=max_findings,
             redact=redact,
-            local_checks=local_checks,
             minimum_confidence=minimum_confidence,
             match_context=match_context,
             allow_signatures=allow_signatures,
             ignored_fingerprints=ignored_fingerprints,
             fingerprint_key=fingerprint_key,
+            validate=validate,
+            analyze=analyze,
         )
 
     def scan_string(
@@ -339,12 +341,13 @@ def create_scanner(
     max_input_bytes: Optional[int] = None,
     max_findings: Optional[int] = None,
     redact: bool = False,
-    local_checks: Optional[Literal["validate", "analyze"]] = None,
     minimum_confidence: Optional[str] = None,
     match_context: Optional[str] = None,
     allow_signatures: Optional[Sequence[str]] = None,
     ignored_fingerprints: Optional[Sequence[str]] = None,
     fingerprint_key: Optional[bytes] = None,
+    validate: bool = False,
+    analyze: bool = False,
 ) -> Scanner:
     """Create a configured reusable Betterleaks scanner."""
     return Scanner(
@@ -355,12 +358,13 @@ def create_scanner(
         max_input_bytes=max_input_bytes,
         max_findings=max_findings,
         redact=redact,
-        local_checks=local_checks,
         minimum_confidence=minimum_confidence,
         match_context=match_context,
         allow_signatures=allow_signatures,
         ignored_fingerprints=ignored_fingerprints,
         fingerprint_key=fingerprint_key,
+        validate=validate,
+        analyze=analyze,
     )
 
 

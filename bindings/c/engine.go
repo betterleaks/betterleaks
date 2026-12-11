@@ -14,9 +14,10 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/betterleaks/betterleaks/v2/analyze"
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
-	"github.com/betterleaks/betterleaks/v2/internal/provider"
+	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -64,20 +65,20 @@ type engineOptions struct {
 }
 
 type scannerOptions struct {
-	LocalChecks string `json:"local_checks"`
 	engineOptions
 	MinimumConfidence   string   `json:"minimum_confidence"`
 	MatchContext        string   `json:"match_context"`
 	AllowSignatures     []string `json:"allow_signatures"`
 	IgnoredFingerprints []string `json:"ignored_fingerprints"`
 	FingerprintKey      *string  `json:"fingerprint_key"`
+	Validate            bool     `json:"validate"`
+	Analyze             bool     `json:"analyze"`
 	Redact              bool     `json:"redact"`
 	MaxFindings         int      `json:"max_findings"`
 }
 
 type nativeScanner struct {
-	checks        provider.LocalChecks
-	scanner       *scan.Scanner
+	runner        *pipeline.Pipeline
 	prefilter     sources.PrefilterFunc
 	configHash    string
 	maxInputBytes int
@@ -186,15 +187,25 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
-	var checks provider.LocalChecks
-	switch options.LocalChecks {
-	case "":
-	case "validate", "analyze":
-		checks = provider.NewLocalChecks(cfg, options.LocalChecks == "analyze")
-	default:
-		return nil, failure(statusInvalid, "local_checks must be validate or analyze")
+	var analyzer *analyze.Analyzer
+	var pipelineOptions []pipeline.Option
+	if options.Validate || options.Analyze {
+		analyzer, err = analyze.New(cfg, analyze.WithRegexEngine(engine), analyze.WithPrecompile())
+		if err != nil {
+			return nil, &apiError{statusConfig, err}
+		}
+		if !options.Analyze {
+			pipelineOptions = append(pipelineOptions, pipeline.WithValidationOnly())
+		}
 	}
-	return &nativeScanner{scanner: scanner, prefilter: skip, configHash: cfg.Hash(), maxInputBytes: options.MaxInputBytes, maxFindings: options.MaxFindings, mask: mask, checks: checks}, nil
+	runner, err := pipeline.New(scanner, analyzer, pipelineOptions...)
+	if err != nil {
+		return nil, &apiError{statusConfig, err}
+	}
+	return &nativeScanner{
+		runner: runner, prefilter: skip, configHash: cfg.Hash(),
+		maxInputBytes: options.MaxInputBytes, maxFindings: options.MaxFindings, mask: mask,
+	}, nil
 }
 
 type scanSummary struct {
@@ -303,16 +314,11 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 
 func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler scan.Handler) (scanSummary, error) {
 	count := 0
-	summary, err := s.scanner.Scan(ctx, source, func(f report.Finding) error {
+	summary, err := s.runner.Scan(ctx, source, func(f report.Finding) error {
 		if count == s.maxFindings {
 			return failure(statusLimit, "scan exceeds max_findings")
 		}
 		count++
-		if s.checks != nil {
-			if err := s.checks.Apply(ctx, &f); err != nil {
-				return err
-			}
-		}
 		return handler(f)
 	})
 	if err != nil {
@@ -322,5 +328,5 @@ func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler 
 		}
 		return scanSummary{}, &apiError{statusScan, err}
 	}
-	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.Findings}, nil
+	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.EmittedFindings, Warnings: 0}, nil
 }

@@ -100,7 +100,7 @@ class AnalysisIdentity:
 
 @dataclass(repr=False)
 class Analysis:
-    """Local rule evidence. A valid result does not establish provider liveness."""
+    """Validation status and optional identity and capabilities from the configured rule."""
 
     status: str
     status_reason: Optional[str] = None
