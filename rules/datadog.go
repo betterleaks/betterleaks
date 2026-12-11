@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "datadog-api-key",
 	Confidence:  "high",
 	Description: "Detected a Datadog API key, potentially risking monitoring and analytics data exposure and manipulation.",
-	Regex:       rulebuilder.Assignment([]string{"datadog"}, `(?i)[a-z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"datadog"}, `(?i)[a-z0-9]{32}`),
 	Keywords: []string{
 		"datadog",
 	},
@@ -33,7 +33,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "datadog-application-key",
 	Confidence:  "high",
 	Description: "Detected a Datadog application key, which may expose Datadog account and monitoring data when paired with an API key.",
-	Regex:       rulebuilder.Assignment([]string{"datadog"}, `(?i)[A-Za-z0-9-]{40}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"datadog"}, `(?i)[A-Za-z0-9-]{40}`),
 	Keywords: []string{
 		"datadog",
 	},

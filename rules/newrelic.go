@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "new-relic-user-api-key",
 	Confidence:  "high",
 	Description: "Discovered a New Relic user API Key, which could lead to compromised application insights and performance monitoring.",
-	Regex:       rulebuilder.Assignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRAK-[a-z0-9]{27}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRAK-[a-z0-9]{27}`),
 	Keywords: []string{
 		"nrak",
 	},
@@ -46,7 +46,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "new-relic-browser-api-token",
 	Confidence:  "high",
 	Description: "Identified a New Relic ingest browser API token, risking unauthorized access to application performance data and analytics.",
-	Regex:       rulebuilder.Assignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRJS-[a-f0-9]{19}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRJS-[a-f0-9]{19}`),
 	Keywords: []string{
 		"nrjs-",
 	},
@@ -60,7 +60,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "new-relic-insert-key",
 	Confidence:  "high",
 	Description: "Discovered a New Relic insight insert key, compromising data injection into the platform.",
-	Regex:       rulebuilder.Assignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRII-[a-z0-9-]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"new-relic", "newrelic", "new_relic"}, `(?i)NRII-[a-z0-9-]{32}`),
 	Keywords: []string{
 		"nrii-",
 	},

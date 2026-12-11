@@ -3,7 +3,24 @@ package codec
 // decodePercent decodes percent encoded strings
 func decodePercent(encodedValue string) string {
 	encLen := len(encodedValue)
-	decodedValue := make([]byte, encLen)
+	var scratch [256]byte
+	decodedValue := scratch[:]
+	if encLen > len(scratch) {
+		// Validate every %XX before heap-allocating on long lines that fail.
+		for i := 0; i < encLen; i++ {
+			if encodedValue[i] == '%' && i+2 < encLen {
+				n1 := hexMap[encodedValue[i+1]]
+				n2 := hexMap[encodedValue[i+2]]
+				if n1|n2 != '\xff' {
+					if !printableASCII[n1<<4|n2] {
+						return ""
+					}
+					i += 2
+				}
+			}
+		}
+		decodedValue = make([]byte, encLen)
+	}
 	decIndex := 0
 	encIndex := 0
 

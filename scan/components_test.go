@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -184,4 +185,83 @@ func TestExprAttributesUseCanonicalPathWithoutMutatingFinding(t *testing.T) {
 	f.SetAttr(sources.AttrPath, "new.env")
 	require.Equal(t, "new.env", f.Location.Path)
 	require.NotContains(t, f.Attributes, sources.AttrPath)
+}
+
+func TestMixedPlaintextAndEncodedComponents(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	scanner := mustNew(t, cfg, WithMaxDecodeDepth(2))
+	encKey := b64("payload key=12")
+	encPart := b64("payload part=34")
+	nestedPart := b64(hex.EncodeToString([]byte("payload00 part=34")))
+	unrelated := b64("just some unrelated text")
+
+	for _, tc := range []struct {
+		name           string
+		raw            string
+		wantPrimaryDep int
+		wantPrimaryEnc []string
+		wantCompDep    int
+		wantCompEnc    []string
+	}{
+		{"encoded primary + plain component", encKey + "\npart=34", 1, []string{"base64"}, 0, nil},
+		{"plain primary + encoded component", "key=12\n" + encPart, 0, nil, 1, []string{"base64"}},
+		{"depth1 primary + depth2 component", encKey + "\n" + nestedPart, 1, []string{"base64"}, 2, []string{"hex", "base64"}},
+		{"plain both + unrelated base64", "key=12\npart=34\n" + unrelated, 0, nil, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := scanner.detectFragment(t.Context(), sources.Fragment{Raw: tc.raw})
+			require.Len(t, findings, 1)
+			f := findings[0]
+			assert.Equal(t, "12", f.Match.Value)
+			assert.Equal(t, tc.wantPrimaryDep, f.DecodeDepth)
+			assert.Equal(t, tc.wantPrimaryEnc, f.Encodings)
+			require.Len(t, f.ComponentSets, 1)
+			require.Len(t, f.ComponentSets[0].Components, 1)
+			comp := f.ComponentSets[0].Components[0]
+			assert.Equal(t, "34", comp.Match.Value)
+			assert.Equal(t, tc.wantCompDep, comp.DecodeDepth)
+			assert.Equal(t, tc.wantCompEnc, comp.Encodings)
+		})
+	}
+
+	// A plaintext primary that already matched a plaintext component must not
+	// be emitted a second time when another component appears after decoding;
+	// instead the existing finding receives the combined component sets.
+	findings := scanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12 part=34\n" + b64("payload part=56")})
+	require.Len(t, findings, 1)
+	require.Len(t, findings[0].ComponentSets, 2)
+	var compValues []string
+	for _, set := range findings[0].ComponentSets {
+		require.Len(t, set.Components, 1)
+		compValues = append(compValues, set.Components[0].Match.Value)
+	}
+	assert.ElementsMatch(t, []string{"34", "56"}, compValues)
+
+	// Same for an optional component that only appears on a later decode pass.
+	optCfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "opt", Optional: true, Within: "2L"}}},
+		{ID: "opt", Regex: `opt=(\d+)`, SkipReport: true},
+	}}
+	optScanner := mustNew(t, optCfg, WithMaxDecodeDepth(2))
+	optFindings := optScanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12\n" + b64("payload opt=78")})
+	require.Len(t, optFindings, 1)
+	require.Len(t, optFindings[0].ComponentSets, 1)
+	assert.Equal(t, "78", optFindings[0].ComponentSets[0].Components[0].Match.Value)
+
+	// A component rule whose keywords are absent from the decoded text (such as
+	// context-only or non-exhaustive keywords like cloudflare-account-id.1 on
+	// account.id=...) must still match when assembled with an unchanged primary.
+	kwCfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Keywords: []string{"key="}, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
+		{ID: "part", Regex: `account[_. -]*id=(\d+)`, Keywords: []string{"account_id"}, SkipReport: true},
+	}}
+	kwScanner := mustNew(t, kwCfg, WithMaxDecodeDepth(2))
+	kwFindings := kwScanner.detectFragment(t.Context(), sources.Fragment{Raw: "key=12\n" + b64("payload account.id=99")})
+	require.Len(t, kwFindings, 1)
+	require.Len(t, kwFindings[0].ComponentSets, 1)
+	assert.Equal(t, "99", kwFindings[0].ComponentSets[0].Components[0].Match.Value)
 }

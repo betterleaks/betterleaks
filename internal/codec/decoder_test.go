@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDecode(t *testing.T) {
@@ -256,6 +257,32 @@ func TestBase64PrefixKeepsEncodingPrecedence(t *testing.T) {
 	}
 }
 
+func TestDecodeDirtyLines(t *testing.T) {
+	const plain = "nested-secret-value"
+	inner := base64.StdEncoding.EncodeToString([]byte(plain))
+	outer := base64.StdEncoding.EncodeToString([]byte(inner))
+	// Keep the changed lines below the full-scan threshold in every case.
+	padding := strings.Repeat("clean line\n", 8192)
+	for _, tc := range []struct {
+		name, input, want string
+		predecessors      int
+	}{
+		{"many tokens on one line", strings.Repeat(outer+" ", 2048) + "\nend", strings.Repeat(plain+" ", 2048) + "\nend", 2048},
+		// The first segment covers the line through the decoded newline.
+		// The second ends at that boundary and exposes the following token.
+		{"decoded newline", outer + " %0A" + inner + "\n", plain + " \n" + plain + "\n", 2},
+		{"separate lines and EOF", outer + "\nclean\n" + outer, plain + "\nclean\n" + plain, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, segments := Decode(padding+tc.input, nil)
+			require.Len(t, segments, tc.predecessors)
+			require.Equal(t, appendEncodingMatches(nil, first), appendEncodingMatchesAfterPass(nil, first, segments))
+			second, _ := Decode(first, segments)
+			require.Equal(t, padding+tc.want, second)
+		})
+	}
+}
+
 func TestBase64ScratchParity(t *testing.T) {
 	// Compare against the previous allocating implementation, including the
 	// transition from stack to heap storage and partially decoded failures.
@@ -331,12 +358,51 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 				t.Fatalf("padding/alphabet %q, body %x: incorrect decoded text or segment count", enc.EncodeToString([]byte("~~~!")), body)
 			}
 			if accept {
-				assert.Equal(t, []int{len(prefix), len(prefix) + len(token)}, AdjustMatchIndex(segments, []int{len(prefix), len(prefix) + len(value)}))
+				start, end := OriginalRange(segments, len(prefix), len(prefix)+len(value))
+				assert.Equal(t, len(prefix), start)
+				assert.Equal(t, len(prefix)+len(token), end)
 			}
 			// Even a rejected binary token must leave the neighboring token's
 			// source coordinates intact.
 			start := len(prefix) + len(want) + 1
-			assert.Equal(t, []int{len(prefix) + len(token) + 1, len(raw)}, AdjustMatchIndex(segments, []int{start, start + len(neighbor)}))
+			from, to := OriginalRange(segments, start, start+len(neighbor))
+			assert.Equal(t, len(prefix)+len(token)+1, from)
+			assert.Equal(t, len(raw), to)
 		}
 	})
+}
+
+func BenchmarkDecode(b *testing.B) {
+	codeLine := "func processRequest(ctx context.Context, req *http.Request) (*Response, error) { return handle(ctx, req.Header, req.URL.Path) }\n"
+	code := strings.Repeat(codeLine, (100<<10)/len(codeLine))
+	codeWithEnc := code[:50000] + "token=bG9uZ2VyLWVuY29kZWQtc2VjcmV0LXRlc3Q=\n" + code[50000:]
+	denseLine := strings.Repeat("bG9uZ2VyLWVuY29kZWQtc2VjcmV0LXRlc3Q= ", 2048) + "\n"
+
+	rng := rand.New(rand.NewPCG(7, 11))
+	binBuf := make([]byte, 100<<10)
+	for i := range binBuf {
+		binBuf[i] = byte(rng.Uint32())
+	}
+	binaryData := string(binBuf)
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"SourcePlain", code},
+		{"SourceWithB64_2Pass", codeWithEnc},
+		{"ManyTokensOnOneLine_2Pass", denseLine + code},
+		{"BinaryPack_2Pass", binaryData},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.data)))
+			b.ResetTimer()
+			for range b.N {
+				cur, segs := Decode(tc.data, nil)
+				if len(segs) > 0 {
+					_, _ = Decode(cur, segs)
+				}
+			}
+		})
+	}
 }

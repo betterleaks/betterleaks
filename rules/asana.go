@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Identified an Asana Client Secret, which could lead to compromised project management integrity and unauthorized access.",
 	ID:          "asana-client-secret",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"asana"}, `(?i)[a-z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"asana"}, `(?i)[a-z0-9]{32}`),
 	Keywords:    []string{"asana"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{

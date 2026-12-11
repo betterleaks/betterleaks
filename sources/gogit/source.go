@@ -64,9 +64,9 @@ type Source struct {
 	// MaxCount limits selected commits in the date-prioritized history walk.
 	// It also limits note commits separately for each notes ref. Zero is unlimited.
 	MaxCount int
-	// Workers defaults to min(GOMAXPROCS, 8), at most 16.
+	// Workers defaults to GOMAXPROCS, at most 16.
 	Workers int
-	// CacheMiB defaults to 256 and limits cached materialized content bytes,
+	// CacheMiB defaults to 512 and limits cached materialized content bytes,
 	// excluding object overhead. Parsed trees have a separate 32 MiB budget.
 	CacheMiB int
 	// DiskCacheMiB enables a private temporary cache of large reconstructed
@@ -285,13 +285,13 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	accept := s.selector()
 	workers := s.Workers
 	if workers == 0 {
-		workers = min(runtime.GOMAXPROCS(0), 8)
+		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
 	maxBlob := s.MaxBlobBytes
 	if maxBlob == 0 {
 		maxBlob = defaultMaxBlobBytes
 	}
-	shared := worker{source: s, trees: &treeCache{r: r}, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -367,7 +367,7 @@ func commitAttributes(c *gitobj.Commit) map[string]string {
 
 type worker struct {
 	source  *Source
-	trees   *treeCache
+	repo    *repository
 	store   *objectStorage
 	maxBlob int64
 	differ  lineDiffer
@@ -412,7 +412,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
-	changes, err := treeChanges(ctx, w.trees, c, parent)
+	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
 		w.source.skip(err, "commit %s", c.Hash)
 		return nil

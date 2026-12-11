@@ -43,7 +43,7 @@ func decodeUnicodeCodePoints(s string) string {
 	n := len(s)
 	var buf strings.Builder
 	buf.Grow(n)
-	utf8Bytes := make([]byte, maxBytesPerRune)
+	var utf8Bytes [maxBytesPerRune]byte
 
 	i := 0
 	changed := false
@@ -53,7 +53,7 @@ func decodeUnicodeCodePoints(s string) string {
 			r, ok := parseHex4(s, i+2)
 			if ok {
 				changed = true
-				utf8Len := utf8.EncodeRune(utf8Bytes, r)
+				utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
 				buf.Write(utf8Bytes[:utf8Len])
 				i += 6
 				// Skip trailing whitespace/separator between code points
@@ -84,7 +84,7 @@ func decodeUnicodeEscapes(s string) string {
 	n := len(s)
 	var buf strings.Builder
 	buf.Grow(n)
-	utf8Bytes := make([]byte, maxBytesPerRune)
+	var utf8Bytes [maxBytesPerRune]byte
 
 	i := 0
 	changed := false
@@ -97,7 +97,7 @@ func decodeUnicodeEscapes(s string) string {
 					r, ok := parseHex4(s, i+3)
 					if ok {
 						changed = true
-						utf8Len := utf8.EncodeRune(utf8Bytes, r)
+						utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
 						buf.Write(utf8Bytes[:utf8Len])
 						i += 7
 						continue
@@ -111,7 +111,7 @@ func decodeUnicodeEscapes(s string) string {
 					r, ok := parseHex4(s, i+2)
 					if ok {
 						changed = true
-						utf8Len := utf8.EncodeRune(utf8Bytes, r)
+						utf8Len := utf8.EncodeRune(utf8Bytes[:], r)
 						buf.Write(utf8Bytes[:utf8Len])
 						i += 6
 						continue

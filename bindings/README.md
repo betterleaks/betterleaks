@@ -235,9 +235,24 @@ CLI binaries, and four native addons. CI checks their exact
 members and manifests against source, compares the executables and addons to
 the original builds, and tests offline installation before signing.
 
-After a successful v2 RC release, **Publish npm RC** runs on `main`. It uses
-GitHub OIDC and verifies the signing identity and all tarball hashes. It publishes
-the platform packages first, then `@betterleaks/sdk`, then `betterleaks` under `next`. To retry
-while the signed artifact is available, run the workflow on `main` with the
-original **Release** run ID. It skips identical published versions and stops
-on conflicting contents or an attempt to move `next` backwards.
+After a successful **Release**, **Publish npm packages** runs on `main`.
+Tags such as `v2.0.0` publish to `latest`. Tags such as `v2.0.0-rc.17` publish
+to `next`. The workflow verifies the signing identity and tarball hashes, then
+publishes the platform packages, `@betterleaks/sdk`, and finally `betterleaks` using GitHub OIDC.
+
+To retry, run **Publish npm packages** on `main` with the original **Release** run ID
+while its signed artifact is available. A retry skips matching versions, repairs
+a missing or older dist-tag when the published bytes match, and stops on a checksum
+mismatch or a newer version on the same channel. For automatic tag repairs,
+enable **Allow npm dist-tag** on the trusted publisher for each of the twelve packages.
+See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing).
+
+## Python packages
+
+The Python bindings live under [`bindings/python/`](python/README.md) as three complementary distributions sharing one engine without duplicating native code:
+
+- `betterleaks` ([`bindings/python/`](python/README.md)) — meta-package providing `import betterleaks` (re-exporting `betterleaks_sdk` on macOS/Linux) plus the `betterleaks` CLI entrypoint.
+- `betterleaks-sdk` ([`bindings/python/sdk/`](python/sdk/README.md)) — standalone native C ABI SDK (`import betterleaks_sdk`) for macOS and glibc Linux (no CLI binary, Windows unsupported).
+- `betterleaks-cli` ([`bindings/python/cli/`](python/cli/README.md)) — standalone CGO-free `betterleaks` CLI distribution (`import betterleaks_cli`) for macOS, Linux, and Windows.
+
+Release maintainers can follow the [Python publishing guide](python/docs/publishing.md).

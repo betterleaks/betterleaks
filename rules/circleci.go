@@ -45,7 +45,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "circleci-project-token",
 	Confidence:  "high",
 	Description: "CircleCI project token.",
-	Regex:       rulebuilder.Assignment([]string{"circleci"}, `(?i)[a-f0-9]{40}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"circleci"}, `(?i)[a-f0-9]{40}`),
 	Keywords:    []string{"circleci"},
 	ValidateExpr: `let r = http.get("https://circleci.com/api/v1.1/projects", {
     "Circle-Token": finding["secret"],

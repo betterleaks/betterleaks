@@ -194,10 +194,19 @@ func normalizeSnippet(f Finding) Finding {
 		} else {
 			out.Location.StartColumn = 0
 		}
+		if out.Match.ValueOffset > n {
+			out.Match.ValueOffset -= n
+		} else {
+			out.Match.ValueOffset = 0
+		}
 	}
 	if out.Location.StartColumn > 0 {
 		prefix := out.Match.Line[:min(out.Location.StartColumn-1, len(out.Match.Line))]
 		out.Location.StartColumn = len(escapeSnippet(prefix)) + 1
+	}
+	if out.Match.ValueOffset > 0 {
+		prefix := out.Match.Line[:min(out.Match.ValueOffset-1, len(out.Match.Line))]
+		out.Match.ValueOffset = len(escapeSnippet(prefix)) + 1
 	}
 	out.Match.Line = escapeSnippet(out.Match.Line)
 	out.Match.Full = escapeSnippet(out.Match.Full)
@@ -230,8 +239,15 @@ func segmentForSecret(text string, secretStartByte int) (segIdx, secretByteInSeg
 }
 
 // secretByteBounds locates the secret's start byte and length in line, using
-// match and the optional 1-based column hint to disambiguate duplicates.
-func secretByteBounds(line, match, secret string, startCol1 int) (start, length int, ok bool) {
+// the exact value offset (when provided) or match and the optional 1-based
+// column hint to disambiguate duplicates.
+func secretByteBounds(line, match, secret string, startCol1, valueOffset1 int) (start, length int, ok bool) {
+	if secret != "" && valueOffset1 > 0 {
+		off := valueOffset1 - 1
+		if off+len(secret) <= len(line) && line[off:off+len(secret)] == secret {
+			return off, len(secret), true
+		}
+	}
 	if secret == "" {
 		mi := locateMatch(line, match, startCol1)
 		if mi < 0 {
@@ -529,6 +545,7 @@ func (p *prettyRenderer) finding(f Finding, noColor bool, redact uint) {
 			work.Match.Line = work.Match.Value
 		}
 		work.Location.StartColumn = 1
+		work.Match.ValueOffset = 0
 	}
 	if work.Match.Value != "" && (decoded || hasBinaryBytes(work.Match.Line)) {
 		p.writeHeader(f)
@@ -559,7 +576,7 @@ func (p *prettyRenderer) finding(f Finding, noColor bool, redact uint) {
 		lines[i], mappings[i] = expandTabsForBody(l, gutterCols)
 	}
 
-	startByte, lenByte, ok := secretByteBounds(work.Match.Line, work.Match.Full, work.Match.Value, work.Location.StartColumn)
+	startByte, lenByte, ok := secretByteBounds(work.Match.Line, work.Match.Full, work.Match.Value, work.Location.StartColumn, work.Match.ValueOffset)
 	if !ok {
 		if f.Match.Value == "" {
 			p.renderLinesOnly(lines, work.Location.StartLine, pad, budget)
@@ -634,10 +651,10 @@ func readableContext(s string) string {
 
 func (p *prettyRenderer) binarySnippet(f Finding, noColor bool) {
 	line := f.Match.Line
-	start, length, ok := secretByteBounds(line, f.Match.Full, f.Match.Value, f.Location.StartColumn)
+	start, length, ok := secretByteBounds(line, f.Match.Full, f.Match.Value, f.Location.StartColumn, f.Match.ValueOffset)
 	if !ok {
 		line = f.Match.Full
-		start, length, ok = secretByteBounds(line, f.Match.Full, f.Match.Value, 1)
+		start, length, ok = secretByteBounds(line, f.Match.Full, f.Match.Value, 1, 0)
 		if !ok {
 			line, start, length = f.Match.Value, 0, len(f.Match.Value)
 		}

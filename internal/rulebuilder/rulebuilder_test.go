@@ -20,6 +20,19 @@ func TestConfigRequiresRules(t *testing.T) {
 	require.ErrorContains(t, err, "no rules registered")
 }
 
+func TestConfigRejectsDuplicateRegex(t *testing.T) {
+	t.Cleanup(func() { registered = nil })
+	rule := func(id, path string) config.Rule {
+		return config.Rule{ID: id, Description: "Acme key", Regex: Assignment([]string{"acme"}, `[a-z0-9]{32}`), Path: path, Keywords: []string{"acme"}}
+	}
+	registered = []registration{{rule: rule("acme-key", ""), file: "rules/acme.go"}, {rule: rule("acme-env-key", `\.env$`), file: "rules/acme.go"}}
+	_, err := Config()
+	require.NoError(t, err, "a different path makes a different rule")
+	registered = append(registered, registration{rule: rule("acme-secret", ""), file: "rules/acme.go"})
+	_, err = Config()
+	require.ErrorContains(t, err, `rule "acme-secret" has the same regex and path as rule "acme-key"`)
+}
+
 func TestCheckRule(t *testing.T) {
 	require.NoError(t, checkRule(config.Rule{ID: "acme", Description: "Acme API key", Keywords: []string{"acme", "acme_"}}))
 	require.ErrorContains(t, checkRule(config.Rule{ID: "acme", Description: "TODO: Detected a ..."}), "description still starts with TODO")
@@ -37,6 +50,7 @@ func TestTokenContexts(t *testing.T) {
 	}{
 		{"Token", Token(`tok_[A-Za-z0-9]{32}`)},
 		{"Assignment", Assignment([]string{"acme"}, `tok_[A-Za-z0-9]{32}`)},
+		{"ProviderAssignment", ProviderAssignment([]string{"acme"}, `tok_[A-Za-z0-9]{32}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseConfig()

@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Uncovered a Lob API Key, which could lead to unauthorized access to mailing and address verification services.",
 	ID:          "lob-api-key",
 	Confidence:  "medium",
-	Regex:       rulebuilder.Assignment([]string{"lob"}, `(?i)(live|test)_[a-f0-9]{35}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"lob"}, `(?i)(live|test)_[a-f0-9]{35}`),
 	Keywords: []string{
 		"test_",
 		"live_",

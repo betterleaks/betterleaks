@@ -39,12 +39,10 @@ func expandRuleFlagShorthands(args []string) []string {
 	return expanded
 }
 
-func applyRuleSelection(logger *slog.Logger, flags *ScanFlags, cfg *config.Config) error {
+func applyRuleSelection(logger *slog.Logger, isolateRules, disableRules []string, cfg *config.Config) error {
 	if logger == nil {
 		logger = discardLogger
 	}
-	isolateRules := flags.IsolateRule
-	disableRules := flags.DisableRule
 	if len(isolateRules) == 0 && len(disableRules) == 0 {
 		return nil
 	}

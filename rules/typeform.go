@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "typeform-api-token",
 	Confidence:  "high",
 	Description: "Uncovered a Typeform API token, which could lead to unauthorized survey management and data collection.",
-	Regex:       rulebuilder.Assignment([]string{"typeform"}, `(?i)tfp_[a-z0-9\-_\.=]{59}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"typeform"}, `(?i)tfp_[a-z0-9\-_\.=]{59}`),
 	Keywords: []string{
 		"tfp_",
 	},

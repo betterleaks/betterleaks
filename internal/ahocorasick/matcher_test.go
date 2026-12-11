@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -163,4 +164,109 @@ func FuzzVisitMatchesRegexp(f *testing.F) {
 			require.Equal(t, regexpMatches(raw, patterns, m == folded), got)
 		}
 	})
+}
+
+func TestVisitDense4Boundaries(t *testing.T) {
+	patterns := []string{"secret_token", "token", "key", "skey", "ksks"}
+	for _, folded := range []bool{false, true} {
+		m := Compile(patterns, folded)
+		// Dense filler forces dense mode so visitDense4 runs across 4096-byte chunks.
+		filler := strings.Repeat("ke", 2048) // 4096 bytes of dense prefixes
+		for _, inject := range []string{
+			"secret_token",
+			"ſecret_token",
+			"Key",
+			"KſKſ",
+			"smart—quote’token",
+			strings.Repeat("key", 60), // >128 hits in a single lane forces fallback
+		} {
+			for _, pos := range []int{0, 1020, 1023, 1024, 1025, 2044, 2048, 3068, 3072, 4090} {
+				raw := filler[:pos] + inject + filler[pos:]
+				want := regexpMatches(raw, patterns, folded)
+				var got [][3]int
+				m.Visit(raw, func(id, start, end int) bool {
+					got = append(got, [3]int{id, start, end})
+					return true
+				})
+				require.Equal(t, want, got, "folded=%t inject=%q pos=%d", folded, inject, pos)
+				if len(want) > 2 {
+					var early [][3]int
+					m.Visit(raw, func(id, start, end int) bool {
+						early = append(early, [3]int{id, start, end})
+						return len(early) < 2
+					})
+					require.Equal(t, want[:2], early, "early stop folded=%t inject=%q pos=%d", folded, inject, pos)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkDefaultMatcher(b *testing.B) {
+	cfg, err := config.Default()
+	require.NoError(b, err)
+	seen := make(map[string]bool)
+	var patterns []string
+	for _, r := range cfg.Rules {
+		if r.SkipReport {
+			continue
+		}
+		for _, k := range r.Keywords {
+			k = strings.ToLower(k)
+			if !seen[k] {
+				seen[k] = true
+				patterns = append(patterns, k)
+			}
+		}
+	}
+	slices.Sort(patterns)
+	m := Compile(patterns, true)
+	pairCount := 0
+	if m.prefixPairs != nil {
+		for _, v := range m.prefixPairs {
+			if v != 0 {
+				pairCount++
+			}
+		}
+	}
+	b.Logf("patterns=%d states=%d shift=%d transBytes=%d prefixPairs=%d/65536 (%.2f%%)",
+		len(patterns), len(m.outputs), m.shift, len(m.transitions)*4, pairCount, 100*float64(pairCount)/65536)
+
+	// 1. Realistic dense source code (100 KiB)
+	codeLine := "func processRequest(ctx context.Context, req *http.Request) (*Response, error) { return handle(ctx, req.Header, req.URL.Path) }\n"
+	code := strings.Repeat(codeLine, (100<<10)/len(codeLine))
+
+	// 2. Compressed binary / pack data (100 KiB PRNG bytes)
+	rng := rand.New(rand.NewPCG(1, 2))
+	binBuf := make([]byte, 100<<10)
+	for i := range binBuf {
+		binBuf[i] = byte(rng.Uint32())
+	}
+	binaryData := string(binBuf)
+
+	// 3. Dense source with realistic keyword hits (100 KiB)
+	hitLine := "const configValue = map[string]string{\"user_id\": id, \"token_count\": count, \"access_level\": level, \"api_version\": ver}\n"
+	hitCode := strings.Repeat(hitLine, (100<<10)/len(hitLine))
+
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"SourceNoHits", code},
+		{"SourceWithHits", hitCode},
+		{"BinaryPack", binaryData},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.SetBytes(int64(len(tc.data)))
+			b.ResetTimer()
+			var hits int
+			for range b.N {
+				m.Visit(tc.data, func(_, _, _ int) bool {
+					hits++
+					return true
+				})
+			}
+			_ = hits
+		})
+	}
 }

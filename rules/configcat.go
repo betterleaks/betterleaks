@@ -18,7 +18,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "configcat-sdk-key",
 	Confidence:   "high",
 	Description:  "Detected a ConfigCat SDK key, which may allow access to feature flag configuration data.",
-	Regex:        rulebuilder.Assignment([]string{"configcat"}, `(?i)[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22}`),
+	Regex:        rulebuilder.ProviderAssignment([]string{"configcat"}, `(?i)[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22}`),
 	Keywords:     []string{"configcat"},
 	ValidateExpr: configCatValidationExpr,
 	FilterExpr:   `entropy(finding["secret"]) < 3.5`,

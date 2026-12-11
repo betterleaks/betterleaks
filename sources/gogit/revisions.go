@@ -47,13 +47,6 @@ func (r *repository) CommitObject(id gitobj.Hash) (*gitobj.Commit, error) {
 	}
 	return c, err
 }
-func (r *repository) TreeObject(id gitobj.Hash) (*gitobj.Tree, error) {
-	o, err := r.Storer.EncodedObject(gitobj.TreeObject, id)
-	if err != nil {
-		return nil, err
-	}
-	return gitobj.DecodeTree(r.Storer, o)
-}
 func (r *repository) Object(kind gitobj.ObjectType, id gitobj.Hash) (any, error) {
 	o, err := r.Storer.EncodedObject(kind, id)
 	if err != nil {

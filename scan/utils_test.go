@@ -3,6 +3,7 @@ package scan
 import (
 	"github.com/betterleaks/betterleaks/v2/config"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/report"
@@ -321,4 +322,50 @@ func TestTagMessageSCMLinks(t *testing.T) {
 	}
 	delete(finding.Attributes, sources.AttrGitTagRef)
 	assert.Empty(t, createScmLink("github", "https://example.com/repo", finding), "nested tags without a ref have no tag page")
+}
+
+func TestShannonEntropyMatchesReference(t *testing.T) {
+	cases := []string{
+		"",
+		"a",
+		"aaaaaaaaaa",
+		"abcdefghij",
+		"ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+		"AKIAIOSFODNN7EXAMPLE",
+		"hello 世界 café",
+		string([]byte{'a', 'b', 0xff, 0xfe, 'c'}),
+	}
+	for _, tc := range cases {
+		got := shannonEntropy(tc)
+		want := shannonEntropyUnicode(tc)
+		if tc == "" {
+			want = 0
+		}
+		assert.InDelta(t, want, got, 1e-12, "input=%q", tc)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = shannonEntropy("ghp_1234567890abcdefghijklmnopqrstuvwxyz")
+	})
+	assert.Zero(t, allocs, "ASCII shannonEntropy should not allocate")
+}
+
+func TestCRLFIndexMatchesStringsAny(t *testing.T) {
+	cases := []string{
+		"",
+		"plain text",
+		"\n",
+		"\r",
+		"\r\n",
+		"\n\r",
+		"abc\ndef\rghi",
+		"abc\rdef\nghi",
+		"abc\r\ndef\r\n",
+		"trailing\r",
+		"trailing\n",
+	}
+	for _, s := range cases {
+		assert.Equal(t, strings.IndexAny(s, "\r\n"), indexCRLF(s), "indexCRLF(%q)", s)
+		assert.Equal(t, strings.LastIndexAny(s, "\r\n"), lastIndexCRLF(s), "lastIndexCRLF(%q)", s)
+	}
 }

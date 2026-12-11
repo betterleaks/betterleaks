@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "deepseek-api-key",
 	Confidence:  "high",
 	Description: "Detected a DeepSeek API Key, which may expose AI model access and associated usage to unauthorized parties.",
-	Regex:       rulebuilder.Assignment([]string{"deepseek"}, `(?i)sk-[a-f0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"deepseek"}, `(?i)sk-[a-f0-9]{32}`),
 	Keywords:    []string{"deepseek"},
 	ValidateExpr: `let r = http.get("https://api.deepseek.com/models", {
     "Authorization": "Bearer " + finding["secret"],

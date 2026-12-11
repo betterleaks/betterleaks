@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "mistral-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Mistral AI API Key, which may expose AI language model services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"mistral"}, `(?i)[A-Z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"mistral"}, `(?i)[A-Z0-9]{32}`),
 	Keywords:    []string{"mistral"},
 	ValidateExpr: `let r = http.get("https://api.mistral.ai/v1/models", {
     "Authorization": "Bearer " + finding["secret"],

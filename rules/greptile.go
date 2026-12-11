@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "greptile-api-key",
 	Confidence:  "high",
 	Description: "Detected a Greptile API Key, which may expose AI-powered code search and analysis services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"greptile"}, `(?i)[a-zA-Z0-9+/]{48}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"greptile"}, `(?i)[a-zA-Z0-9+/]{48}`),
 	Keywords:    []string{"greptile"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
