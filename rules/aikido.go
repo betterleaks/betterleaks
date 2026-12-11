@@ -45,11 +45,15 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "aikido-ci-token",
 	Confidence:  "high",
 	Description: "Detected an Aikido CI token, which may allow unauthorized CI scan integration activity in Aikido.",
-	Regex:       `\b(AIK_CI_[A-Za-z0-9]{20,44})\b`,
+	Regex:       `\b(AIK_CI_(?:[A-Za-z0-9]{20,44}|[A-Za-z0-9]{64}))\b`,
 	Keywords:    []string{"aik_ci_"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "AIKIDO_TOKEN=AIK_CI_a1B2c3D4e5F6g7H8i9J0k1L2", "AIK_CI_a1B2c3D4e5F6g7H8i9J0k1L2"),
 		rulebuilder.NoMatch("false positive 1", "AIKIDO_TOKEN=AIK_CI_short"),
 	},
+	ValidateExpr: `let r = http.get("https://app.aikido.dev/api/integrations/continuous_integration/scan/repository?" + "scan_id=99999999", {"X-AIK-API-SECRET": finding["secret"]});
+(r.status in [404] && (string(r.json?.reason_phrase ?? "") contains "Scan not found")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
 })
