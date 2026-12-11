@@ -2950,6 +2950,33 @@ description = "Detected a Deepgram API Key, which may expose speech recognition 
 regex = '''(?i)(?:(?i:(?:deepgram)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:deepgram)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:deepgram)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:deepgram)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:deepgram)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["deepgram"]
+validate = '''
+let r = http.get("https://api.deepgram.com/v1/auth/token", {"Authorization": "Token " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["subject"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["first_name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "scopes": reduce(["scopes"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  },
+  "metadata": fromPairs(filter(toPairs({
+    "scopes": input["scopes"]
+  }), {#[1] != nil && (type(#[1]) != "string" || trim(#[1]) != "") && #[1] != [] && #[1] != {}}))
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''

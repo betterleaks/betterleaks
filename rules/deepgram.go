@@ -52,4 +52,27 @@ var _ = rulebuilder.Add(config.Rule{
   api_key = "1f7b169c846f218ab552fa82fbf86758bf5c97d2"
 }`, "1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 	},
+	ValidateExpr: `let r = http.get("https://api.deepgram.com/v1/auth/token", {"Authorization": "Token " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["subject"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["first_name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "scopes": reduce(["scopes"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
+	AnalyzeExpr: `let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  },
+  "metadata": fromPairs(filter(toPairs({
+    "scopes": input["scopes"]
+  }), {#[1] != nil && (type(#[1]) != "string" || trim(#[1]) != "") && #[1] != [] && #[1] != {}}))
+}`,
 })
