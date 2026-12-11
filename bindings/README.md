@@ -173,10 +173,31 @@ with `bl_buffer_free`, and every scanner with `bl_scanner_free`. Buffers are
 length-delimited, not NUL-terminated. Scanners support concurrent calls;
 buffers are owned by each individual call.
 
+## Local source scans
+
+`bl_scanner_start` takes a path or UTF-8 Git patch and an options object with
+exactly one of `{"directory":{}}`, `{"git_diff":{}}` or
+`{"git":{"revision":"main..HEAD"}}`. Git also accepts `commits`, `max_commits`,
+`include` and `exclude`. A revision and commit list are mutually exclusive.
+Optional sibling fields are `timeout_ms` (zero disables the deadline) and
+`strict` (default true). A warning about skipped content fails strict scans.
+Otherwise the terminal summary includes a nonzero `warnings` count when applicable.
+Only supply authorized local paths. Symlinks and nested archives are excluded
+from directory traversal. The input byte limit applies per file, blob or patch.
+
+Read `bl_scan_next` on one thread at a time. Each success returns JSON with a
+`findings` array. Stop when the object contains a `summary`. Findings are
+provisional until then. Free each buffer as usual. The cursor owns the scan
+independently of the scanner and must always be released with `bl_scan_free`.
+Use `bl_scan_cancel` from another thread to interrupt it. Cancellation is
+cooperative and returns `BL_CANCELLED` (6). Errors, including timeouts, end
+the scan. The finding count and 64 MiB serialized output limits apply across
+the scan, including incremental consumption.
+
 ## Scope and limits
 
-- Detection and text redaction only: there is no provider validation, revocation, directory or Git
-  traversal, Rust callback interface, or cancellation API in this version.
+- Detection and text redaction only: there is no provider validation, revocation, remote Git
+  cloning, or Rust callback interface in this version.
 - Default scans perform no network requests. Custom TOML extensions can read
   local files, according to the existing config loader's behavior.
 - Source prefilters and finding filters use the existing SDK behavior, including
@@ -185,7 +206,7 @@ buffers are owned by each individual call.
   no partial result is presented as a completed scan.
 - Options are limited to 8 MiB, attributes to 1 MiB, and serialized results to
   64 MiB. The result limit is checked after serialization, so it is not a bound
-  on peak process memory. Findings are collected before serialization.
+  on peak process memory. Single-file and text scans collect findings before serialization. Source cursors serialize one finding at a time.
 - Text fields follow Go's JSON reporting semantics. Invalid UTF-8 produced by
   decoding is replaced during JSON serialization; arbitrary-byte preservation
   is not promised. Finding order is unspecified. Lines and byte columns are

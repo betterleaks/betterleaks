@@ -167,6 +167,81 @@ func bl_scanner_scan_file(handle C.uint64_t, path *C.uint8_t, pathLen C.size_t,
 	return C.BL_OK
 }
 
+//export bl_scanner_start
+func bl_scanner_start(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t, options *C.uint8_t, optionsLen C.size_t, outCursor *C.uint64_t, outError *C.bl_buffer) (status C.int32_t) {
+	if outCursor == nil || outError == nil {
+		return C.BL_INVALID_ARGUMENT
+	}
+	*outCursor, *outError = 0, C.bl_buffer{}
+	defer recoverCall(&status, outError)
+	scanner, err := scanners.get(uint64(handle))
+	if err != nil {
+		return writeError(outError, err)
+	}
+	raw, err := copyInput(options, optionsLen, maxAttributeBytes)
+	if err != nil {
+		return writeError(outError, err)
+	}
+	opts, err := parseSourceOptions(raw)
+	if err != nil {
+		return writeError(outError, err)
+	}
+	data, err := copyInput(input, inputLen, opts.inputLimit(scanner))
+	if err != nil {
+		return writeError(outError, err)
+	}
+	cursor, err := scanner.start(data, opts)
+	if err != nil {
+		return writeError(outError, err)
+	}
+	id, err := cursors.add(cursor)
+	if err != nil {
+		cursor.cancel()
+		return writeError(outError, err)
+	}
+	*outCursor = C.uint64_t(id)
+	return C.BL_OK
+}
+
+//export bl_scan_next
+func bl_scan_next(handle C.uint64_t, outResult, outError *C.bl_buffer) (status C.int32_t) {
+	if outResult == nil || outError == nil || outResult == outError {
+		return C.BL_INVALID_ARGUMENT
+	}
+	*outResult, *outError = C.bl_buffer{}, C.bl_buffer{}
+	defer recoverCall(&status, outError)
+	cursor, err := cursors.get(uint64(handle))
+	if err != nil {
+		return writeError(outError, err)
+	}
+	data, err := cursor.next()
+	if err != nil {
+		return writeError(outError, err)
+	}
+	*outResult = outputBuffer(data)
+	return C.BL_OK
+}
+
+//export bl_scan_cancel
+func bl_scan_cancel(handle C.uint64_t) C.int32_t {
+	cursor, err := cursors.get(uint64(handle))
+	if err != nil {
+		return C.BL_INVALID_ARGUMENT
+	}
+	cursor.cancel()
+	return C.BL_OK
+}
+
+//export bl_scan_free
+func bl_scan_free(handle C.uint64_t) C.int32_t {
+	cursor := cursors.remove(uint64(handle))
+	if cursor == nil {
+		return C.BL_INVALID_ARGUMENT
+	}
+	cursor.cancel()
+	return C.BL_OK
+}
+
 //export bl_scanner_free
 func bl_scanner_free(handle C.uint64_t) C.int32_t {
 	if scanners.remove(uint64(handle)) == nil {

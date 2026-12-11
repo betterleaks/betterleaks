@@ -30,6 +30,7 @@ const (
 	statusScan        = 3
 	statusLimit       = 4
 	statusInternal    = 5
+	statusCancelled   = 6
 	maxOptionsBytes   = 8 << 20
 	maxAttributeBytes = 1 << 20
 	maxInputBytes     = 64 << 20
@@ -150,6 +151,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 }
 
 type scanSummary struct {
+	Warnings       uint64 `json:"warnings,omitempty"`
 	BytesInspected uint64 `json:"bytes_inspected"`
 	Findings       int    `json:"findings"`
 }
@@ -225,24 +227,14 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		ConfigHash:    s.configHash,
 		Findings:      []report.Finding{},
 	}
-	summary, err := s.scanner.Scan(context.Background(), source, func(finding report.Finding) error {
-		if len(response.Findings) == s.maxFindings {
-			return failure(statusLimit, "scan exceeds max_findings")
-		}
-		if s.mask != 0 {
-			finding = finding.RedactedCopy(s.mask)
-		}
+	summary, err := s.run(context.Background(), source, func(finding report.Finding) error {
 		response.Findings = append(response.Findings, finding)
 		return nil
 	})
 	if err != nil {
-		var api *apiError
-		if errors.As(err, &api) {
-			return nil, api
-		}
-		return nil, &apiError{statusScan, err}
+		return nil, err
 	}
-	response.Summary = scanSummary{summary.BytesInspected, summary.Findings}
+	response.Summary = summary
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		return nil, &apiError{statusInternal, err}
@@ -251,4 +243,26 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		return nil, failure(statusLimit, "serialized results exceed 64 MiB")
 	}
 	return encoded, nil
+}
+
+func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler scan.Handler) (scanSummary, error) {
+	count := 0
+	summary, err := s.scanner.Scan(ctx, source, func(f report.Finding) error {
+		if count == s.maxFindings {
+			return failure(statusLimit, "scan exceeds max_findings")
+		}
+		count++
+		if s.mask != 0 {
+			f = f.RedactedCopy(s.mask)
+		}
+		return handler(f)
+	})
+	if err != nil {
+		var api *apiError
+		if errors.As(err, &api) {
+			return scanSummary{}, api
+		}
+		return scanSummary{}, &apiError{statusScan, err}
+	}
+	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.Findings}, nil
 }

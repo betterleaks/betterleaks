@@ -3,7 +3,8 @@
 High-performance in-process secret and credential detection powered by Go (bindings/c).
 """
 
-from typing import Any, Dict, List, Optional
+import os
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 from betterleaks_sdk._lib import (
     _NativeRedactorBacking,
@@ -26,8 +27,35 @@ __all__ = [
     "__version__",
     "create_scanner",
     "scan_file",
+    "scan_directory",
+    "scan_git_diff",
+    "scan_git",
     "scan_string",
 ]
+
+
+Path = Union[str, os.PathLike]
+FindingHandler = Callable[[Finding], Optional[bool]]
+
+
+def _git_options(
+    revision: Optional[str] = None,
+    commits: Optional[Sequence[str]] = None,
+    max_commits: int = 0,
+    include: Optional[Sequence[str]] = None,
+    exclude: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    return {
+        "revision": revision,
+        "commits": commits,
+        "max_commits": max_commits,
+        "include": include,
+        "exclude": exclude,
+    }
+
+
+def _findings(report: Dict[str, Any]) -> List[Finding]:
+    return [Finding.from_dict(item) for item in report["findings"]]
 
 
 class Scanner:
@@ -74,6 +102,87 @@ class Scanner:
     def scan_file_report(self, file_path: str) -> Dict[str, Any]:
         """Return the full engine report for a regular file."""
         return self._backing.scan_file(file_path)
+
+    def cancel(self) -> None:
+        """Cancel all active source scans on this scanner. It remains reusable."""
+        self._backing.cancel()
+
+    def scan_git_report(
+        self,
+        path: Path,
+        *,
+        revision: Optional[str] = None,
+        commits: Optional[Sequence[str]] = None,
+        max_commits: int = 0,
+        include: Optional[Sequence[str]] = None,
+        exclude: Optional[Sequence[str]] = None,
+        timeout_ms: int = 0,
+        strict: bool = True,
+        on_finding: Optional[FindingHandler] = None,
+    ) -> Dict[str, Any]:
+        """Scan committed additions in a local repository."""
+        git = _git_options(revision, commits, max_commits, include, exclude)
+        return self._backing.source(
+            os.fsencode(path),
+            {"git": git, "timeout_ms": timeout_ms, "strict": strict},
+            on_finding,
+        )
+
+    def scan_git_diff_report(
+        self,
+        diff: str,
+        *,
+        timeout_ms: int = 0,
+        on_finding: Optional[FindingHandler] = None,
+    ) -> Dict[str, Any]:
+        """Scan additions in a Git patch supplied by the caller."""
+        return self._backing.source(
+            diff.encode(), {"git_diff": {}, "timeout_ms": timeout_ms}, on_finding
+        )
+
+    def scan_directory_report(
+        self,
+        path: Path,
+        *,
+        timeout_ms: int = 0,
+        strict: bool = True,
+        on_finding: Optional[FindingHandler] = None,
+    ) -> Dict[str, Any]:
+        """Scan a directory without following symlinks."""
+        return self._backing.source(
+            os.fsencode(path),
+            {"directory": {}, "timeout_ms": timeout_ms, "strict": strict},
+            on_finding,
+        )
+
+    def scan_git(
+        self,
+        path: Path,
+        *,
+        revision: Optional[str] = None,
+        commits: Optional[Sequence[str]] = None,
+        max_commits: int = 0,
+        include: Optional[Sequence[str]] = None,
+        exclude: Optional[Sequence[str]] = None,
+        timeout_ms: int = 0,
+    ) -> List[Finding]:
+        return _findings(
+            self.scan_git_report(
+                path,
+                revision=revision,
+                commits=commits,
+                max_commits=max_commits,
+                include=include,
+                exclude=exclude,
+                timeout_ms=timeout_ms,
+            )
+        )
+
+    def scan_git_diff(self, diff: str, *, timeout_ms: int = 0) -> List[Finding]:
+        return _findings(self.scan_git_diff_report(diff, timeout_ms=timeout_ms))
+
+    def scan_directory(self, path: Path, *, timeout_ms: int = 0) -> List[Finding]:
+        return _findings(self.scan_directory_report(path, timeout_ms=timeout_ms))
 
     def close(self) -> None:
         """Release native resources held by this scanner."""
@@ -194,3 +303,46 @@ create_redactor = Redactor
 def redact_string(content: str, *, attributes: Optional[Dict[str, str]] = None) -> str:
     """Redact a complete message with the built-in rules and [REDACTED]."""
     return default_redactor().redact_string(content, attributes)
+
+
+def scan_git(
+    path: Path,
+    *,
+    revision: Optional[str] = None,
+    commits: Optional[Sequence[str]] = None,
+    max_commits: int = 0,
+    include: Optional[Sequence[str]] = None,
+    exclude: Optional[Sequence[str]] = None,
+    timeout_ms: int = 0,
+) -> List[Finding]:
+    """Scan local history with optional revision, commits, max_commits, include and exclude."""
+    with scan_backing() as backing:
+        return _findings(
+            backing.source(
+                os.fsencode(path),
+                {
+                    "git": _git_options(
+                        revision, commits, max_commits, include, exclude
+                    ),
+                    "timeout_ms": timeout_ms,
+                },
+            )
+        )
+
+
+def scan_git_diff(diff: str, *, timeout_ms: int = 0) -> List[Finding]:
+    """Scan additions in a caller-supplied Git patch."""
+    with scan_backing() as backing:
+        return _findings(
+            backing.source(diff.encode(), {"git_diff": {}, "timeout_ms": timeout_ms})
+        )
+
+
+def scan_directory(path: Path, *, timeout_ms: int = 0) -> List[Finding]:
+    """Scan local files without following symlinks."""
+    with scan_backing() as backing:
+        return _findings(
+            backing.source(
+                os.fsencode(path), {"directory": {}, "timeout_ms": timeout_ms}
+            )
+        )

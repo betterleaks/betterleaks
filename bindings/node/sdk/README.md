@@ -71,7 +71,7 @@ Reuse a scanner for concurrent text and file scans. Call `close()` when finished
 
 The native addon supports macOS 12+ and glibc Linux 2.35+ on x64 and arm64. Keep optional dependencies enabled and install them for the platform where Node will run. Installation works with `--ignore-scripts`.
 
-For Git history, directories, archives, or the `betterleaks` command, install the [combined CLI and SDK package](https://www.npmjs.com/package/betterleaks).
+For remote repository cloning, archive expansion, or the `betterleaks` command, install the [combined CLI and SDK package](https://www.npmjs.com/package/betterleaks).
 
 ## Redact complete messages
 
@@ -99,3 +99,30 @@ Scanners accept `maxFindings` and `redact: true` to mask detected credentials
 in the report before serialization. Fingerprints remain available. Treat other
 metadata and errors as sensitive. Native failures expose `error.status`
 (1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
+
+## Scan local sources
+
+```js
+import { scanGit, scanGitDiff, scanDirectory } from "@betterleaks/sdk";
+
+const changes = await scanGitDiff(patch);
+const history = await scanGit(".", { revision: "main..HEAD", maxCommits: 100 });
+const report = await scanDirectory("src", {
+  timeoutMs: 30000,
+  onFinding(f) { console.log(f.rule_id, f.location.path); },
+});
+```
+
+These functions also work on a reusable scanner. Patch scans inspect added
+lines. Git reads local committed history without running Git or fetching
+remotes. The default walks HEAD and non-note refs and skips merge patches.
+Use `revision` for a revision or range, or `commits` for full commit IDs (an
+empty array scans none). Use `include` and `exclude` to select Git resources.
+Directory scans skip symlinks. Neither source expands archives. The input
+limit applies per file, Git blob or complete patch. Source warnings fail the
+scan unless you set `strict: false` and check `report.summary.warnings`.
+
+Supply `onFinding` for incremental delivery. Each callback is awaited and the
+final findings array stays empty. Return `false` to cancel, or pass an
+`AbortSignal` in `signal`. Findings remain provisional until the scan resolves.
+Native timeouts and callback cancellation use status 6.

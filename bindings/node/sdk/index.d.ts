@@ -3,7 +3,7 @@ export interface ScanResult {
   engine_version: string;
   config_hash: string;
   findings: Finding[];
-  summary: { bytes_inspected: number; findings: number };
+  summary: { bytes_inspected: number; findings: number; warnings?: number };
 }
 
 export interface Match {
@@ -78,7 +78,31 @@ export interface Redactor {
 export function createRedactor(options?: RedactorOptions): Promise<Redactor>;
 export function redactText(text: string, attributes?: Record<string, string>): Promise<string>;
 
+export interface SourceOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Fail on source warnings. Defaults to true. */
+  strict?: boolean;
+  /** Stream provisional findings. Return false to stop. The final findings array is empty. */
+  onFinding?: (finding: Finding) => void | boolean | Promise<void | boolean>;
+}
+
+export interface GitOptions extends SourceOptions {
+  revision?: string;
+  commits?: string[];
+  maxCommits?: number;
+  include?: string[];
+  exclude?: string[];
+}
+
+export function scanGit(path: string, options?: GitOptions): Promise<ScanResult>;
+export function scanGitDiff(diff: string, options?: SourceOptions): Promise<ScanResult>;
+export function scanDirectory(path: string, options?: SourceOptions): Promise<ScanResult>;
+
 export interface Scanner {
+  scanGit: typeof scanGit;
+  scanGitDiff: typeof scanGitDiff;
+  scanDirectory: typeof scanDirectory;
   scanText(text: string, attributes?: Record<string, string>): Promise<ScanResult>;
   scanFile(path: string): Promise<ScanResult>;
   /** Stop accepting scans. Already submitted scans finish normally. Safe to call repeatedly. */
