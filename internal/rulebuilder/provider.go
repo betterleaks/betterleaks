@@ -26,11 +26,21 @@ const (
 	// brackets, plus strings and flat groups, which may contain them. A flat
 	// [...] needs a character before it on the line, so a [section] header
 	// still ends a table.
-	scopeText = `(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n)\]}"'\x60]\[[^\[\]\n]*\])*?`
+	scopeText = `(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?`
+	// optionsCall opens a nested call whose fields stay in scope, as in
+	// DeepgramClient(config=ClientOptions(api_key=...)). Fields of any other
+	// call on the line, such as OtherClient(api_key=...), belong to it.
+	optionsCall = `(?:options|config(?:uration)?|settings|credentials|auth|dict)\(`
 	// fieldStart precedes a field, so other_api_key and other-api-key do not
 	// contain an api_key field.
-	fieldStart = `[^\w\n"'\x60)\]}-]`
+	fieldStart = `[^\w\n"'\x60()\]}.-]`
+	// fieldOwner qualifies a field with the scope's own object, as in
+	// config.api_key; other.api_key belongs to something else.
+	fieldOwner = `(?:(?:self|this|config|options|opts)\.)?`
 
+	// ownerStart precedes the provider's name: the start of a line, or
+	// anything but a comparison, so if name == "deepgram" { opens no scope.
+	ownerStart = `(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b`
 	// ownerPrefix allows a factory verb before the provider, as in
 	// createDeepgramClient(...).
 	ownerPrefix = `(?:new|create|make|init|configure|setup|async)?_?`
@@ -42,9 +52,13 @@ const (
 	lineEnd = `[ \t]*(?:#[^\n]*)?\r?\n`
 	// YAML mappings put one entry on each line: a comment, or a key with a
 	// value that does not open a nested mapping.
-	yamlLine   = `[ \t]*(?:["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?` + lineEnd
+	// A key at the start of a line ends every indented scope.
+	yamlLine   = `(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?` + lineEnd
 	yamlParent = `[ \t]+["']?(?:` + wrapperName + `)["']?[ \t]*:` + lineEnd
 
+	// recordKey names a record's label, so a description that mentions the
+	// provider does not label the value.
+	recordKey = `\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
 	// recordGap separates a record's label from its value field.
 	recordGap = `(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)`
 
@@ -82,18 +96,19 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 
 	// A bracket opened on the provider's line: DeepgramClient(...),
 	// deepgram.transcribe(...), "deepgram": {...}, provider "deepgram" {...}.
-	bracket := `\b` + ownerPrefix + provider + ownerLine + `[({\[]`
+	bracket := ownerStart + ownerPrefix + provider + ownerLine + `[({\[]`
 	// [deepgram], [services.deepgram], [deepgram.auth]
 	table := `(?m:^)[ \t]*\[\[?[^\]\n]*?\b` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
-	body := lines(scopeText+`\r?\n`) + `(?:` + scopeText + fieldStart + `)??`
+	// A bracket left open at the end of a line continues the scope.
+	body := lines(scopeText+`\(?\r?\n`) + `(?:` + scopeText + `(?:` + fieldStart + `|` + optionsCall + `))??`
 	// deepgram:
 	//   api_key: ...
 	yaml := `(?m:^)[ \t]*["']?` + provider + `[\w-]*["']?[ \t]*:` + lineEnd + `(?:` + yamlParent + `)?` + lines(yamlLine) + `[ \t]+`
 	// A credential field inside one of those scopes.
-	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + `|` + yaml + `)` + fieldAssignment
+	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + fieldOwner + `|` + yaml + `)` + fieldAssignment
 	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
 	// or <add key="Deepgram:ApiKey" value="..."/>.
-	record := `\b` + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
+	record := recordKey + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
 
 	var sb strings.Builder
 	if insensitive {
