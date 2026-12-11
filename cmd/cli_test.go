@@ -289,6 +289,49 @@ func TestRedactedTraceOutput(t *testing.T) {
 	}
 }
 
+func TestRedactedOutputMasksNeighborSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.toml")
+	config := "[[rules]]\nid='alpha'\nregex='ALPHA_[A-Z]+'\n" +
+		"[[rules]]\nid='beta'\nregex='BETA_[A-Z]+'\n" +
+		"[[rules]]\nid='block'\nregex='''begin\\s+ALPHA_[A-Z]+\\s+(BLOCK_[A-Z]+)'''\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	secrets := []string{"ALPHA_PRIVATE", "BETA_PRIVATE", "BLOCK_PRIVATE"}
+	for _, test := range []struct{ name, input, context string }{
+		// Each finding's text contains another finding's value.
+		{name: "same line", input: "ALPHA_PRIVATE BETA_PRIVATE\n"},
+		{name: "context", input: "ALPHA_PRIVATE\nBETA_PRIVATE\n", context: "2L"},
+		{name: "multiline match", input: "begin ALPHA_PRIVATE\nBLOCK_PRIVATE\n"},
+	} {
+		for _, format := range [][]string{nil, {"--jsonl", "--output=-"}} {
+			for _, redact := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%v/redact=%v", test.name, format, redact), func(t *testing.T) {
+					args := append([]string{"stdin", "--config", path, "--no-banner", "--no-color", "--exit-code=0"}, format...)
+					if test.context != "" {
+						args = append(args, "--match-context="+test.context)
+					}
+					if redact {
+						args = append(args, "--redact")
+					}
+					root, output := newTestCLI(t)
+					root.SetIn(strings.NewReader(test.input))
+					root.SetArgs(args)
+					require.NoError(t, root.Execute())
+					for _, secret := range secrets {
+						if !strings.Contains(test.input, secret) {
+							continue
+						}
+						if redact {
+							require.NotContains(t, output.String(), secret)
+						} else {
+							require.Contains(t, output.String(), secret)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestDeprecatedScanCommandsRemoved(t *testing.T) {
 	for _, command := range []string{"detect", "protect", "dir", "directory", "file", "files"} {
 		// Removed command names and aliases are ordinary paths for the auto shorthand.

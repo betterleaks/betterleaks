@@ -530,6 +530,9 @@ func TestNewValidatesOptions(t *testing.T) {
 	_, err = New(testConfig(), WithMatchContext("bad"))
 	assert.ErrorContains(t, err, "match context")
 
+	_, err = New(testConfig(), WithRedaction(101))
+	assert.ErrorContains(t, err, "redaction")
+
 	_, err = New(testConfig(), WithLogger(nil))
 	assert.NoError(t, err)
 
@@ -3877,6 +3880,34 @@ func TestComponentMatchesRetainSourceText(t *testing.T) {
 	for _, match := range []report.Match{finding.Match, component.Match} {
 		require.Equal(t, "tenant-acme token-alpha\n", match.Line)
 		require.Equal(t, "tenant-acme token-alpha", match.Context)
+	}
+}
+
+func TestRedactionMasksNeighborsInSourceText(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "alpha", Regex: `alpha-[a-z]+`},
+		{ID: "beta", Regex: `beta-[a-z]+`},
+	}}
+	const input = "alpha-one beta-two\nbeta-three"
+	values := []string{"alpha-one", "beta-two", "beta-three"}
+
+	plain := mustNew(t, cfg, WithMatchContext("1L")).ScanString(input)
+	require.Len(t, plain, 3)
+	for _, finding := range plain {
+		require.Contains(t, finding.Match.Context, "beta-")
+	}
+
+	findings := mustNew(t, cfg, WithMatchContext("1L"), WithRedaction(100)).ScanString(input)
+	require.Len(t, findings, 3)
+	for _, finding := range findings {
+		// Values stay intact for validation; output redacts them.
+		require.Contains(t, values, finding.Match.Value)
+		redacted := finding.RedactedCopy(100)
+		for _, text := range []string{redacted.Match.Full, redacted.Match.Value, redacted.Match.Line, redacted.Match.Context} {
+			for _, value := range values {
+				require.NotContains(t, text, value)
+			}
+		}
 	}
 }
 
