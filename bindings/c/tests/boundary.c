@@ -23,6 +23,11 @@ int main(void) {
 
     assert(bl_scanner_scan(scanner, NULL, 0, NULL, 0, &result, &error) == BL_OK);
     bl_buffer_free(result);
+    assert(bl_scanner_spans(scanner, NULL, 0, NULL, 0, &result, &error) == BL_OK);
+    assert(result.len == 2 && !memcmp(result.data, "[]", 2));
+    bl_buffer_free(result);
+    assert(bl_scanner_spans(scanner, NULL, 1, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
+    bl_buffer_free(error);
     assert(bl_scanner_scan(scanner, NULL, 1, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
     assert(result.len == 0 && error.len > 0);
     bl_buffer_free(error);

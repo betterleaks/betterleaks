@@ -21,6 +21,7 @@ from betterleaks_sdk.models import (
     Finding,
     Location,
     Match,
+    Span,
 )
 
 __all__ = [
@@ -31,6 +32,8 @@ __all__ = [
     "Finding",
     "Location",
     "Match",
+    "Span",
+    "scan_spans",
     "Scanner",
     "Redactor",
     "create_redactor",
@@ -151,6 +154,12 @@ class Scanner:
             validate=validate,
             analyze=analyze,
         )
+
+    def scan_spans(
+        self, content: str, attributes: Optional[Dict[str, str]] = None
+    ) -> List[Span]:
+        """Return captured ranges in the original UTF-8 text."""
+        return [Span(**s) for s in self._backing.scan_spans(content, attributes)]
 
     def scan_string(
         self, content: str, attributes: Optional[Dict[str, str]] = None
@@ -366,6 +375,15 @@ def create_scanner(
         validate=validate,
         analyze=analyze,
     )
+
+
+def scan_spans(
+    content: str, config_path: Optional[str] = None, *,
+    attributes: Optional[Dict[str, str]] = None,
+) -> List[Span]:
+    """Return captured ranges in the original UTF-8 text."""
+    with scan_backing(config_path=config_path) as backing:
+        return [Span(**s) for s in backing.scan_spans(content, attributes)]
 
 
 def scan_string(

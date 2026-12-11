@@ -247,6 +247,8 @@ let user = http.get("${origin}/account", {"X-Fixture": finding.secret});
     }
     const scanner = await createScanner({ configToml, analyze: true, redact: true });
     try {
+      assert.deepEqual(await scanner.scanSpans("INLINE_ABCDEF"), [{ start: 0, end: 13 }]);
+      assert.deepEqual(requests, ["/validate"]);
       const [finding] = (await scanner.scanText("INLINE_ABCDEF")).findings;
       assert.equal(finding.analysis.status, "valid");
       assert.equal(finding.analysis.identity.username, "demo-user");
@@ -267,3 +269,18 @@ let user = http.get("${origin}/account", {"X-Fixture": finding.secret});
   }
 }
 if (isMainThread && process.platform !== "win32") await testAnalysis();
+
+async function testSpans() {
+  const { scanSpans } = await import(packageName);
+  assert.deepEqual(await scanSpans(""), []);
+  const scanner = await createScanner({ configToml: inlineConfig, maxInputBytes: 48, maxFindings: 1 });
+  const text = "🙂é\0INLINE_ABCDEF";
+  assert.deepEqual(await scanner.scanSpans(text), [{ start: 7, end: Buffer.byteLength(text) }]);
+  await assert.rejects(scanner.scanSpans("a".repeat(49)), { status: 4 });
+  await assert.rejects(scanner.scanSpans("INLINE_ABCDEF INLINE_QWERTY"), { status: 4 });
+  const pending = scanner.scanSpans(text);
+  scanner.close();
+  assert.equal((await pending).length, 1);
+  await assert.rejects(scanner.scanSpans(text), /closed/);
+}
+if (isMainThread && process.platform !== "win32") await testSpans();

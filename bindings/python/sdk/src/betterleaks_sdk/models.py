@@ -15,6 +15,14 @@ class BetterleaksError(Exception):
         self.status = status
 
 
+@dataclass(frozen=True)
+class Span:
+    """Zero-based UTF-8 byte offsets, with an exclusive end."""
+
+    start: int
+    end: int
+
+
 @dataclass
 class Match:
     full: str = field(default="", repr=False)

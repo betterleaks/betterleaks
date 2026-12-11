@@ -73,7 +73,7 @@ static napi_value close_scanner(napi_env env, napi_callback_info info) {
     return napi_get_undefined(env, &undefined) == napi_ok ? undefined : NULL;
 }
 
-typedef enum { CREATE_SCANNER, CREATE_REDACTOR, SCAN_TEXT, SCAN_FILE, REDACT_TEXT, START_SCAN, NEXT_SCAN } operation;
+typedef enum { CREATE_SCANNER, CREATE_REDACTOR, SCAN_TEXT, SCAN_SPANS, SCAN_FILE, REDACT_TEXT, START_SCAN, NEXT_SCAN } operation;
 static const struct {
     const char *resource;
     const char *argument_error;
@@ -82,6 +82,7 @@ static const struct {
 } operations[] = {
     [CREATE_SCANNER] = {"betterleaks.createScanner", "Expected scanner options JSON", 8u << 20, "Scanner options exceed 8 MiB"},
     [CREATE_REDACTOR] = {"betterleaks.createRedactor", "Expected redactor options JSON", 8u << 20, "Redactor options exceed 8 MiB"},
+    [SCAN_SPANS] = {"betterleaks.scanSpans", "Expected a text string", 64u << 20, "Text exceeds 64 MiB"},
     [SCAN_TEXT] = {"betterleaks.scanText", "Expected a text string", 64u << 20, "Text exceeds 64 MiB"},
     [REDACT_TEXT] = {"betterleaks.redactText", "Expected a text string", 64u << 20, "Text exceeds 64 MiB"},
     [START_SCAN] = {"betterleaks.startScan", "Expected a path or Git patch", 64u << 20, "Source input exceeds 64 MiB"},
@@ -103,6 +104,7 @@ typedef struct {
     char input[];
 } scan_task;
 
+static napi_value scan_spans(napi_env env, napi_callback_info info);
 static napi_value scan_text(napi_env env, napi_callback_info info);
 static napi_value redact_text(napi_env env, napi_callback_info info);
 static napi_value scan_file(napi_env env, napi_callback_info info);
@@ -132,6 +134,7 @@ static napi_status wrap_scanner(napi_env env, scan_task *task, napi_value *value
     const napi_property_descriptor methods[] = {
         {.utf8name = "startScan", .method = start_scan, .data = &scanner_tag},
         {.utf8name = "scanText", .method = scan_text, .data = &scanner_tag},
+        {.utf8name = "scanSpans", .method = scan_spans, .data = &scanner_tag},
         {.utf8name = "scanFile", .method = scan_file, .data = &scanner_tag},
         {.utf8name = "close", .method = close_scanner},
     };
@@ -201,7 +204,8 @@ static void execute(napi_env env, void *data) {
         task->status = bl_scanner_scan_file(id, input, task->len, &task->result, &task->error);
     } else {
         uint8_t *attrs = input + task->len + 1;
-        task->status = (task->op == REDACT_TEXT ? bl_redactor_redact : bl_scanner_scan)(
+        task->status = (task->op == REDACT_TEXT ? bl_redactor_redact :
+                        task->op == SCAN_SPANS ? bl_scanner_spans : bl_scanner_scan)(
             id, input, task->len, attrs, task->attrs_len, &task->result, &task->error);
     }
 }
@@ -252,7 +256,7 @@ static napi_value start_work(napi_env env, napi_callback_info info, operation op
     }
     // Bound allocation before copying input for the asynchronous call.
     size_t limit = owner ? ((scanner_ref *)owner)->input_limit : (8u << 20);
-    if ((op == SCAN_TEXT || op == REDACT_TEXT) && len > limit) {
+    if ((op == SCAN_TEXT || op == SCAN_SPANS || op == REDACT_TEXT) && len > limit) {
         napi_value message, error, code;
         if (napi_create_string_utf8(env, "Text exceeds max_input_bytes", NAPI_AUTO_LENGTH, &message) == napi_ok &&
             napi_create_range_error(env, NULL, message, &error) == napi_ok &&
@@ -301,6 +305,10 @@ static napi_value create_scanner(napi_env env, napi_callback_info info) {
     return start_work(env, info, CREATE_SCANNER);
 }
 
+static napi_value scan_spans(napi_env env, napi_callback_info info) {
+    return start_work(env, info, SCAN_SPANS);
+}
+
 static napi_value scan_text(napi_env env, napi_callback_info info) {
     return start_work(env, info, SCAN_TEXT);
 }
@@ -336,6 +344,7 @@ NAPI_MODULE_INIT() {
         {.utf8name = "createRedactor", .method = create_redactor},
         {.utf8name = "createScanner", .method = create_scanner},
         {.utf8name = "scanText", .method = scan_text},
+        {.utf8name = "scanSpans", .method = scan_spans},
         {.utf8name = "scanFile", .method = scan_file},
     };
     if (napi_define_properties(env, exports, METHOD_COUNT(methods), methods) != napi_ok) {

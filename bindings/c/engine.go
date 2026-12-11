@@ -78,6 +78,7 @@ type scannerOptions struct {
 }
 
 type nativeScanner struct {
+	scanner       *scan.Scanner // Span scans use discovery only.
 	runner        *pipeline.Pipeline
 	prefilter     sources.PrefilterFunc
 	configHash    string
@@ -155,7 +156,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	}
 	opts := []scan.Option{
 		scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
+		scan.WithMaxSpanMatches(maxRedactionMatches), scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
 		scan.WithMinimumConfidence(options.MinimumConfidence),
 	}
 	if options.MatchContext != "" {
@@ -203,7 +204,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 		return nil, &apiError{statusConfig, err}
 	}
 	return &nativeScanner{
-		runner: runner, prefilter: skip, configHash: cfg.Hash(),
+		scanner: scanner, runner: runner, prefilter: skip, configHash: cfg.Hash(),
 		maxInputBytes: options.MaxInputBytes, maxFindings: options.MaxFindings, mask: mask,
 	}, nil
 }

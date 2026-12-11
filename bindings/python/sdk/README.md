@@ -112,6 +112,18 @@ Use trusted rules and only check credentials you have permission to verify.
 Redaction masks values in returned findings. Identity and metadata can still
 be sensitive.
 
+## Capture spans
+
+`scan_spans(text)` is available on the module and reusable scanner. It returns
+sorted, distinct half-open ranges with zero-based UTF-8 byte offsets. Use
+`text.encode("utf-8")[span.start:span.end]` to index the original bytes.
+Overlapping captures can produce overlapping ranges. A decoded finding covers
+the original encoded segment. No matched text is returned.
+
+Content rules, prefilters, confidence, inline markers and limits apply.
+Span scans skip fingerprint ignores, validation and analysis. Each call examines
+at most 100,000 regex matches.
+
 ## Scan local sources
 
 ```python
