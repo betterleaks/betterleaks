@@ -3940,26 +3940,30 @@ func TestRedactionMasksSuppressedFindingsInSourceText(t *testing.T) {
 	t.Run("ignored primary and component fingerprints", func(t *testing.T) {
 		cfg := &config.Config{Rules: []config.Rule{
 			{ID: "ignored-rule", Regex: `IGN_[A-Z0-9]+`},
-			{ID: "comp-part", Regex: `COMP_[A-Z0-9]+`, SkipReport: true},
+			{ID: "comp-first", Regex: `COMP1_[A-Z0-9]+`, SkipReport: true},
+			{ID: "comp-second", Regex: `COMP2_[A-Z0-9]+`, SkipReport: true},
 			{
-				ID:         "composite-rule",
-				Regex:      `PRIM_[A-Z0-9]+`,
-				Components: []config.Component{{RuleID: "comp-part", Within: "5L"}},
+				ID:    "composite-rule",
+				Regex: `PRIM_[A-Z0-9]+`,
+				Components: []config.Component{
+					{RuleID: "comp-first", Within: "5L"},
+					{RuleID: "comp-second", Within: "5L"},
+				},
 			},
 			{ID: "kept-rule", Regex: `KEPT_[A-Z0-9]+`},
 		}}
-		const input = "IGN_SECRET111\nCOMP_SECRET222 PRIM_SECRET333\nKEPT_SECRET444"
+		const input = "IGN_SECRET111\nCOMP1_SECRET222 COMP2_SECRET250 PRIM_SECRET333\nKEPT_SECRET444"
 		ignored := []fingerprint.Hash{
 			fingerprint.Sum([]byte("IGN_SECRET111")),
-			fingerprint.Sum([]byte("COMP_SECRET222")),
+			fingerprint.Sum([]byte("COMP1_SECRET222")),
 		}
 		findings := mustNew(t, cfg, WithIgnoredFingerprints(ignored...), WithMatchContext("3L"), WithRedaction(100)).ScanString(input)
 		require.Len(t, findings, 1)
 		require.Equal(t, "kept-rule", findings[0].RuleID)
 
 		redacted := findings[0].RedactedCopy(100)
-		require.Equal(t, "REDACTED\nREDACTED REDACTED\nREDACTED", redacted.Match.Context)
-		for _, secret := range []string{"IGN_SECRET111", "COMP_SECRET222", "PRIM_SECRET333", "KEPT_SECRET444"} {
+		require.Equal(t, "REDACTED\nREDACTED REDACTED REDACTED\nREDACTED", redacted.Match.Context)
+		for _, secret := range []string{"IGN_SECRET111", "COMP1_SECRET222", "COMP2_SECRET250", "PRIM_SECRET333", "KEPT_SECRET444"} {
 			require.NotContains(t, redacted.Match.Context, secret)
 		}
 	})

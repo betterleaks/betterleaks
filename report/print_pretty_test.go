@@ -259,32 +259,32 @@ func TestGitLocalOnlyPresentation(t *testing.T) {
 
 func TestWritePrettyRedactedMultiLineCaretPointsAtOwnSecret(t *testing.T) {
 	const (
-		clientID = "RFbD56TI2smTyVsGd5Xav0yu"
-		secret   = "45251d310b5dc8c8cdd6b830c2e499"
+		first  = "first-private-value"
+		second = "second-private-value"
 	)
-	snippet := "plaid.open(\n  api_key={\n    \"clientId\": \"" + clientID + "\",\n    \"secret\": \"" + secret + "\","
+	snippet := "client.open(\n  auth={\n    \"id\": \"" + first + "\",\n    \"key\": \"" + second + "\","
 	for _, percent := range []uint{50, 100} {
 		t.Run(fmt.Sprintf("redact=%d", percent), func(t *testing.T) {
 			findings := []Finding{
 				{
-					RuleID: "plaid-client-id",
+					RuleID: "provider-id",
 					Match: Match{
 						Full:        snippet[:strings.Index(snippet, ",\n")],
-						Value:       clientID,
-						Line:        snippet[:strings.Index(snippet, "\n    \"secret\"")],
-						ValueOffset: strings.Index(snippet, clientID) + 1,
+						Value:       first,
+						Line:        snippet[:strings.Index(snippet, "\n    \"key\"")],
+						ValueOffset: strings.Index(snippet, first) + 1,
 					},
-					Location: Location{StartLine: 1, EndLine: 3, StartColumn: 1, EndColumn: 41},
+					Location: Location{StartLine: 1, EndLine: 3, StartColumn: 1, EndColumn: 31},
 				},
 				{
-					RuleID: "plaid-secret-key",
+					RuleID: "provider-key",
 					Match: Match{
 						Full:        snippet[:len(snippet)-1],
-						Value:       secret,
+						Value:       second,
 						Line:        snippet,
-						ValueOffset: strings.Index(snippet, secret) + 1,
+						ValueOffset: strings.Index(snippet, second) + 1,
 					},
-					Location: Location{StartLine: 1, EndLine: 4, StartColumn: 1, EndColumn: 46},
+					Location: Location{StartLine: 1, EndLine: 4, StartColumn: 1, EndColumn: 33},
 				},
 			}
 			RedactSourceText(findings, percent)
@@ -292,20 +292,20 @@ func TestWritePrettyRedactedMultiLineCaretPointsAtOwnSecret(t *testing.T) {
 			var out bytes.Buffer
 			require.NoError(t, WritePretty(&out, findings[1], PrettyOptions{NoColor: true, Redact: percent}))
 			got := out.String()
-			require.NotContains(t, got, clientID)
-			require.NotContains(t, got, secret)
+			require.NotContains(t, got, first)
+			require.NotContains(t, got, second)
 
-			maskedSecret := "REDACTED"
-			maskedClient := "REDACTED"
+			maskedFirst := "REDACTED"
+			maskedSecond := "REDACTED"
 			if percent < 100 {
-				maskedSecret = MaskSecret(secret, percent)
-				maskedClient = MaskSecret(clientID, percent)
+				maskedFirst = MaskSecret(first, percent)
+				maskedSecond = MaskSecret(second, percent)
 			}
-			want := "│ 1 │ plaid.open(\n" +
-				"│ 2 │   api_key={\n" +
-				"│ 3 │     \"clientId\": \"" + maskedClient + "\",\n" +
-				"│ 4 │     \"secret\": \"" + maskedSecret + "\",\n" +
-				"│   │                " + strings.Repeat("^", len(maskedSecret)) + "\n"
+			want := "│ 1 │ client.open(\n" +
+				"│ 2 │   auth={\n" +
+				"│ 3 │     \"id\": \"" + maskedFirst + "\",\n" +
+				"│ 4 │     \"key\": \"" + maskedSecond + "\",\n" +
+				"│   │             " + strings.Repeat("^", len(maskedSecond)) + "\n"
 			require.Contains(t, got, want)
 		})
 	}

@@ -262,13 +262,19 @@ func replaceMatchLine(line, value, maskedValue string, valueOffset int, replacer
 		prefix := replacer.Replace(line[:off])
 		val := replacer.Replace(line[off : off+len(value)])
 		suffix := replacer.Replace(line[off+len(value):])
-		if prefix+val+suffix == full {
+		if len(prefix)+len(val)+len(suffix) == len(full) &&
+			strings.HasPrefix(full, prefix) &&
+			strings.HasPrefix(full[len(prefix):], val) &&
+			strings.HasSuffix(full, suffix) {
 			return full, len(prefix) + 1
 		}
 	} else if maskedValue != "" && off+len(maskedValue) <= len(line) && line[off:off+len(maskedValue)] == maskedValue {
 		prefix := replacer.Replace(line[:off])
 		suffix := replacer.Replace(line[off+len(maskedValue):])
-		if prefix+maskedValue+suffix == full {
+		if len(prefix)+len(maskedValue)+len(suffix) == len(full) &&
+			strings.HasPrefix(full, prefix) &&
+			strings.HasPrefix(full[len(prefix):], maskedValue) &&
+			strings.HasSuffix(full, suffix) {
 			return full, len(prefix) + 1
 		}
 	}

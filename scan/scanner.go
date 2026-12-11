@@ -1613,10 +1613,11 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 	}
 
 	var finalFindings []ruleMatch
-nextPrimary:
 	for _, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
 		hasNew := len(encodedSegments) == 0 || primaryFinding.decoded
+		missingRequired := false
+		ignoredRequired := false
 		for i, component := range r.components {
 			before := len(componentFindings)
 			ignoredMatch := false
@@ -1648,17 +1649,28 @@ nextPrimary:
 				}
 			}
 			if !component.optional && len(componentFindings) == before {
-				if s.redact > 0 && ignoredMatch {
-					state.suppressedSecrets = append(state.suppressedSecrets, primaryFinding.CredentialValues()...)
-					for _, comp := range componentFindings {
-						state.suppressedSecrets = append(state.suppressedSecrets, comp.Match.Value)
-						for _, v := range comp.Match.Captures {
-							state.suppressedSecrets = append(state.suppressedSecrets, v)
-						}
+				if ignoredMatch {
+					ignoredRequired = true
+				} else {
+					missingRequired = true
+					break
+				}
+				if s.redact == 0 {
+					break
+				}
+			}
+		}
+		if missingRequired || ignoredRequired {
+			if s.redact > 0 && ignoredRequired && !missingRequired {
+				state.suppressedSecrets = append(state.suppressedSecrets, primaryFinding.CredentialValues()...)
+				for _, comp := range componentFindings {
+					state.suppressedSecrets = append(state.suppressedSecrets, comp.Match.Value)
+					for _, v := range comp.Match.Captures {
+						state.suppressedSecrets = append(state.suppressedSecrets, v)
 					}
 				}
-				continue nextPrimary
 			}
+			continue
 		}
 		if !hasNew {
 			continue
