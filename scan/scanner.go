@@ -1007,62 +1007,18 @@ func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
 }
 
 func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, map[string]int, error) {
-	hashes, err := cfg.RuleHashes()
+	rules := make([]compiledRule, len(cfg.Rules))
+	// Validation parses each regex once, and the rule is compiled from that tree.
+	hashes, err := cfg.RuleHashesFunc(func(i int, parsed *syntax.Regexp) error {
+		var err error
+		rules[i], err = compileRule(cfg.Rules[i], parsed, engine)
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	rules := make([]compiledRule, len(cfg.Rules))
-	for i, source := range cfg.Rules {
-		rule := source
-		rule.Keywords = slices.Clone(source.Keywords)
-		rule.Tags = slices.Clone(source.Tags)
-		compiled := compiledRule{rule: rule, hash: hashes[rule.ID]}
-		if rule.Regex != "" {
-			// Share one syntax tree across the internal analyses without retaining it.
-			parsed, err := syntax.Parse(rule.Regex, syntax.Perl)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
-			}
-			if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
-				compiled.guard = guard
-			} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
-				compiled.guard = guard
-			}
-			compiled.span = regexspan.Compile(parsed, rule.Keywords)
-			if compiled.span == nil {
-				compiled.span, compiled.searchAnchors = compilePrefixWindows(parsed, rule.Keywords)
-			}
-			if compiled.span == nil {
-				compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
-			}
-			if len(compiled.searchAnchors) > 0 {
-				compiled.anchorGuard = inferContextGuard(parsed, compiled.searchAnchors)
-			}
-			if compiled.span != nil && !rule.SkipReport {
-				compiled.requiredByte = compiled.span.RequiredByte
-				compiled.requiredExact = compiled.span.RequiredExact
-				compiled.requiredFolded = compiled.span.RequiredFolded
-			} else {
-				var req regexspan.Plan
-				regexspan.PopulateRequirements(&req, parsed, nil)
-				compiled.requiredByte = req.RequiredByte
-				compiled.requiredExact = req.RequiredExact
-				compiled.requiredFolded = req.RequiredFolded
-			}
-			if compiled.span == nil {
-				compiled.literalGuard = inferLiteralGuard(parsed)
-			}
-			compiled.regex = blregexp.CompileParsed(rule.Regex, parsed, engine)
-		}
-		if rule.Path != "" {
-			var err error
-			compiled.pathSuffixes = compilePathSuffixes(rule.Path)
-			compiled.path, err = blregexp.CompileWithEngine(rule.Path, engine)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q path regex: %w", rule.ID, err)
-			}
-		}
-		rules[i] = compiled
+	for i := range rules {
+		rules[i].hash = hashes[rules[i].rule.ID]
 	}
 	sort.SliceStable(rules, func(i, j int) bool {
 		return rules[i].rule.Specificity > rules[j].rule.Specificity
@@ -1084,6 +1040,56 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 		r.rule.Components = nil
 	}
 	return rules, indexes, nil
+}
+
+// compileRule shares one syntax tree across the internal analyses without
+// retaining it.
+func compileRule(source config.Rule, parsed *syntax.Regexp, engine blregexp.Engine) (compiledRule, error) {
+	rule := source
+	rule.Keywords = slices.Clone(source.Keywords)
+	rule.Tags = slices.Clone(source.Tags)
+	compiled := compiledRule{rule: rule}
+	if parsed != nil {
+		if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
+			compiled.guard = guard
+		} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
+			compiled.guard = guard
+		}
+		compiled.span = regexspan.Compile(parsed, rule.Keywords)
+		if compiled.span == nil {
+			compiled.span, compiled.searchAnchors = compilePrefixWindows(parsed, rule.Keywords)
+		}
+		if compiled.span == nil {
+			compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
+		}
+		if len(compiled.searchAnchors) > 0 {
+			compiled.anchorGuard = inferContextGuard(parsed, compiled.searchAnchors)
+		}
+		if compiled.span != nil && !rule.SkipReport {
+			compiled.requiredByte = compiled.span.RequiredByte
+			compiled.requiredExact = compiled.span.RequiredExact
+			compiled.requiredFolded = compiled.span.RequiredFolded
+		} else {
+			var req regexspan.Plan
+			regexspan.PopulateRequirements(&req, parsed, nil)
+			compiled.requiredByte = req.RequiredByte
+			compiled.requiredExact = req.RequiredExact
+			compiled.requiredFolded = req.RequiredFolded
+		}
+		if compiled.span == nil {
+			compiled.literalGuard = inferLiteralGuard(parsed)
+		}
+		compiled.regex = blregexp.CompileParsed(rule.Regex, parsed, engine)
+	}
+	if rule.Path != "" {
+		var err error
+		compiled.pathSuffixes = compilePathSuffixes(rule.Path)
+		compiled.path, err = blregexp.CompileWithEngine(rule.Path, engine)
+		if err != nil {
+			return compiledRule{}, fmt.Errorf("compile rule %q path regex: %w", rule.ID, err)
+		}
+	}
+	return compiled, nil
 }
 
 // Detection borrows match text until detachFindingText detaches accepted results.
