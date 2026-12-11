@@ -122,3 +122,29 @@ select Git resources. Directory scans skip symlinks. Neither source expands
 archives. The input limit applies per file, Git blob or complete patch.
 Directory and Git warnings fail the scan by default. Only use `strict=False`
 on report methods if you check `report["summary"].get("warnings", 0)`.
+
+## Scan a container image
+
+```python
+from betterleaks_sdk import scan_container
+
+for finding in scan_container(archive="image.tar", platforms=["linux/amd64"]):
+    print(finding.rule_id, finding.file, finding.attributes.get("container.layer_index"))
+```
+
+Supply one target. `archive` reads a Docker save or OCI tar and `oci_layout`
+reads an OCI directory. Both work offline. `registry` explicitly fetches an
+image anonymously unless you set `use_local_credentials=True` to read Docker
+or Podman credential files. Credential helper executables stay disabled.
+`docker` and `podman` request an export from the configured engine, optionally
+using `daemon_host`. Engine connections may be remote. Only use trusted targets
+and endpoints.
+
+The default covers all platforms, historical layers and metadata. Set
+`max_file_bytes` to override the scanner input limit for individual layer files
+and stored artifacts. `max_archive_bytes` bounds expanded outer tar files and
+daemon exports (default 20 GiB). These use temporary disk space. Set
+`max_archive_depth` from 0 to 8 to control nested archives inside layers
+(default 8). The outer tar limit does not bound nested expansion.
+`Scanner.scan_container_report` also accepts an `on_finding` callback.
+Use `timeout_ms` or `Scanner.cancel()` to stop long-running scans.

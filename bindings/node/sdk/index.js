@@ -100,6 +100,8 @@ exports.redactText = async function redactText(text, attributes) {
 };
 
 const sourceOptions = {
+  container: { target: "string", platforms: "strings", maxFileBytes: "integer", maxArchiveBytes: "integer",
+    maxArchiveDepth: "integer", useLocalCredentials: "boolean", daemonHost: "string" },
   git: { revision: "string", commits: "strings", maxCommits: "integer", include: "strings", exclude: "strings" },
   git_diff: {},
   directory: {},
@@ -141,10 +143,22 @@ async function scanSource(scanner, kind, input, options = {}, maxInputBytes = 8 
   }
 }
 
+async function scanContainer(scanner, options) {
+  const { archive, ociLayout, registry, docker, podman, ...rest } = Object.fromEntries(object(options, "container options"));
+  const targets = Object.entries({ archive, oci_layout: ociLayout, registry, docker, podman })
+    .filter(([, value]) => value !== undefined);
+  if (targets.length !== 1 || Object.hasOwn(rest, "target")) {
+    throw new TypeError("Supply exactly one of archive, ociLayout, registry, docker or podman");
+  }
+  const [[target, input]] = targets;
+  return scanSource(scanner, "container", input, { ...rest, target });
+}
+
 function sourceMethods(scanner, maxInputBytes) {
   return {
     scanGit: (path, options) => scanSource(scanner, "git", path, options),
     scanGitDiff: (diff, options) => scanSource(scanner, "git_diff", diff, options, maxInputBytes),
+    scanContainer: options => scanContainer(scanner, options),
     scanDirectory: (path, options) => scanSource(scanner, "directory", path, options),
   };
 }
@@ -152,3 +166,4 @@ function sourceMethods(scanner, maxInputBytes) {
 exports.scanGit = async (path, options) => scanSource(native(), "git", path, options);
 exports.scanGitDiff = async (diff, options) => scanSource(native(), "git_diff", diff, options);
 exports.scanDirectory = async (path, options) => scanSource(native(), "directory", path, options);
+exports.scanContainer = async options => scanContainer(native(), options);

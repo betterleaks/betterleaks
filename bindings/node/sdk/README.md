@@ -134,3 +134,30 @@ Supply `onFinding` for incremental delivery. Each callback is awaited and the
 final findings array stays empty. Return `false` to cancel, or pass an
 `AbortSignal` in `signal`. Findings remain provisional until the scan resolves.
 Native timeouts and callback cancellation use status 6.
+
+## Scan a container image
+
+```js
+import { scanContainer } from "@betterleaks/sdk";
+
+const report = await scanContainer({ archive: "image.tar", platforms: ["linux/amd64"] });
+for (const f of report.findings) {
+  console.log(f.rule_id, f.location.path, f.attributes?.["container.layer_index"]);
+}
+```
+
+Supply one target. `archive` reads a Docker save or OCI tar and `ociLayout`
+reads a local OCI directory. These scans work offline. `registry` explicitly
+fetches a registry image and defaults to anonymous access. Set
+`useLocalCredentials: true` to read Docker or Podman credential files.
+Credential helper executables stay disabled. `docker` and `podman` request
+an image export from the configured engine, optionally using `daemonHost`.
+Engine connections may be remote. Only use trusted targets and endpoints.
+
+The scanner checks all platforms by default, including historical layers
+and image metadata. `maxFileBytes` overrides the scanner input limit for
+individual layer files and artifact blobs. `maxArchiveBytes` bounds expanded
+outer tar files and daemon exports (20 GiB by default). These use temporary
+disk space. `maxArchiveDepth` controls nested archives inside layers (0–8,
+default 8). The outer tar limit does not bound nested expansion.
+Use `signal`, `timeoutMs` or `onFinding` as with directory scans.

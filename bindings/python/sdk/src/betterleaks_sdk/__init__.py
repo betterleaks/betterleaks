@@ -4,7 +4,7 @@ High-performance in-process secret and credential detection powered by Go (bindi
 """
 
 import os
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from betterleaks_sdk._lib import (
     _NativeRedactorBacking,
@@ -27,6 +27,7 @@ __all__ = [
     "__version__",
     "create_scanner",
     "scan_file",
+    "scan_container",
     "scan_directory",
     "scan_git_diff",
     "scan_git",
@@ -56,6 +57,51 @@ def _git_options(
 
 def _findings(report: Dict[str, Any]) -> List[Finding]:
     return [Finding.from_dict(item) for item in report["findings"]]
+
+
+def _container_options(
+    *,
+    archive: Optional[Path] = None,
+    oci_layout: Optional[Path] = None,
+    registry: Optional[str] = None,
+    docker: Optional[str] = None,
+    podman: Optional[str] = None,
+    platforms: Optional[Sequence[str]] = None,
+    max_file_bytes: Optional[int] = None,
+    max_archive_bytes: Optional[int] = None,
+    max_archive_depth: Optional[int] = None,
+    use_local_credentials: bool = False,
+    daemon_host: Optional[str] = None,
+    timeout_ms: int = 0,
+) -> Tuple[bytes, Dict[str, Any]]:
+    targets = {
+        "archive": archive,
+        "oci_layout": oci_layout,
+        "registry": registry,
+        "docker": docker,
+        "podman": podman,
+    }
+    selected = [(k, v) for k, v in targets.items() if v is not None]
+    if len(selected) != 1:
+        raise BetterleaksError(
+            "Supply exactly one of archive, oci_layout, registry, docker or podman", 1
+        )
+    target, value = selected[0]
+    if target in ("registry", "docker", "podman") and not isinstance(value, str):
+        raise TypeError("image reference must be a string")
+    opts = {
+        "target": target,
+        "platforms": platforms,
+        "max_file_bytes": max_file_bytes,
+        "max_archive_bytes": max_archive_bytes,
+        "max_archive_depth": max_archive_depth,
+        "use_local_credentials": use_local_credentials,
+        "daemon_host": daemon_host,
+    }
+    return os.fsencode(value), {
+        "container": {k: v for k, v in opts.items() if v is not None},
+        "timeout_ms": timeout_ms,
+    }
 
 
 class Scanner:
@@ -106,6 +152,73 @@ class Scanner:
     def cancel(self) -> None:
         """Cancel all active source scans on this scanner. It remains reusable."""
         self._backing.cancel()
+
+    def scan_container_report(
+        self,
+        *,
+        archive: Optional[Path] = None,
+        oci_layout: Optional[Path] = None,
+        registry: Optional[str] = None,
+        docker: Optional[str] = None,
+        podman: Optional[str] = None,
+        platforms: Optional[Sequence[str]] = None,
+        max_file_bytes: Optional[int] = None,
+        max_archive_bytes: Optional[int] = None,
+        max_archive_depth: Optional[int] = None,
+        use_local_credentials: bool = False,
+        daemon_host: Optional[str] = None,
+        timeout_ms: int = 0,
+        on_finding: Optional[FindingHandler] = None,
+    ) -> Dict[str, Any]:
+        """Report on one archive, OCI layout, registry image or daemon image."""
+        data, request = _container_options(
+            archive=archive,
+            oci_layout=oci_layout,
+            registry=registry,
+            docker=docker,
+            podman=podman,
+            platforms=platforms,
+            max_file_bytes=max_file_bytes,
+            max_archive_bytes=max_archive_bytes,
+            max_archive_depth=max_archive_depth,
+            use_local_credentials=use_local_credentials,
+            daemon_host=daemon_host,
+            timeout_ms=timeout_ms,
+        )
+        return self._backing.source(data, request, on_finding)
+
+    def scan_container(
+        self,
+        *,
+        archive: Optional[Path] = None,
+        oci_layout: Optional[Path] = None,
+        registry: Optional[str] = None,
+        docker: Optional[str] = None,
+        podman: Optional[str] = None,
+        platforms: Optional[Sequence[str]] = None,
+        max_file_bytes: Optional[int] = None,
+        max_archive_bytes: Optional[int] = None,
+        max_archive_depth: Optional[int] = None,
+        use_local_credentials: bool = False,
+        daemon_host: Optional[str] = None,
+        timeout_ms: int = 0,
+    ) -> List[Finding]:
+        """Supply exactly one of archive, oci_layout, registry, docker or podman."""
+        data, request = _container_options(
+            archive=archive,
+            oci_layout=oci_layout,
+            registry=registry,
+            docker=docker,
+            podman=podman,
+            platforms=platforms,
+            max_file_bytes=max_file_bytes,
+            max_archive_bytes=max_archive_bytes,
+            max_archive_depth=max_archive_depth,
+            use_local_credentials=use_local_credentials,
+            daemon_host=daemon_host,
+            timeout_ms=timeout_ms,
+        )
+        return _findings(self._backing.source(data, request))
 
     def scan_git_report(
         self,
@@ -346,3 +459,37 @@ def scan_directory(path: Path, *, timeout_ms: int = 0) -> List[Finding]:
                 os.fsencode(path), {"directory": {}, "timeout_ms": timeout_ms}
             )
         )
+
+
+def scan_container(
+    *,
+    archive: Optional[Path] = None,
+    oci_layout: Optional[Path] = None,
+    registry: Optional[str] = None,
+    docker: Optional[str] = None,
+    podman: Optional[str] = None,
+    platforms: Optional[Sequence[str]] = None,
+    max_file_bytes: Optional[int] = None,
+    max_archive_bytes: Optional[int] = None,
+    max_archive_depth: Optional[int] = None,
+    use_local_credentials: bool = False,
+    daemon_host: Optional[str] = None,
+    timeout_ms: int = 0,
+) -> List[Finding]:
+    """Supply exactly one of archive, oci_layout, registry, docker or podman."""
+    data, request = _container_options(
+        archive=archive,
+        oci_layout=oci_layout,
+        registry=registry,
+        docker=docker,
+        podman=podman,
+        platforms=platforms,
+        max_file_bytes=max_file_bytes,
+        max_archive_bytes=max_archive_bytes,
+        max_archive_depth=max_archive_depth,
+        use_local_credentials=use_local_credentials,
+        daemon_host=daemon_host,
+        timeout_ms=timeout_ms,
+    )
+    with scan_backing() as backing:
+        return _findings(backing.source(data, request))

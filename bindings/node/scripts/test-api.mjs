@@ -1,12 +1,13 @@
 // Copied into the clean npm consumer so both import styles use the installed package.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { isMainThread, Worker } from "node:worker_threads";
 
 const packageName = process.argv[2];
-const { createScanner, scanText, scanFile, createRedactor, redactText, scanDirectory, scanGit, scanGitDiff } = await import(packageName);
+const { createScanner, scanText, scanFile, createRedactor, redactText, scanDirectory, scanGit, scanGitDiff, scanContainer } = await import(packageName);
 const require = createRequire(import.meta.url);
 assert.equal(createScanner, require(packageName).createScanner);
 assert.equal(scanText, require(packageName).scanText);
@@ -124,6 +125,25 @@ if (process.platform === "win32") {
     signal: controller.signal, onFinding: () => controller.abort(),
   }), { name: "AbortError" });
   await assert.rejects(scanDirectory("tree", { signal: controller.signal }), { name: "AbortError" });
+  await assert.rejects(scanContainer({}), /exactly one/);
+  await assert.rejects(scanContainer({ archive: "missing", docker: "example" }), /exactly one/);
+  await assert.rejects(scanContainer({ archive: "missing", useLocalCredentials: true }), { status: 1 });
+  await assert.rejects(scanContainer({ archive: "missing" }), { status: 3 });
+  await mkdir("layout/blobs/sha256", { recursive: true });
+  await writeFile("layout/oci-layout", JSON.stringify({ imageLayoutVersion: "1.0.0" }));
+  async function blob(content, type) {
+    const data = Buffer.from(JSON.stringify(content));
+    const hash = createHash("sha256").update(data).digest("hex");
+    await writeFile("layout/blobs/sha256/" + hash, data);
+    return { size: data.length, digest: "sha256:" + hash, mediaType: "application/vnd.oci.image." + type };
+  }
+  const config = await blob({ architecture: "amd64", os: "linux", config: { Env: ["SECRET=INLINE_ABCDEF"] },
+    rootfs: { type: "layers", diff_ids: [] } }, "config.v1+json");
+  const manifest = await blob({ schemaVersion: 2, config, layers: [] }, "manifest.v1+json");
+  await writeFile("layout/index.json", JSON.stringify({ schemaVersion: 2, manifests: [manifest] }));
+  const image = await local.scanContainer({ ociLayout: "layout", platforms: ["linux/amd64"] });
+  assert.ok(image.findings.some(f => f.attributes["container.digest"] === manifest.digest));
+  await assert.rejects(local.scanContainer({ ociLayout: "layout", platforms: ["linux/arm64"] }), /platform/);
   const running = local.scanDirectory("tree");
   local.close();
   assert.equal((await running).findings.length, 10);

@@ -99,7 +99,27 @@ export function scanGit(path: string, options?: GitOptions): Promise<ScanResult>
 export function scanGitDiff(diff: string, options?: SourceOptions): Promise<ScanResult>;
 export function scanDirectory(path: string, options?: SourceOptions): Promise<ScanResult>;
 
+type ContainerTarget =
+  | { archive: string; ociLayout?: never; registry?: never; docker?: never; podman?: never }
+  | { ociLayout: string; archive?: never; registry?: never; docker?: never; podman?: never }
+  | { registry: string; useLocalCredentials?: boolean; archive?: never; ociLayout?: never; docker?: never; podman?: never }
+  | { docker: string; daemonHost?: string; archive?: never; ociLayout?: never; registry?: never; podman?: never }
+  | { podman: string; daemonHost?: string; archive?: never; ociLayout?: never; registry?: never; docker?: never };
+
+export type ContainerOptions = SourceOptions & ContainerTarget & {
+  platforms?: string[];
+  /** Per layer file. Defaults to the scanner input limit. */
+  maxFileBytes?: number;
+  /** Expanded outer tar size. Defaults to 20 GiB. */
+  maxArchiveBytes?: number;
+  /** Nested archive expansion, from 0 through 8. */
+  maxArchiveDepth?: number;
+};
+
+export function scanContainer(options: ContainerOptions): Promise<ScanResult>;
+
 export interface Scanner {
+  scanContainer: typeof scanContainer;
   scanGit: typeof scanGit;
   scanGitDiff: typeof scanGitDiff;
   scanDirectory: typeof scanDirectory;
