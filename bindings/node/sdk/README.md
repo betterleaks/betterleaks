@@ -117,6 +117,10 @@ const report = await scanDirectory("src", {
 });
 ```
 
+Only scan local paths your application has authorized. If a request comes
+from another user, map it to an approved directory or repository before
+calling the SDK. The SDK reads with the host process's permissions.
+
 These functions also work on a reusable scanner. Patch scans inspect added
 lines. Git reads local committed history without running Git or fetching
 remotes. The default walks HEAD and non-note refs and skips merge patches.
