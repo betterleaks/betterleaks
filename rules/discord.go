@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "discord-api-token",
 	Confidence:  "medium",
 	Description: "Detected a Discord API key, potentially compromising communication channels and user data privacy on Discord.",
-	Regex:       rulebuilder.Assignment([]string{"discord"}, `(?i)[a-f0-9]{64}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"discord"}, `(?i)[a-f0-9]{64}`),
 	Keywords:    []string{"discord"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -34,7 +34,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "discord-client-secret",
 	Confidence:  "medium",
 	Description: "Discovered a potential Discord client secret, risking compromised Discord bot integrations and data leaks.",
-	Regex:       rulebuilder.Assignment([]string{"discord"}, `(?i)[a-z0-9=_\-]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"discord"}, `(?i)[a-z0-9=_\-]{32}`),
 	Keywords:    []string{"discord"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{

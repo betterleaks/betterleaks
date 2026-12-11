@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "cursor-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Cursor Integrations API Key, which may expose AI-assisted development services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"cursor"}, `(?i)key_[0-9a-f]{64}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"cursor"}, `(?i)key_[0-9a-f]{64}`),
 	Keywords:    []string{"cursor"},
 	ValidateExpr: `let r = http.get("https://api.cursor.com/v0/me", {
     "Accept": "application/json",

@@ -62,7 +62,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "vercel-api-token",
 	Confidence:   "high",
 	Description:  "Detected a Vercel API Token, which may expose deployment and serverless infrastructure to unauthorized access.",
-	Regex:        rulebuilder.Assignment([]string{"vercel"}, `(?i)[A-Z0-9]{24}`),
+	Regex:        rulebuilder.ProviderAssignment([]string{"vercel"}, `(?i)[A-Z0-9]{24}`),
 	Keywords:     []string{"vercel"},
 	ValidateExpr: vercelTokenValidateExpr,
 	AnalyzeExpr:  vercelTokenAnalyzeExpr,

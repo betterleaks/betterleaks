@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "gocardless-api-token",
 	Confidence:  "high",
 	Description: "Detected a GoCardless API token, potentially risking unauthorized direct debit payment operations and financial data exposure.",
-	Regex:       rulebuilder.Assignment([]string{"gocardless"}, `(?i)live_(?i)[a-z0-9\-_=]{40}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"gocardless"}, `(?i)live_(?i)[a-z0-9\-_=]{40}`),
 	Keywords: []string{
 		"live_",
 		"gocardless",

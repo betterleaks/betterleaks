@@ -13,7 +13,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-oauth-token.1",
 	Confidence:  "high",
 	Description: "Zoho OAuth access or refresh token, which may allow access to Zoho APIs or minting of new access tokens.",
-	Regex:       rulebuilder.Assignment([]string{"zoho"}, `(?i)1000\.[a-f0-9]{32}\.[a-f0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"zoho"}, `(?i)1000\.[a-f0-9]{32}\.[a-f0-9]{32}`),
 	Keywords:    []string{"zoho"},
 	ValidateExpr: `let r = http.get("https://www.zohoapis.com/crm/v8/users?type=CurrentUser", {
     "Authorization": "Zoho-oauthtoken " + finding["secret"],
@@ -105,7 +105,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "zoho-zapi-key.1",
 	Confidence:  "high",
 	Description: "Zoho ZAPI key, which may authorize CRM functions, extensions, webhooks, or other Zoho APIs.",
-	Regex: rulebuilder.Assignment(
+	Regex: rulebuilder.ProviderAssignment(
 		[]string{"zoho"},
 		`(?i)(?:1001\.[a-f0-9]{32}\.[a-f0-9]{32}(?:-d)?|1003\.[a-f0-9]{32,64})`,
 	),

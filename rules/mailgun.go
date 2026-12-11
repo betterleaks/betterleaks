@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "mailgun-private-api-token",
 	Confidence:  "high",
 	Description: "Found a Mailgun private API token, risking unauthorized email service operations and data breaches.",
-	Regex:       rulebuilder.Assignment([]string{"mailgun"}, `(?i)key-[a-f0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"mailgun"}, `(?i)key-[a-f0-9]{32}`),
 	Keywords: []string{
 		"mailgun",
 	},
@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "mailgun-pub-key",
 	Confidence:  "high",
 	Description: "Discovered a Mailgun public validation key, which could expose email verification processes and associated data.",
-	Regex:       rulebuilder.Assignment([]string{"mailgun"}, `(?i)pubkey-[a-f0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"mailgun"}, `(?i)pubkey-[a-f0-9]{32}`),
 	Keywords: []string{
 		"mailgun",
 	},
@@ -44,7 +44,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "mailgun-signing-key",
 	Confidence:  "high",
 	Description: "Uncovered a Mailgun webhook signing key, potentially compromising email automation and data integrity.",
-	Regex:       rulebuilder.Assignment([]string{"mailgun"}, `(?i)[a-h0-9]{32}-[a-h0-9]{8}-[a-h0-9]{8}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"mailgun"}, `(?i)[a-h0-9]{32}-[a-h0-9]{8}-[a-h0-9]{8}`),
 	Keywords: []string{
 		"mailgun",
 	},

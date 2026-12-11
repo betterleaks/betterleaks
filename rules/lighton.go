@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "lighton-paradigm-api-key",
 	Confidence:  "medium",
 	Description: "Detected a LightOn Paradigm API key, which may expose enterprise LLM services to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"lighton", "paradigm"}, `(?i)[A-Za-z0-9_\-]{40,80}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"lighton", "paradigm"}, `(?i)[A-Za-z0-9_\-]{40,80}`),
 	Keywords:    []string{"lighton", "paradigm"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	ValidateExpr: `let r = http.get("https://paradigm.lighton.ai/api/v2/models", {
