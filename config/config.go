@@ -10,8 +10,11 @@ import (
 	"log/slog"
 	"os"
 	"regexp/syntax"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	gv "github.com/hashicorp/go-version"
 	"github.com/pelletier/go-toml/v2"
@@ -258,7 +261,9 @@ func (c *Config) RuleHashes() (map[string]string, error) {
 // RuleHashesFunc is RuleHashes for a caller that also analyzes the rules'
 // regexes. Validation parses each one, and visit receives each rule's index and
 // parsed regex, nil for a path-only rule, so the caller need not parse it again.
-// It returns the first error from validation or visit.
+// Rules are checked concurrently, so visit may run on several goroutines at
+// once and in any order. It returns the first error, in rule order, from
+// validation or visit.
 func (c *Config) RuleHashesFunc(visit func(int, *syntax.Regexp) error) (map[string]string, error) {
 	if err := c.validate(visit); err != nil {
 		return nil, err
@@ -337,21 +342,35 @@ func (c *Config) validate(visit func(int, *syntax.Regexp) error) error {
 	if c == nil {
 		return errors.New("config is required")
 	}
+	// Rules are independent, and parsing their patterns dominates startup, so
+	// check them concurrently. Errors are still reported in rule order.
+	ruleErrs := make([]error, len(c.Rules))
+	visitErrs := make([]error, len(c.Rules))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(c.Rules)) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(c.Rules); i = int(next.Add(1) - 1) {
+				rule := c.Rules[i]
+				parsed, err := rule.validate()
+				if ruleErrs[i] = err; err == nil && visit != nil {
+					visitErrs[i] = visit(i, parsed)
+				}
+			}
+		})
+	}
+	wg.Wait()
 	ruleIDs := make(map[string]Rule, len(c.Rules))
-	for i := range c.Rules {
-		rule := c.Rules[i]
-		parsed, err := rule.validate()
-		if err != nil {
-			return err
+	for i, rule := range c.Rules {
+		if ruleErrs[i] != nil {
+			return ruleErrs[i]
 		}
 		if _, exists := ruleIDs[rule.ID]; exists {
 			return fmt.Errorf("duplicate rule ID %q", rule.ID)
 		}
 		ruleIDs[rule.ID] = rule
-		if visit != nil {
-			if err := visit(i, parsed); err != nil {
-				return err
-			}
+		if visitErrs[i] != nil {
+			return visitErrs[i]
 		}
 	}
 	for _, rule := range c.Rules {
