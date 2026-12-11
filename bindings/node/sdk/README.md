@@ -90,14 +90,18 @@ try {
 Redactors return text and ignore inline allow markers. The default replacement is
 `[REDACTED]`. An empty string removes each value. Numbering restarts per message.
 Inputs excluded by a prefilter pass through unchanged.
+Redaction fails with status 4 if a call exceeds 100,000 regex matches across
+rules and decoding passes or produces more than 64 MiB of output.
 
 Both factories accept `configPath`, `configToml`, `workers`, `maxInputBytes`
 (default 8 MiB, maximum 64 MiB) and `maxDecodeDepth` (default five for redaction,
 zero for scanning). Redactors also accept `minimumConfidence`.
 `scanText(text, attributes)` accepts a map of string metadata, including `path`.
 Scanners accept `maxFindings` and `redact: true` to mask detected credentials
-in the report before serialization. Fingerprints remain available. Treat other
-metadata and errors as sensitive. Native failures expose `error.status`
+in the report before serialization. For streaming sources, metadata masking
+covers credentials found in the same input fragment. A later fragment cannot
+change an earlier callback. Fingerprints remain available. Treat other metadata
+and errors as sensitive. Native failures expose `error.status`
 (1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
 
 ## Scan local sources

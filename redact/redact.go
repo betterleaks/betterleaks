@@ -34,6 +34,7 @@ type options struct {
 	hasConfig         bool
 	regexEngine       regexp.Engine
 	workers           int
+	maxSpanMatches    int
 	maxDecodeDepth    int
 	replacement       string
 	minimumConfidence string
@@ -90,6 +91,18 @@ func WithWorkers(workers int) Option {
 func WithReplacement(replacement string) Option {
 	return Option{apply: func(o *options) error {
 		o.replacement = replacement
+		return nil
+	}}
+}
+
+// WithMaxSpanMatches bounds regex matches examined per fragment during span
+// collection, across rules, components, and decoding passes. Zero is unlimited.
+func WithMaxSpanMatches(limit int) Option {
+	return Option{apply: func(o *options) error {
+		if limit < 0 {
+			return errors.New("maximum span matches must be non-negative")
+		}
+		o.maxSpanMatches = limit
 		return nil
 	}}
 }
@@ -170,6 +183,7 @@ func New(opts ...Option) (*Redactor, error) {
 	scanOpts := []scan.Option{
 		scan.WithWorkers(workers),
 		scan.WithMaxDecodeDepth(settings.maxDecodeDepth),
+		scan.WithMaxSpanMatches(settings.maxSpanMatches),
 		scan.WithAllowSignatures(),
 		scan.WithMinimumConfidence(settings.minimumConfidence),
 		scan.WithLogger(settings.logger),

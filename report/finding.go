@@ -211,6 +211,32 @@ func (f Finding) RedactedCopy(percent uint) Finding {
 	return f
 }
 
+// RedactSourceMetadata masks shared source attributes and paths using the
+// complete set of credentials from one input. Call it before masking individual
+// findings, while the original values and component captures are still present.
+func RedactSourceMetadata(findings []Finding, percent uint, extraSecrets ...string) {
+	if len(findings) == 0 {
+		return
+	}
+	secrets := make([]string, 0, len(findings)+len(extraSecrets))
+	secrets = append(secrets, extraSecrets...)
+	for _, f := range findings {
+		secrets = append(secrets, f.CredentialValues()...)
+	}
+	replacer := secretReplacer(credentialSecretsForRedaction(secrets), percent)
+	for i := range findings {
+		f := &findings[i]
+		f.Attributes = redactStrings(f.Attributes, replacer.Replace)
+		f.Location.Path = replacer.Replace(f.Location.Path)
+		for _, set := range f.ComponentSets {
+			for j := range set.Components {
+				path := &set.Components[j].Location.Path
+				*path = replacer.Replace(*path)
+			}
+		}
+	}
+}
+
 // RedactSourceText masks every credential value of findings reported from
 // one scanned text (plus any extraSecrets suppressed by output policy such as
 // minimum confidence or ignore fingerprints) wherever it appears in their

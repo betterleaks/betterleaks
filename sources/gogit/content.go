@@ -515,8 +515,8 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry) (string, boo
 	if obj.kind != gitobj.BlobObject {
 		return "", false, gitobj.ErrObjectNotFound
 	}
-	if obj.Size() > w.maxBlob {
-		return "", false, limitf("blob %s size %d exceeds limit %d", e.TreeEntry.Hash, obj.Size(), w.maxBlob)
+	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
+		return "", false, err
 	}
 	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
 }

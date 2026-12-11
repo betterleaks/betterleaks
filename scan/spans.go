@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
+	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
@@ -54,7 +56,10 @@ func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, w
 		return spanCollector{}, err
 	}
 	defer s.workerSlots.Release()
-	collector := spanCollector{withValues: withValues}
+	collector := spanCollector{
+		spans: nil, values: nil, withValues: withValues,
+		bounded: s.maxSpanMatches > 0, remaining: s.maxSpanMatches,
+	}
 	_, err := s.detect(ctx, fragment, nil, &collector)
 	if err != nil {
 		return spanCollector{}, err
@@ -91,10 +96,37 @@ func captureSpan(indexes []int, group int, full Span) Span {
 	return full
 }
 
+// ErrSpanMatchLimit indicates that a span scan exceeded WithMaxSpanMatches.
+var ErrSpanMatchLimit = errors.New("span scan exceeds the regex match limit")
+
 type spanCollector struct {
+	bounded    bool
+	remaining  int
 	spans      []Span
 	values     []SpanValue
 	withValues bool
+}
+
+// Ask the engine for one match beyond the remaining budget so overflow is
+// detected before allocating all indexes. Ordinary finding scans have no collector.
+func (c *spanCollector) find(re *regexp.Regexp, raw string, submatches bool) ([][]int, error) {
+	n := -1
+	if c != nil && c.bounded && c.remaining < math.MaxInt {
+		n = c.remaining + 1
+	}
+	var matches [][]int
+	if submatches {
+		matches = re.FindAllStringSubmatchIndex(raw, n)
+	} else {
+		matches = re.FindAllStringIndex(raw, n)
+	}
+	if c != nil && c.bounded {
+		if len(matches) > c.remaining {
+			return nil, ErrSpanMatchLimit
+		}
+		c.remaining -= len(matches)
+	}
+	return matches, nil
 }
 
 func (c *spanCollector) add(span Span) {

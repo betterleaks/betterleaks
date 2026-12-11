@@ -194,7 +194,9 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield ownedYieldFunc) error {
 	f, err := os.Open(name.path)
 	if err != nil {
-		logging.OrDiscard(s.Logger).Warn("skipping file", "path", name.path, "error", err)
+		if os.IsPermission(err) {
+			logging.OrDiscard(s.Logger).Warn("skipping file: permission denied", "path", name.path)
+		}
 		return nil
 	}
 

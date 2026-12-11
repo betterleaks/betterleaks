@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
-	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/betterleaks/betterleaks/v2/sources/gitpatch"
 	"github.com/betterleaks/betterleaks/v2/sources/gogit"
 	"github.com/betterleaks/betterleaks/v2/version"
@@ -103,14 +101,7 @@ func (s *nativeScanner) source(input []byte, o sourceOptions, logger *slog.Logge
 		}
 		return src, nil
 	}
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, &apiError{statusScan, err}
-	}
-	if !info.IsDir() {
-		return nil, failure(statusInvalid, "scan_directory requires a directory, not a symlink or file")
-	}
-	return &filesystem.Files{Path: path, MaxFileSize: s.maxInputBytes, Prefilter: s.prefilter, Logger: logger}, nil
+	return s.openDirectory(path, logger)
 }
 
 // A pull cursor never calls across the ABI from a Go worker. A slow consumer
@@ -140,25 +131,33 @@ func (s *nativeScanner) start(input []byte, o sourceOptions) (*cursor, error) {
 	} else {
 		c.ctx, c.cancel = context.WithCancel(context.Background())
 	}
-	go c.run(s, src, o.Strict, w)
+	go c.run(s, src, o.Strict, w, maxResultBytes)
 	return c, nil
 }
 
-func (c *cursor) run(s *nativeScanner, src sources.Source, strict bool, w *warnings) {
+func (c *cursor) run(s *nativeScanner, src sources.Source, strict bool, w *warnings, remaining int) {
 	defer close(c.findings)
+	if directory, ok := src.(*directorySource); ok {
+		defer directory.root.Close()
+	}
 	defer func() {
 		if recover() != nil {
 			c.err = failure(statusInternal, "internal panic in source scan")
 		}
 	}()
-	total := 0
 	summary, err := s.run(c.ctx, src, func(f report.Finding) error {
-		encoded, err := json.Marshal(f)
+		if s.mask != 0 {
+			f = f.RedactedCopy(s.mask)
+		}
+		// Charge exactly what next returns, including the JSON envelope.
+		encoded, err := json.Marshal(struct {
+			Findings [1]report.Finding `json:"findings"`
+		}{Findings: [1]report.Finding{f}})
 		if err != nil {
 			return &apiError{statusInternal, err}
 		}
-		total += len(encoded) + 1
-		if total > maxResultBytes {
+		remaining -= len(encoded)
+		if remaining < 0 {
 			return failure(statusLimit, "serialized results exceed 64 MiB")
 		}
 		select {
@@ -181,7 +180,7 @@ func (c *cursor) run(s *nativeScanner, src sources.Source, strict bool, w *warni
 		Findings: []report.Finding{}, Summary: summary})
 	if err != nil {
 		c.err = &apiError{statusInternal, err}
-	} else if total+len(c.final) > maxResultBytes {
+	} else if len(c.final) > remaining {
 		c.err = failure(statusLimit, "serialized results exceed 64 MiB")
 	}
 }
@@ -210,7 +209,7 @@ func (c *cursor) next() ([]byte, error) {
 			}
 			return c.final, nil
 		}
-		return append(append([]byte(`{"findings":[`), data...), ']', '}'), nil
+		return data, nil
 	}
 }
 

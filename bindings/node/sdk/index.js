@@ -79,7 +79,7 @@ exports.createScanner = async function createScanner(options = {}) {
       return JSON.parse(await scanner.scanText(text, attributesJSON(attributes)));
     },
     async scanFile(path) { return JSON.parse(await scanner.scanFile(path)); },
-    ...sourceMethods(scanner),
+    ...sourceMethods(scanner, config.max_input_bytes),
     close() { scanner.close(); },
   };
 };
@@ -107,12 +107,16 @@ const sourceOptions = {
   directory: {},
 };
 
-async function scanSource(scanner, kind, input, options = {}) {
+async function scanSource(scanner, kind, input, options = {}, maxInputBytes = 8 << 20) {
   const { signal, onFinding, timeoutMs, strict, ...source } = Object.fromEntries(object(options, "source options"));
   if (onFinding !== undefined && typeof onFinding !== "function") throw new TypeError("Expected onFinding callback");
   const request = parseOptions({ timeoutMs, strict }, { timeoutMs: "integer", strict: "boolean" }, "scan");
   request[kind] = parseOptions(source, sourceOptions[kind], kind);
   signal?.throwIfAborted();
+  // startScan also accepts paths, whose byte limit is independent of the content limit.
+  if (typeof input === "string" && Buffer.byteLength(input) > (kind === "git_diff" ? maxInputBytes : 1 << 20)) {
+    throw Object.assign(new RangeError("Source input exceeds the byte limit"), { status: 4 });
+  }
   const cursor = await scanner.startScan(input, JSON.stringify(request));
   const cancel = () => cursor.cancel();
   try {
@@ -150,10 +154,10 @@ async function scanContainer(scanner, options) {
   return scanSource(scanner, "container", input, { ...rest, target });
 }
 
-function sourceMethods(scanner) {
+function sourceMethods(scanner, maxInputBytes) {
   return {
     scanGit: (path, options) => scanSource(scanner, "git", path, options),
-    scanGitDiff: (diff, options) => scanSource(scanner, "git_diff", diff, options),
+    scanGitDiff: (diff, options) => scanSource(scanner, "git_diff", diff, options, maxInputBytes),
     scanContainer: options => scanContainer(scanner, options),
     scanDirectory: (path, options) => scanSource(scanner, "directory", path, options),
   };
