@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp/syntax"
 	"slices"
 	"testing"
 
@@ -183,6 +184,31 @@ func TestRuleHashErrors(t *testing.T) {
 	assert.Empty(t, (*Config)(nil).Hash())
 }
 
+func TestRuleHashesFunc(t *testing.T) {
+	cfg := &Config{Rules: []Rule{
+		{ID: "regex", Regex: "(a)(b)"},
+		{ID: "path", Path: `\.env$`},
+	}}
+	captures := map[int]int{}
+	hashes, err := cfg.RuleHashesFunc(func(i int, parsed *syntax.Regexp) error {
+		captures[i] = -1
+		if parsed != nil {
+			captures[i] = parsed.MaxCap()
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[int]int{0: 2, 1: -1}, captures)
+	want, err := cfg.RuleHashes()
+	require.NoError(t, err)
+	assert.Equal(t, want, hashes)
+
+	stop := errors.New("stop")
+	hashes, err = cfg.RuleHashesFunc(func(int, *syntax.Regexp) error { return stop })
+	require.ErrorIs(t, err, stop)
+	assert.Nil(t, hashes)
+}
+
 func TestHashesResolvedConfig(t *testing.T) {
 	const plain = `filter = 'false'
 [[rules]]
@@ -309,6 +335,13 @@ func TestLoadConfigFixtures(t *testing.T) {
 			checkConfigFixture(t, tt)
 		})
 	}
+}
+
+// Default skips validation because this test covers the embedded configuration.
+func TestDefaultConfigValidates(t *testing.T) {
+	cfg, err := Default()
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
 }
 
 func TestDefaultConfigExpressionsCompileWithExpr(t *testing.T) {
