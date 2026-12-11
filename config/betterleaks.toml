@@ -2963,6 +2963,31 @@ description = "Detected a Deepgram API Key, which may expose speech recognition 
 regex = '''(?i)(?:deepgram)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["deepgram"]
+validate = '''
+let r = http.get("https://api.deepgram.com/v1/auth/token", {"Authorization": "Token " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["subject"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "scopes": reduce(["scopes"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  },
+  "metadata": fromPairs(filter(toPairs({
+    "scopes": input["scopes"]
+  }), {#[1] != nil && (type(#[1]) != "string" || trim(#[1]) != "") && #[1] != [] && #[1] != {}}))
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''
