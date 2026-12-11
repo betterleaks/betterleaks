@@ -181,6 +181,7 @@ type Scanner struct {
 	matchContext        contextwindow.Spec
 	minimumConfidence   string
 	allowSignatures     []string
+	redact              uint
 	workers             int
 	workerSlots         *fastSem
 	logger              *slog.Logger
@@ -310,6 +311,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		matchContext:       settings.matchContext,
 		minimumConfidence:  settings.minimumConfidence,
 		allowSignatures:    settings.allowSignatures,
+		redact:             settings.redact,
 		workers:            settings.workers,
 		workerSlots:        newFastSem(settings.workers),
 		logger:             logging.OrDiscard(settings.logger),
@@ -928,6 +930,9 @@ ScanLoop:
 	}
 	findings = s.filterIndexed(findings, &priorFindings)
 	detachFindingText(findings)
+	if s.redact > 0 {
+		report.RedactSourceText(findings, s.redact)
+	}
 	return findings, detectionErr
 }
 

@@ -162,27 +162,9 @@ func (f *Finding) Redact(percent uint) {
 	secrets := f.CredentialValues()
 
 	// Replace all primary and component values in each match and its surrounding
-	// text. Longest values win when credentials overlap; replacements are applied
-	// once so masking one value cannot expose or corrupt another.
+	// text.
 	secrets = credentialSecretsForRedaction(secrets)
-	pairs := make([]string, 0, len(secrets)*2)
-	for _, secret := range secrets {
-		masked := "REDACTED"
-		if percent < 100 {
-			masked = MaskSecret(secret, percent)
-			for _, other := range secrets {
-				if len(other) < len(secret) {
-					visible := strings.TrimSuffix(masked, "...")
-					if index := strings.Index(visible, other); index >= 0 {
-						keep := len(strings.TrimSuffix(MaskSecret(other, percent), "..."))
-						masked = visible[:index+keep] + "..."
-					}
-				}
-			}
-		}
-		pairs = append(pairs, secret, masked)
-	}
-	replacer := strings.NewReplacer(pairs...)
+	replacer := secretReplacer(secrets, percent)
 	redactMatch := func(match *Match) {
 		match.Full = replacer.Replace(match.Full)
 		match.Value = replacer.Replace(match.Value)
@@ -220,6 +202,59 @@ func (f Finding) RedactedCopy(percent uint) Finding {
 	f = f.Clone()
 	f.Redact(percent)
 	return f
+}
+
+// RedactSourceText masks every credential value of findings reported from
+// one scanned text wherever it appears in their source text: each full
+// match, line, and context, including components'. That text can contain
+// other findings' values, which redacting a finding by itself leaves visible.
+// Values and captures are kept for validation; Redact masks them.
+func RedactSourceText(findings []Finding, percent uint) {
+	if len(findings) < 2 {
+		return
+	}
+	var secrets []string
+	for _, f := range findings {
+		secrets = append(secrets, f.CredentialValues()...)
+	}
+	replacer := secretReplacer(credentialSecretsForRedaction(secrets), percent)
+	redact := func(match *Match) {
+		match.Full = replacer.Replace(match.Full)
+		match.Line = replacer.Replace(match.Line)
+		match.Context = replacer.Replace(match.Context)
+	}
+	for i := range findings {
+		redact(&findings[i].Match)
+		for _, set := range findings[i].ComponentSets {
+			for j := range set.Components {
+				redact(&set.Components[j].Match)
+			}
+		}
+	}
+}
+
+// secretReplacer masks secrets, which must be ordered longest first. Longest
+// values win when credentials overlap; replacements are applied once so
+// masking one value cannot expose or corrupt another.
+func secretReplacer(secrets []string, percent uint) *strings.Replacer {
+	pairs := make([]string, 0, len(secrets)*2)
+	for _, secret := range secrets {
+		masked := "REDACTED"
+		if percent < 100 {
+			masked = MaskSecret(secret, percent)
+			for _, other := range secrets {
+				if len(other) < len(secret) {
+					visible := strings.TrimSuffix(masked, "...")
+					if index := strings.Index(visible, other); index >= 0 {
+						keep := len(strings.TrimSuffix(MaskSecret(other, percent), "..."))
+						masked = visible[:index+keep] + "..."
+					}
+				}
+			}
+		}
+		pairs = append(pairs, secret, masked)
+	}
+	return strings.NewReplacer(pairs...)
 }
 
 // Clone snapshots a finding's mutable maps, slices and component findings.
