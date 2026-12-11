@@ -39,7 +39,7 @@ interface Detection {
 
 export type ValidationStatus = "valid" | "invalid" | "revoked" | "unknown" | "error" | "needs_validation";
 
-/** Local rule evidence only. No provider liveness check is performed. */
+/** Validation status and optional identity and capabilities from the configured rule. */
 export interface Analysis {
   status: ValidationStatus;
   status_reason?: string;
@@ -81,8 +81,10 @@ interface EngineOptions {
 
 export interface ScannerOptions extends EngineOptions {
   maxFindings?: number;
-  /** Evaluate local Expr rules only. Analysis includes validation. */
-  localChecks?: "validate" | "analyze";
+  /** Run configured validation rules. May send credentials to providers. */
+  validate?: boolean;
+  /** Include identity and permissions for valid findings. Implies validate. */
+  analyze?: boolean;
   minimumConfidence?: "low" | "medium" | "high";
   /** Opt in to retaining surrounding text, e.g. "2L" or "60C". */
   matchContext?: string;
