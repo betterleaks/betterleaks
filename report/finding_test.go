@@ -90,6 +90,57 @@ func TestRedactSourceTextMasksNeighbors(t *testing.T) {
 	}
 }
 
+func TestRedactSourceTextMasksExtraSecretsOnSingleFinding(t *testing.T) {
+	suppressed := "suppressed-secret-value"
+	reported := "reported-secret-value"
+	line := "client=" + suppressed + "\nsecret=" + reported
+	findings := []Finding{{
+		Match: Match{
+			Full:        line,
+			Value:       reported,
+			Line:        line,
+			Context:     line,
+			ValueOffset: strings.Index(line, reported) + 1,
+		},
+	}}
+
+	RedactSourceText(findings, 100, suppressed)
+	require.Equal(t, reported, findings[0].Match.Value, "values are kept for validation")
+	wantLine := "client=REDACTED\nsecret=REDACTED"
+	require.Equal(t, wantLine, findings[0].Match.Full)
+	require.Equal(t, wantLine, findings[0].Match.Line)
+	require.Equal(t, wantLine, findings[0].Match.Context)
+	require.Equal(t, strings.LastIndex(wantLine, "REDACTED")+1, findings[0].Match.ValueOffset)
+
+	redacted := findings[0].RedactedCopy(100)
+	require.Equal(t, "REDACTED", redacted.Match.Value)
+	require.Equal(t, wantLine, redacted.Match.Line)
+	require.Equal(t, strings.LastIndex(wantLine, "REDACTED")+1, redacted.Match.ValueOffset)
+}
+
+func TestRedactValueOffsetClearsWhenOverlappingSecretCrossesBounds(t *testing.T) {
+	short, long := "test-token", "test-token-companion"
+	line := long
+	f := Finding{
+		Match: Match{
+			Full:        long,
+			Value:       short,
+			Line:        line,
+			ValueOffset: 1,
+		},
+		ComponentSets: []ComponentSet{{
+			Components: []ComponentFinding{{
+				RuleID: "comp",
+				Match:  Match{Full: long, Value: long, Line: line, ValueOffset: 1},
+			}},
+		}},
+	}
+	redacted := f.RedactedCopy(100)
+	require.Equal(t, "REDACTED", redacted.Match.Line)
+	require.Equal(t, 0, redacted.Match.ValueOffset, "overlapping longer secret must not leak or keep stale offset")
+	require.Equal(t, 1, redacted.ComponentSets[0].Components[0].Match.ValueOffset)
+}
+
 func TestRedact_RepeatedComponentValues(t *testing.T) {
 	// When the same ComponentFinding pointer appears in multiple sets (Cartesian product),
 	// partial redaction (percent < 100) must only mask the secret once.
