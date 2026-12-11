@@ -48,7 +48,18 @@ int main(void) {
     assert(bl_max_input_bytes(redactor) == 0);
     assert(bl_redactor_free(redactor) == BL_INVALID_ARGUMENT);
 
+    uint8_t options[] = "{\"git_diff\":{}}";
+    uint64_t cursor = 0;
+    assert(bl_scanner_start(scanner, NULL, 0, options, sizeof(options)-1, &cursor, &error) == BL_OK);
     assert(bl_scanner_free(scanner) == BL_OK);
+    assert(bl_scan_next(cursor, &result, &error) == BL_OK);
+    assert(result.len && !error.len);
+    bl_buffer_free(result);
+    assert(bl_scan_next(cursor, &result, &error) == BL_INVALID_ARGUMENT);
+    bl_buffer_free(error);
+    assert(bl_scan_free(cursor) == BL_OK);
+    assert(bl_scan_cancel(cursor) == BL_INVALID_ARGUMENT);
+    assert(bl_scan_free(cursor) == BL_INVALID_ARGUMENT);
     assert(bl_scanner_free(scanner) == BL_INVALID_ARGUMENT);
     assert(bl_scanner_scan(scanner, NULL, 0, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
     bl_buffer_free(error);

@@ -16,6 +16,9 @@ if sys.platform != "win32":
         redact_string,
         create_scanner,
         scan_file,
+        scan_directory,
+        scan_git,
+        scan_git_diff,
         scan_string,
     )
 else:
@@ -29,6 +32,7 @@ else:
         )
 
     create_redactor = Redactor = redact_string = _unsupported
+    scan_directory = scan_git = scan_git_diff = _unsupported
     create_scanner = Scanner = scan_file = scan_string = _unsupported
 
 __all__ = [
@@ -40,6 +44,9 @@ __all__ = [
     "__version__",
     "create_scanner",
     "scan_file",
+    "scan_directory",
+    "scan_git_diff",
+    "scan_git",
     "scan_string",
 ]
 

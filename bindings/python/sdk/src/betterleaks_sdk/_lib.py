@@ -9,9 +9,9 @@ import json
 import os
 import sys
 import threading
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional, Set
 
-from betterleaks_sdk.models import BetterleaksError
+from betterleaks_sdk.models import BetterleaksError, Finding
 
 _EXPECTED_ABI_VERSION = 1
 
@@ -69,6 +69,26 @@ class _NativeLibrary:
         self.abi.bl_redactor_redact.restype = ctypes.c_int32
         self.abi.bl_redactor_free.argtypes = self.abi.bl_scanner_free.argtypes
         self.abi.bl_redactor_free.restype = ctypes.c_int32
+
+        self.abi.bl_scanner_start.argtypes = [
+            ctypes.c_uint64,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.c_char_p,
+            ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(_BlBuffer),
+        ]
+        self.abi.bl_scanner_start.restype = ctypes.c_int32
+        self.abi.bl_scan_next.argtypes = [
+            ctypes.c_uint64,
+            ctypes.POINTER(_BlBuffer),
+            ctypes.POINTER(_BlBuffer),
+        ]
+        self.abi.bl_scan_next.restype = ctypes.c_int32
+        for function in (self.abi.bl_scan_free, self.abi.bl_scan_cancel):
+            function.argtypes = [ctypes.c_uint64]
+            function.restype = ctypes.c_int32
 
         abi = self.abi.bl_abi_version()
         if abi != _EXPECTED_ABI_VERSION:
@@ -190,6 +210,61 @@ def _attributes(attributes: Optional[Dict[str, str]]) -> bytes:
 
 
 class _NativeScannerBacking(_NativeHandle):
+    def __init__(self, lib: _NativeLibrary, **options: Any) -> None:
+        super().__init__(lib, **options)
+        self._scans: Set[int] = set()
+
+    def cancel(self) -> None:
+        with self._lock:
+            for scan in self._scans:
+                self._lib.abi.bl_scan_cancel(scan)
+
+    def source(
+        self,
+        data: bytes,
+        options: Dict[str, Any],
+        on_finding: Optional[Callable[[Finding], Optional[bool]]] = None,
+    ) -> Dict[str, Any]:
+        if on_finding is not None and not callable(on_finding):
+            raise TypeError("on_finding must be callable")
+        encoded = json.dumps(options).encode()
+        cursor = ctypes.c_uint64()
+        error = _BlBuffer()
+        lib = self._lib
+        try:
+            with self.borrow() as handle:
+                status = lib.abi.bl_scanner_start(
+                    handle,
+                    data,
+                    len(data),
+                    encoded,
+                    len(encoded),
+                    ctypes.byref(cursor),
+                    ctypes.byref(error),
+                )
+                if status:
+                    lib._raise_error(status, error)
+                with self._lock:
+                    self._scans.add(cursor.value)
+            findings = []
+            while True:
+                part = lib.call(lib.abi.bl_scan_next, cursor)
+                if "summary" in part:
+                    part["findings"] = findings
+                    return part
+                if on_finding is None:
+                    findings.extend(part["findings"])
+                else:
+                    for item in part["findings"]:
+                        if on_finding(Finding.from_dict(item)) is False:
+                            raise BetterleaksError("scan cancelled", 6)
+        finally:
+            lib.abi.bl_buffer_free(error)
+            if cursor.value:
+                with self._lock:
+                    self._scans.discard(cursor.value)
+                lib.abi.bl_scan_free(cursor)
+
     def scan_string(
         self, content: str, attributes: Optional[Dict[str, str]] = None
     ) -> Dict[str, Any]:

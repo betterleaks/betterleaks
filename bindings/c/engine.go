@@ -30,6 +30,7 @@ const (
 	statusScan        = 3
 	statusLimit       = 4
 	statusInternal    = 5
+	statusCancelled   = 6
 	maxOptionsBytes   = 8 << 20
 	maxAttributeBytes = 1 << 20
 	maxInputBytes     = 64 << 20
@@ -142,7 +143,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 		return nil, &apiError{statusConfig, err}
 	}
 	scanner, err := scan.New(cfg, scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask))
+		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata())
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
@@ -150,6 +151,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 }
 
 type scanSummary struct {
+	Warnings       uint64 `json:"warnings,omitempty"`
 	BytesInspected uint64 `json:"bytes_inspected"`
 	Findings       int    `json:"findings"`
 }
@@ -225,21 +227,14 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		ConfigHash:    s.configHash,
 		Findings:      []report.Finding{},
 	}
-	summary, err := s.scanner.Scan(context.Background(), source, func(finding report.Finding) error {
-		if len(response.Findings) == s.maxFindings {
-			return failure(statusLimit, "scan exceeds max_findings")
-		}
+	summary, err := s.run(context.Background(), source, func(finding report.Finding) error {
 		response.Findings = append(response.Findings, finding)
 		return nil
 	})
 	if err != nil {
-		var api *apiError
-		if errors.As(err, &api) {
-			return nil, api
-		}
-		return nil, &apiError{statusScan, err}
+		return nil, err
 	}
-	response.Summary = scanSummary{summary.BytesInspected, summary.Findings}
+	response.Summary = summary
 	if s.mask != 0 {
 		for i := range response.Findings {
 			response.Findings[i] = response.Findings[i].Clone()
@@ -257,4 +252,23 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		return nil, failure(statusLimit, "serialized results exceed 64 MiB")
 	}
 	return encoded, nil
+}
+
+func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler scan.Handler) (scanSummary, error) {
+	count := 0
+	summary, err := s.scanner.Scan(ctx, source, func(f report.Finding) error {
+		if count == s.maxFindings {
+			return failure(statusLimit, "scan exceeds max_findings")
+		}
+		count++
+		return handler(f)
+	})
+	if err != nil {
+		var api *apiError
+		if errors.As(err, &api) {
+			return scanSummary{}, api
+		}
+		return scanSummary{}, &apiError{statusScan, err}
+	}
+	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.Findings}, nil
 }

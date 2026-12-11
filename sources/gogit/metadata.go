@@ -107,6 +107,10 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 		if obj.kind != gitobj.BlobObject {
 			return gitobj.ErrObjectNotFound
 		}
+		if err := s.checkBlobSize(id, obj.Size()); err != nil {
+			s.skip(err, "note %s", id)
+			continue
+		}
 		if err := yield(sources.Fragment{Raw: obj.raw, StartLine: 1, Attributes: attrs}, nil); err != nil {
 			return err
 		}

@@ -1,12 +1,12 @@
 // Copied into the clean npm consumer so both import styles use the installed package.
 import assert from "node:assert/strict";
-import { unlink, writeFile } from "node:fs/promises";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { isMainThread, Worker } from "node:worker_threads";
 
 const packageName = process.argv[2];
-const { createScanner, scanText, scanFile, createRedactor, redactText } = await import(packageName);
+const { createScanner, scanText, scanFile, createRedactor, redactText, scanDirectory, scanGit, scanGitDiff } = await import(packageName);
 const require = createRequire(import.meta.url);
 assert.equal(createScanner, require(packageName).createScanner);
 assert.equal(scanText, require(packageName).scanText);
@@ -90,6 +90,43 @@ if (process.platform === "win32") {
   await assert.rejects(scanFile("."), /regular file/);
   await assert.rejects(scanFile(path + "\0suffix"), /NUL/);
   await testConfiguredScanners(token);
+  const patch = "diff --git a/file.env b/file.env\n--- a/file.env\n+++ b/file.env\n@@ -5 +5 @@\n-INLINE_OLDOLD\n+INLINE_NEWNEW\n";
+  const local = await createScanner({ configToml: inlineConfig });
+  const [addition] = (await local.scanGitDiff(patch)).findings;
+  assert.equal(addition.location.start_line, 5);
+  assert.equal(addition.match.value, "INLINE_NEWNEW");
+  assert.equal((await scanGitDiff(patch.replace("INLINE_NEWNEW", token))).summary.findings, 1);
+  await assert.rejects(scanGit("missing", { revision: "HEAD", commits: [] }), { status: 1 });
+  await assert.rejects(scanGit("missing"), { status: 3 });
+  await assert.rejects(scanGit(".", { url: "no" }), /Unknown/);
+  await mkdir("tree", { recursive: true });
+  await writeFile("tree/fixture.txt", "INLINE_ABCDEF\n".repeat(10));
+  const filtered = await createScanner({
+    configToml: `prefilter = 'attributes["resource"] == "fs.content"'\n${inlineConfig}`,
+    maxInputBytes: 16,
+  });
+  try {
+    // Excluded files do not produce size warnings, even in strict mode.
+    const excluded = await filtered.scanDirectory("tree");
+    assert.deepEqual(excluded.findings, []);
+    assert.equal(excluded.summary.bytes_inspected, 0);
+  } finally {
+    filtered.close();
+  }
+  const seen = [];
+  const report = await local.scanDirectory("tree", { onFinding: async f => { seen.push(f.rule_id); } });
+  assert.equal(report.summary.findings, 10);
+  assert.equal(seen.length, 10);
+  assert.deepEqual(report.findings, []);
+  await assert.rejects(local.scanDirectory("tree", { onFinding: () => false }), { status: 6 });
+  const controller = new AbortController();
+  await assert.rejects(local.scanDirectory("tree", {
+    signal: controller.signal, onFinding: () => controller.abort(),
+  }), { name: "AbortError" });
+  await assert.rejects(scanDirectory("tree", { signal: controller.signal }), { name: "AbortError" });
+  const running = local.scanDirectory("tree");
+  local.close();
+  assert.equal((await running).findings.length, 10);
   assert.equal(createRedactor, require(packageName).createRedactor);
   assert.equal(await redactText(token + " # betterleaks:allow"), "GITHUB_TOKEN=[REDACTED] # betterleaks:allow");
   const redactor = await createRedactor({ configToml: inlineConfig, replacement: "<{n}>" });
@@ -109,6 +146,7 @@ if (process.platform === "win32") {
   await assert.rejects(masked.scanText("INLINE_ABCDEF INLINE_ABCDEF"), { status: 4 });
   await assert.rejects(masked.scanText("é".repeat(33)), { status: 4 });
   await assert.rejects(masked.scanText("a", { path: 1 }), TypeError);
+  await assert.rejects(masked.scanGitDiff("é".repeat(33)), { name: "RangeError", status: 4 });
   const reused = await masked.scanText("INLINE_ABCDEF", { path: "inline.env" });
   assert.equal(reused.summary.findings, 1);
   masked.close();

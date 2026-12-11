@@ -75,7 +75,7 @@ type Source struct {
 	// os.TempDir and removed when the scan ends.
 	DiskCacheMiB int
 	// MaxBlobBytes defaults to 64 MiB. Larger blobs are skipped with a warning. It
-	// bounds diff inputs, not total working memory or the process's RSS.
+	// applies to diffs, standalone objects and notes. Reconstruction has a separate limit.
 	MaxBlobBytes int64
 	// Include and Exclude accept history, merges, objects, unreachable-objects,
 	// commit-messages, notes, tag-messages, and reflogs. Reflogs scans each entry's
@@ -287,11 +287,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if workers == 0 {
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
-	maxBlob := s.MaxBlobBytes
-	if maxBlob == 0 {
-		maxBlob = defaultMaxBlobBytes
-	}
-	shared := worker{source: s, repo: r, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -369,11 +365,23 @@ type worker struct {
 	source  *Source
 	repo    *repository
 	store   *objectStorage
-	maxBlob int64
 	differ  lineDiffer
 	patches *patchCache
 	scope   commitResources
 	merges  bool
+}
+
+// The storage reconstruction limit also covers commits, trees and delta bases.
+// Enforce the smaller content limit wherever a blob enters the scan.
+func (s *Source) checkBlobSize(id gitobj.Hash, size int64) error {
+	limit := s.MaxBlobBytes
+	if limit == 0 {
+		limit = defaultMaxBlobBytes
+	}
+	if size > limit {
+		return limitf("blob %s size %d exceeds limit %d", id, size, limit)
+	}
+	return nil
 }
 
 // skip logs content that exceeded a limit. As sources.Source asks of skippable

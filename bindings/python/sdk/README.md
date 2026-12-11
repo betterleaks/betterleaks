@@ -80,9 +80,45 @@ Redaction fails with status 4 if a call exceeds 100,000 regex matches across
 rules and decoding passes or produces more than 64 MiB of output.
 
 Scanner option `redact=True` masks detected credentials in findings before serialization.
+For streaming sources, metadata masking covers credentials found in the same
+input fragment. A later fragment cannot change an earlier callback.
 Fingerprints remain available. Treat other metadata and errors as sensitive.
 A scanner defaults to zero decoding passes, 8 MiB per input and 10,000 findings.
 The maximum input is 64 MiB. Native errors expose `BetterleaksError.status`
 (1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
 Scanners and redactors support concurrent calls. Closing rejects new work
 and allows active calls to finish.
+
+## Scan local sources
+
+```python
+from betterleaks_sdk import Scanner
+
+with Scanner(redact=True) as scanner:
+    changes = scanner.scan_git_diff(patch)
+    history = scanner.scan_git(".", revision="main..HEAD", max_commits=100)
+    report = scanner.scan_directory_report(
+        "src", timeout_ms=30000,
+        on_finding=lambda f: print(f.rule_id, f.file),
+    )
+```
+
+`scan_git_diff`, `scan_git` and `scan_directory` also work as module functions.
+Scanner methods with the `_report` suffix include the final summary. Supply
+`on_finding` for incremental delivery instead of collecting the list. Return
+`False` to stop or call `scanner.cancel()` from another thread to cancel active
+source scans on that scanner. Cancellation and deadlines raise status 6.
+Findings are provisional until the scan finishes successfully.
+
+Only scan local paths your application has authorized. If a request comes
+from another user, map it to an approved directory or repository before
+calling the SDK. The SDK reads with the host process's permissions.
+
+Diff scans inspect additions from Git patches. Local Git scans read committed
+history without running Git or fetching remotes. The default walks HEAD and
+non-note refs and skips merge patches. Pass a revision or range, or select full
+commit IDs with `commits` (an empty list scans none). `include` and `exclude`
+select Git resources. Directory scans skip symlinks. Neither source expands
+archives. The input limit applies per file, Git blob or complete patch.
+Directory and Git warnings fail the scan by default. Only use `strict=False`
+on report methods if you check `report["summary"].get("warnings", 0)`.

@@ -183,6 +183,7 @@ type Scanner struct {
 	minimumConfidence   string
 	allowSignatures     []string
 	redact              uint
+	redactMetadata      bool
 	workers             int
 	workerSlots         *fastSem
 	logger              *slog.Logger
@@ -314,6 +315,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		minimumConfidence:  settings.minimumConfidence,
 		allowSignatures:    settings.allowSignatures,
 		redact:             settings.redact,
+		redactMetadata:     settings.redactMetadata,
 		workers:            settings.workers,
 		workerSlots:        newFastSem(settings.workers),
 		logger:             logging.OrDiscard(settings.logger),
@@ -940,6 +942,9 @@ ScanLoop:
 	detachFindingText(findings)
 	if s.redact > 0 {
 		report.RedactSourceText(findings, s.redact, detection.suppressedSecrets...)
+		if s.redactMetadata {
+			report.RedactSourceMetadata(findings, s.redact, detection.suppressedSecrets...)
+		}
 	}
 	return findings, detectionErr
 }

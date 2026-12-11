@@ -214,11 +214,12 @@ func (f Finding) RedactedCopy(percent uint) Finding {
 // RedactSourceMetadata masks shared source attributes and paths using the
 // complete set of credentials from one input. Call it before masking individual
 // findings, while the original values and component captures are still present.
-func RedactSourceMetadata(findings []Finding, percent uint) {
-	if len(findings) < 2 {
+func RedactSourceMetadata(findings []Finding, percent uint, extraSecrets ...string) {
+	if len(findings) == 0 {
 		return
 	}
-	var secrets []string
+	secrets := make([]string, 0, len(findings)+len(extraSecrets))
+	secrets = append(secrets, extraSecrets...)
 	for _, f := range findings {
 		secrets = append(secrets, f.CredentialValues()...)
 	}

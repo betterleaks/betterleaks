@@ -40,13 +40,12 @@ typedef struct {
     uint64_t id;
     size_t refs;
     size_t input_limit;
-    bool redactor;
+    int32_t (*release)(uint64_t);
 } scanner_ref;
 
 static void release_scanner(scanner_ref *scanner) {
     if (scanner && --scanner->refs == 0) {
-        if (scanner->redactor) bl_redactor_free(scanner->id);
-        else bl_scanner_free(scanner->id);
+        scanner->release(scanner->id);
         free(scanner);
     }
 }
@@ -74,7 +73,7 @@ static napi_value close_scanner(napi_env env, napi_callback_info info) {
     return napi_get_undefined(env, &undefined) == napi_ok ? undefined : NULL;
 }
 
-typedef enum { CREATE_SCANNER, CREATE_REDACTOR, SCAN_TEXT, SCAN_FILE, REDACT_TEXT } operation;
+typedef enum { CREATE_SCANNER, CREATE_REDACTOR, SCAN_TEXT, SCAN_FILE, REDACT_TEXT, START_SCAN, NEXT_SCAN } operation;
 static const struct {
     const char *resource;
     const char *argument_error;
@@ -85,6 +84,8 @@ static const struct {
     [CREATE_REDACTOR] = {"betterleaks.createRedactor", "Expected redactor options JSON", 8u << 20, "Redactor options exceed 8 MiB"},
     [SCAN_TEXT] = {"betterleaks.scanText", "Expected a text string", 64u << 20, "Text exceeds 64 MiB"},
     [REDACT_TEXT] = {"betterleaks.redactText", "Expected a text string", 64u << 20, "Text exceeds 64 MiB"},
+    [START_SCAN] = {"betterleaks.startScan", "Expected a path or Git patch", 64u << 20, "Source input exceeds 64 MiB"},
+    [NEXT_SCAN] = {"betterleaks.nextScan", "Expected empty input", 0, "Unexpected input"},
     [SCAN_FILE] = {"betterleaks.scanFile", "Expected a file path string", 1u << 20, "Path exceeds 1 MiB"},
 };
 
@@ -106,8 +107,30 @@ static napi_value scan_text(napi_env env, napi_callback_info info);
 static napi_value redact_text(napi_env env, napi_callback_info info);
 static napi_value scan_file(napi_env env, napi_callback_info info);
 
+static napi_value start_scan(napi_env env, napi_callback_info info);
+static napi_value next_scan(napi_env env, napi_callback_info info);
+
+static napi_value cancel_scan(napi_env env, napi_callback_info info) {
+    napi_value self, undefined;
+    void *data;
+    if (napi_get_cb_info(env, info, NULL, NULL, &self, NULL) == napi_ok &&
+        is_scanner(env, self) && napi_unwrap(env, self, &data) == napi_ok && data) {
+        bl_scan_cancel(((scanner_ref *)data)->id);
+    }
+    return napi_get_undefined(env, &undefined) == napi_ok ? undefined : NULL;
+}
+
+static void release_created(scan_task *task) {
+    if (task->op == START_SCAN) bl_scan_free(task->created);
+    else if (task->op == CREATE_REDACTOR) bl_redactor_free(task->created);
+    else bl_scanner_free(task->created);
+}
+
+#define METHOD_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
 static napi_status wrap_scanner(napi_env env, scan_task *task, napi_value *value) {
     const napi_property_descriptor methods[] = {
+        {.utf8name = "startScan", .method = start_scan, .data = &scanner_tag},
         {.utf8name = "scanText", .method = scan_text, .data = &scanner_tag},
         {.utf8name = "scanFile", .method = scan_file, .data = &scanner_tag},
         {.utf8name = "close", .method = close_scanner},
@@ -116,14 +139,30 @@ static napi_status wrap_scanner(napi_env env, scan_task *task, napi_value *value
         {.utf8name = "redactText", .method = redact_text, .data = &scanner_tag},
         {.utf8name = "close", .method = close_scanner},
     };
-    bool redactor = task->op == CREATE_REDACTOR;
+    const napi_property_descriptor cursor_methods[] = {
+        {.utf8name = "next", .method = next_scan, .data = &scanner_tag},
+        {.utf8name = "cancel", .method = cancel_scan},
+        {.utf8name = "close", .method = close_scanner},
+    };
+    const napi_property_descriptor *selected = methods;
+    size_t count = METHOD_COUNT(methods);
+    int32_t (*release)(uint64_t) = bl_scanner_free;
+    if (task->op == CREATE_REDACTOR) {
+        selected = redact_methods;
+        count = METHOD_COUNT(redact_methods);
+        release = bl_redactor_free;
+    } else if (task->op == START_SCAN) {
+        selected = cursor_methods;
+        count = METHOD_COUNT(cursor_methods);
+        release = bl_scan_free;
+    }
     scanner_ref *scanner = malloc(sizeof(*scanner));
     if (!scanner) return napi_generic_failure;
-    *scanner = (scanner_ref){.id = task->created, .refs = 1, .redactor = redactor,
+    *scanner = (scanner_ref){.id = task->created, .refs = 1, .release = release,
                              .input_limit = bl_max_input_bytes(task->created)};
     if (napi_create_object(env, value) != napi_ok ||
         napi_type_tag_object(env, *value, &scanner_tag) != napi_ok ||
-        napi_define_properties(env, *value, redactor ? 2 : 3, redactor ? redact_methods : methods) != napi_ok ||
+        napi_define_properties(env, *value, count, selected) != napi_ok ||
         napi_wrap(env, *value, scanner, finalize_scanner, NULL, NULL) != napi_ok) {
         free(scanner);
         return napi_generic_failure;
@@ -153,7 +192,12 @@ static void execute(napi_env env, void *data) {
         }
         id = default_scanner;
     }
-    if (task->op == SCAN_FILE) {
+    if (task->op == START_SCAN) {
+        task->status = bl_scanner_start(id, input, task->len, input + task->len + 1,
+                                        task->attrs_len, &task->created, &task->error);
+    } else if (task->op == NEXT_SCAN) {
+        task->status = bl_scan_next(id, &task->result, &task->error);
+    } else if (task->op == SCAN_FILE) {
         task->status = bl_scanner_scan_file(id, input, task->len, &task->result, &task->error);
     } else {
         uint8_t *attrs = input + task->len + 1;
@@ -185,7 +229,7 @@ static void complete(napi_env env, napi_status status, void *data) {
             napi_reject_deferred(env, task->deferred, error);
         }
     }
-    if (task->created) (task->op == CREATE_REDACTOR ? bl_redactor_free : bl_scanner_free)(task->created);
+    if (task->created) release_created(task);
     release_scanner(task->owner);
     bl_buffer_free(task->result);
     bl_buffer_free(task->error);
@@ -273,6 +317,14 @@ static napi_value redact_text(napi_env env, napi_callback_info info) {
     return start_work(env, info, REDACT_TEXT);
 }
 
+static napi_value start_scan(napi_env env, napi_callback_info info) {
+    return start_work(env, info, START_SCAN);
+}
+
+static napi_value next_scan(napi_env env, napi_callback_info info) {
+    return start_work(env, info, NEXT_SCAN);
+}
+
 NAPI_MODULE_INIT() {
     pthread_once(&pin_once, pin_module);
     if (!module_handle || bl_abi_version() != BL_ABI_VERSION) {
@@ -280,12 +332,13 @@ NAPI_MODULE_INIT() {
         return NULL;
     }
     const napi_property_descriptor methods[] = {
+        {.utf8name = "startScan", .method = start_scan},
         {.utf8name = "createRedactor", .method = create_redactor},
         {.utf8name = "createScanner", .method = create_scanner},
         {.utf8name = "scanText", .method = scan_text},
         {.utf8name = "scanFile", .method = scan_file},
     };
-    if (napi_define_properties(env, exports, 4, methods) != napi_ok) {
+    if (napi_define_properties(env, exports, METHOD_COUNT(methods), methods) != napi_ok) {
         napi_throw_error(env, NULL, "Could not initialize Betterleaks methods");
         return NULL;
     }
