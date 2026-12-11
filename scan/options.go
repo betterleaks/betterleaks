@@ -30,6 +30,7 @@ type scannerOptions struct {
 	ignoredFingerprints []fingerprint.Hash
 	fingerprintKey      []byte
 	precompile          bool
+	redact              uint
 	logger              *slog.Logger
 }
 
@@ -119,6 +120,22 @@ func WithMatchContext(spec string) Option {
 			return fmt.Errorf("match context: %w", err)
 		}
 		options.matchContext = parsed
+		return nil
+	}}
+}
+
+// WithRedaction masks, at percent, every credential value reported from a
+// fragment wherever it appears in the source text of that fragment's findings:
+// each full match, line, and context. A finding's text can contain other
+// findings' values. Values and captures are kept for validation; mask them with
+// [report.Finding.RedactedCopy] at the same percent before output. Zero
+// disables masking.
+func WithRedaction(percent uint) Option {
+	return Option{apply: func(options *scannerOptions) error {
+		if percent > 100 {
+			return fmt.Errorf("redaction percent %d exceeds 100", percent)
+		}
+		options.redact = percent
 		return nil
 	}}
 }

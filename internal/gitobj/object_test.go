@@ -85,15 +85,29 @@ func TestTagCertificateIsMessage(t *testing.T) {
 
 func TestTreeModesAndWidths(t *testing.T) {
 	for _, f := range []ObjectFormat{SHA1, SHA256} {
-		id := NewHash(strings.Repeat("a", FromObjectFormat(f).Size()*2))
-		raw := "100664 regular\x00" + string(id.Bytes()) + "100775 executable\x00" + string(id.Bytes()) + "040775 dir\x00" + string(id.Bytes())
-		tree, err := DecodeTree(nil, encoded(t, f, TreeObject, raw))
+		id := NewHash(strings.Repeat("00", FromObjectFormat(f).Size()-1) + "ff")
+		var raw strings.Builder
+		want := []TreeEntry{}
+		for _, tc := range []struct {
+			mode, name string
+			wantMode   filemode.FileMode
+		}{
+			{"100644", "a file", filemode.Regular},
+			{"100755", "bin", filemode.Executable},
+			{"40000", "dir", filemode.Dir},
+			{"120000", "link", filemode.Symlink},
+			{"160000", "module", filemode.Submodule},
+			{"100664", "old file", filemode.Regular},
+			{"100775", "old executable", filemode.Executable},
+			{"040775", "old dir", filemode.Dir},
+		} {
+			fmt.Fprintf(&raw, "%s %s\x00", tc.mode, tc.name)
+			raw.Write(id.Bytes())
+			want = append(want, TreeEntry{Name: tc.name, Mode: tc.wantMode, Hash: id})
+		}
+		tree, err := DecodeTree(nil, encoded(t, f, TreeObject, raw.String()))
 		require.NoError(t, err)
-		require.Len(t, tree.Entries, 3)
-		require.Equal(t, filemode.Regular, tree.Entries[0].Mode)
-		require.Equal(t, filemode.Executable, tree.Entries[1].Mode)
-		require.Equal(t, filemode.Dir, tree.Entries[2].Mode)
-		require.Equal(t, id, tree.Entries[2].Hash)
+		require.Equal(t, want, tree.Entries)
 		for _, bad := range []string{"100644 x", "100644 \x00" + string(id.Bytes()), "100644 x\x00" + string(id.Bytes()[:id.Size()-1]), "wrong x\x00" + string(id.Bytes())} {
 			_, err := DecodeTree(nil, encoded(t, f, TreeObject, bad))
 			require.Error(t, err)

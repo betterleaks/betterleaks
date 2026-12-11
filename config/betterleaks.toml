@@ -139,21 +139,31 @@ description = "Identified a potential Adafruit API Key, which could lead to unau
 regex = '''(?i)(?:(?i:(?:adafruit)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:\b(?:new|create|make|init|configure|setup|async)?_?(?:adafruit)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:adafruit)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n)\]}"'\x60]\[[^\[\]\n]*\])*?\r?\n){0,8}?(?:(?:[^\n)\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n)\]}"'\x60]\[[^\[\]\n]*\])*?[^\w\n"'\x60)\]}-])??|(?m:^)[ \t]*["']?(?:adafruit)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:[ \t]*(?:["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:adafruit)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9_-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["adafruit"]
+validate = '''
+let r = http.get("https://io.adafruit.com/api/v2/user", {"X-AIO-Key": finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["user", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["user", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["user", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "name": type(input["name"]) == "string" ? input["name"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
-'''
-
-# ──────────────────────────────────────────────────────────────────────────────
-# adobe-client-id
-# ──────────────────────────────────────────────────────────────────────────────
-[[rules]]
-id = "adobe-client-id"
-description = "Detected a pattern that resembles an Adobe OAuth Web Client ID, posing a risk of compromised Adobe integrations and data breaches."
-regex = '''(?i)(?:adobe)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
-confidence = "high"
-keywords = ["adobe"]
-filter = '''
-entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -162,12 +172,34 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "adobe-client-secret"
 description = "Discovered a potential Adobe Client Secret, which, if exposed, could allow unauthorized Adobe service access and data manipulation."
-regex = '''\b(p8e-(?i)[a-z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(p8e-[a-zA-Z0-9-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["p8e-"]
+validate = '''
+(components["adobe-client-secret-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the adobe-client-secret-identifier value set beside the key"} : (
+let r = http.post("https://ims-na1.adobelogin.com/ims/token/v3", {"Content-Type": "application/x-www-form-urlencoded"}, "client_id=" + strings.urlQueryEscape((components["adobe-client-secret-identifier"]?.secret ?? "")) + "&client_secret=" + strings.urlQueryEscape(finding["secret"]) + "&grant_type=invalid_grant_type&scope=openid");
+(r.status in [400] && (r.json?.error == "unsupported_grant_type")) ? {"result": "valid"} :
+(r.status in [400] && (r.json?.error == "invalid_client")) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.0
 '''
+components = [
+    { id = "adobe-client-secret-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# adobe-client-secret-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "adobe-client-secret-identifier"
+description = "Adobe Client ID companion (sometimes called an Adobe API key)."
+regex = '''(?i:(?:client_id|clientid|client-id|api_key|apikey|api-key)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = ["p8e-"]
+skipReport = true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # age-secret-key

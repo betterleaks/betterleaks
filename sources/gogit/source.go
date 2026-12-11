@@ -291,7 +291,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if maxBlob == 0 {
 		maxBlob = defaultMaxBlobBytes
 	}
-	shared := worker{source: s, trees: &treeCache{r: r}, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -367,7 +367,7 @@ func commitAttributes(c *gitobj.Commit) map[string]string {
 
 type worker struct {
 	source  *Source
-	trees   *treeCache
+	repo    *repository
 	store   *objectStorage
 	maxBlob int64
 	differ  lineDiffer
@@ -412,7 +412,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
-	changes, err := treeChanges(ctx, w.trees, c, parent)
+	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
 		w.source.skip(err, "commit %s", c.Hash)
 		return nil

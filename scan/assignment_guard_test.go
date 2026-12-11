@@ -61,7 +61,7 @@ func TestDefaultAssignmentGuards(t *testing.T) {
 		if guard == nil {
 			continue
 		}
-		if rule.ID == "adobe-client-id" {
+		if rule.ID == "bitbucket-client-id" {
 			baseline = true
 		}
 		t.Run(rule.ID, func(t *testing.T) {
@@ -136,7 +136,7 @@ func FuzzAssignmentGuard(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	rule, ok := cfg.Rule("adobe-client-id")
+	rule, ok := cfg.Rule("bitbucket-client-id")
 	if !ok {
 		f.Fatal("missing baseline assignment rule")
 	}
