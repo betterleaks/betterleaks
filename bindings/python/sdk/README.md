@@ -89,6 +89,13 @@ The maximum input is 64 MiB. Native errors expose `BetterleaksError.status`
 Scanners and redactors support concurrent calls. Closing rejects new work
 and allows active calls to finish.
 
+## Scanner controls
+
+- `minimum_confidence` filters classified findings by `low`, `medium` or `high`. Unclassified findings remain visible.
+- `match_context` requests surrounding text in `match.context` using CLI syntax such as `2L` or `60C`. Context may contain sensitive data and is off by default.
+- `allow_signatures` replaces inline allow markers. Pass `[]` to disable them.
+- `ignored_fingerprints` suppresses matching value fingerprints across locations. A nonempty `fingerprint_key` (`bytes`) selects HMAC-SHA-256. Use a stable private key and ignore entries generated with that key. Plain and keyed fingerprints cannot be mixed.
+
 ## Scan local sources
 
 ```python

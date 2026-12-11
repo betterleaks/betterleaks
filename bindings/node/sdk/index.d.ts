@@ -60,6 +60,14 @@ interface EngineOptions {
 
 export interface ScannerOptions extends EngineOptions {
   maxFindings?: number;
+  minimumConfidence?: "low" | "medium" | "high";
+  /** Opt in to retaining surrounding text, e.g. "2L" or "60C". */
+  matchContext?: string;
+  /** Replace default inline allow markers. An empty array disables them. */
+  allowSignatures?: string[];
+  ignoredFingerprints?: string[];
+  /** Nonempty HMAC-SHA-256 key. Ignored fingerprints must use the same mode. */
+  fingerprintKey?: Uint8Array;
   /** Mask credential values before returning findings. */
   redact?: boolean;
 }

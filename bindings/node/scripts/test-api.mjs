@@ -185,3 +185,21 @@ if (process.platform === "win32") {
   await assert.rejects(createScanner({ workers: 1.5 }), TypeError);
   await assert.rejects(createRedactor({ configToml: "[" }), { status: 2 });
 }
+
+async function testControls() {
+  const configToml = inlineConfig + 'confidence = "medium"\n';
+  const key = Buffer.from([0, 255, 1]);
+  const scanner = await createScanner({ configToml, matchContext: "3L", allowSignatures: [],
+    minimumConfidence: "medium", fingerprintKey: key, redact: true });
+  const [f] = (await scanner.scanText("before\nINLINE_ABCDEF # betterleaks:allow\nafter")).findings;
+  scanner.close();
+  assert.match(f.match.context, /before/);
+  assert.doesNotMatch(f.match.context, /INLINE_ABCDEF/);
+  assert.match(f.match.fingerprint, /^hmac-sha256:[0-9a-f]{64}$/);
+  const filtered = await createScanner({ configToml, ignoredFingerprints: [f.match.fingerprint], fingerprintKey: key });
+  assert.deepEqual((await filtered.scanText("INLINE_ABCDEF")).findings, []);
+  filtered.close();
+  await assert.rejects(createScanner({ configToml, fingerprintKey: "not bytes" }), TypeError);
+  await assert.rejects(createScanner({ configToml, ignoredFingerprints: ["bad"] }), { status: 1 });
+}
+if (isMainThread && process.platform !== "win32") await testControls();

@@ -140,6 +140,11 @@ libraries from the same target catalog used by the native builder.
 | `max_decode_depth` | `0` | Recursive decoding passes |
 | `max_input_bytes` | `8388608` | Per-call byte limit, from 1 through 67108864 |
 | `max_findings` | `10000` | Per-call finding limit, from 1 through 100000 |
+| `minimum_confidence` | All | Minimum classified confidence, `low`, `medium` or `high`. Unclassified findings remain visible. |
+| `match_context` | Empty | Opt in to surrounding source text using CLI context syntax, e.g. `2L` or `60C`. |
+| `allow_signatures` | Built-in markers | Replace inline suppression markers. An empty array disables them. |
+| `fingerprint_key` | Omitted | Base64-encoded nonempty HMAC-SHA-256 key. |
+| `ignored_fingerprints` | Empty | Value fingerprints in the scanner's hashing mode. |
 | `redact` | `false` | Mask credential values in findings before JSON serialization. |
 
 `bl_redactor_new` accepts the same config, worker and input options, with
