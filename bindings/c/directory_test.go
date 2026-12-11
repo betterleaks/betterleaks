@@ -110,3 +110,42 @@ func TestDirectoryReadLimitAfterStat(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectoryUsesOpenedEntryType(t *testing.T) {
+	root := t.TempDir()
+	entry := filepath.Join(root, "entry")
+	if err := os.WriteFile(entry, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := new(warnings)
+	src, err := scannerForTest(t, testConfig, nil).openDirectory(root, slog.New(w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.root.Close()
+	// Make the type observed at enumeration stale before openat.
+	swapped := false
+	src.prefilter = func(attrs map[string]string) bool {
+		if !swapped && attrs[sources.AttrPath] == entry {
+			swapped = true
+			if err := os.Remove(entry); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(entry, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(entry, "child.txt"), []byte("child"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	}
+	var got string
+	err = src.Fragments(t.Context(), func(f sources.Fragment, err error) error {
+		got += f.Raw
+		return err
+	})
+	if err != nil || got != "child" || w.count.Load() != 0 {
+		t.Fatalf("got %q, warnings=%d, err=%v", got, w.count.Load(), err)
+	}
+}

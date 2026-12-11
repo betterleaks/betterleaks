@@ -45,12 +45,24 @@ func (s *nativeScanner) openDirectory(path string, logger *slog.Logger) (*direct
 	return &directorySource{root: root, maxBytes: int64(s.maxInputBytes), prefilter: s.prefilter, logger: logger}, nil
 }
 
-func (s *directorySource) skip(path string) bool {
-	return s.prefilter != nil && s.prefilter(map[string]string{sources.AttrPath: path})
+// Apply file exclusions before opening a file or reporting a size warning.
+// Prune a directory only when its path is excluded both with and without
+// fs.content. A predicate that allows only fs.content would otherwise prune
+// every directory because directories have no resource attribute.
+func (s *directorySource) skip(path string, directory bool) bool {
+	if s.prefilter == nil {
+		return false
+	}
+	attrs := map[string]string{sources.AttrPath: path}
+	if directory && !s.prefilter(attrs) {
+		return false
+	}
+	attrs[sources.AttrResource] = sources.ResourceFileContent
+	return s.prefilter(attrs)
 }
 
 func (s *directorySource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
-	if s.skip(s.root.Name()) {
+	if s.skip(s.root.Name(), true) {
 		return nil
 	}
 	return s.walk(ctx, s.root, yield)
@@ -58,28 +70,36 @@ func (s *directorySource) Fragments(ctx context.Context, yield sources.Fragments
 
 func (s *directorySource) walk(ctx context.Context, dir *os.File, yield sources.FragmentsFunc) error {
 	for ctx.Err() == nil {
-		entries, err := dir.ReadDir(128)
-		for _, entry := range entries {
+		// ReadDir can fall back to a path-based lstat for unknown types.
+		// Keep metadata lookups relative to the same pinned parent as openat.
+		names, err := dir.Readdirnames(128)
+		for _, name := range names {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !entry.IsDir() && !entry.Type().IsRegular() {
+			path := filepath.Join(dir.Name(), name)
+			var stat unix.Stat_t
+			if err := unix.Fstatat(int(dir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				s.logger.Warn("skipping directory entry", "path", path, "error", err)
 				continue
 			}
-			path := filepath.Join(dir.Name(), entry.Name())
-			if s.skip(path) {
+			kind := stat.Mode & unix.S_IFMT
+			if kind != unix.S_IFDIR && kind != unix.S_IFREG {
+				continue
+			}
+			if s.skip(path, kind == unix.S_IFDIR) {
 				continue
 			}
 			flags := readFlags
-			if entry.IsDir() {
+			if kind == unix.S_IFDIR {
 				flags |= unix.O_DIRECTORY
 			}
-			fd, err := unix.Openat(int(dir.Fd()), entry.Name(), flags, 0)
+			fd, err := unix.Openat(int(dir.Fd()), name, flags, 0)
 			if err != nil {
 				s.logger.Warn("skipping directory entry", "path", path, "error", err)
 				continue
 			}
-			if err := s.visit(ctx, os.NewFile(uintptr(fd), path), entry.IsDir(), yield); err != nil {
+			if err := s.visit(ctx, os.NewFile(uintptr(fd), path), yield); err != nil {
 				return err
 			}
 		}
@@ -93,20 +113,25 @@ func (s *directorySource) walk(ctx context.Context, dir *os.File, yield sources.
 	return ctx.Err()
 }
 
-func (s *directorySource) visit(ctx context.Context, file *os.File, directory bool, yield sources.FragmentsFunc) error {
+func (s *directorySource) visit(ctx context.Context, file *os.File, yield sources.FragmentsFunc) error {
 	defer file.Close()
-	if directory {
+	// The entry may have changed since enumeration. Decide whether to
+	// recurse or read using the descriptor we actually opened.
+	info, err := file.Stat()
+	if err != nil {
+		s.logger.Warn("skipping directory entry", "path", file.Name(), "error", err)
+		return ctx.Err()
+	}
+	if info.IsDir() {
 		return s.walk(ctx, file, yield)
 	}
 	// O_NONBLOCK avoids waiting for a writer if a FIFO replaced a file.
-	// Check the opened descriptor before reading any content.
-	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-	defer stop()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > s.maxBytes {
+	if !info.Mode().IsRegular() || info.Size() > s.maxBytes {
 		s.logger.Warn("skipping unreadable, non-regular or oversized file", "path", file.Name())
 		return ctx.Err()
 	}
+	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+	defer stop()
 	return s.read(ctx, file.Name(), file, yield)
 }
 
@@ -114,7 +139,8 @@ func (s *directorySource) read(ctx context.Context, path string, content io.Read
 	// Content can grow after Stat. Probe separately so even a provisional
 	// finding can never contain a byte beyond the configured limit.
 	bounded := &io.LimitedReader{R: content, N: s.maxBytes}
-	src := filesystem.File{Content: bounded, Path: path, Logger: s.logger}
+	// File also checks fragment-specific attributes such as fs.first_fragment.
+	src := filesystem.File{Content: bounded, Path: path, Prefilter: s.prefilter, Logger: s.logger}
 	if err := src.Fragments(ctx, yield); err != nil {
 		return err
 	}

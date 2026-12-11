@@ -125,3 +125,28 @@ def test_stream_masks_shared_path(tmp_path):
         assert len(seen) == 2
         for finding in seen:
             assert finding.file == str(tmp_path / "REDACTED.env")
+
+
+@pytest.mark.parametrize(
+    ("predicate", "expected"),
+    [
+        ('attributes["resource"] == "fs.content"', 0),
+        ('attributes["fs.first_fragment"] == "true"', 0),
+        ('attributes["resource"] != "fs.content"', 1),
+        (
+            'attributes["resource"] == "fs.content" && !(attributes["path"] endsWith ".env")',
+            1,
+        ),
+    ],
+)
+def test_directory_file_prefilter_parity(tmp_path, predicate, expected):
+    (tmp_path / "sub").mkdir()
+    path = tmp_path / "sub" / "secret.env"
+    path.write_text("INLINE_ABCDEF\n")
+    config = f"prefilter = '''{predicate}'''\n" + RULE
+    with sdk.Scanner(config_toml=config) as scanner:
+        single = scanner.scan_file_report(str(path))
+        seen = []
+        result = scanner.scan_directory_report(tmp_path, on_finding=seen.append)
+        assert len(single["findings"]) == len(seen) == expected
+        assert result["summary"] == single["summary"]

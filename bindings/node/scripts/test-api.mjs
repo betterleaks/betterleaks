@@ -101,6 +101,18 @@ if (process.platform === "win32") {
   await assert.rejects(scanGit(".", { url: "no" }), /Unknown/);
   await mkdir("tree", { recursive: true });
   await writeFile("tree/fixture.txt", "INLINE_ABCDEF\n".repeat(10));
+  const filtered = await createScanner({
+    configToml: `prefilter = 'attributes["resource"] == "fs.content"'\n${inlineConfig}`,
+    maxInputBytes: 16,
+  });
+  try {
+    // Excluded files do not produce size warnings, even in strict mode.
+    const excluded = await filtered.scanDirectory("tree");
+    assert.deepEqual(excluded.findings, []);
+    assert.equal(excluded.summary.bytes_inspected, 0);
+  } finally {
+    filtered.close();
+  }
   const seen = [];
   const report = await local.scanDirectory("tree", { onFinding: async f => { seen.push(f.rule_id); } });
   assert.equal(report.summary.findings, 10);
