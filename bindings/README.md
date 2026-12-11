@@ -140,6 +140,7 @@ libraries from the same target catalog used by the native builder.
 | `max_decode_depth` | `0` | Recursive decoding passes |
 | `max_input_bytes` | `8388608` | Per-call byte limit, from 1 through 67108864 |
 | `max_findings` | `10000` | Per-call finding limit, from 1 through 100000 |
+| `local_checks` | Omitted | Evaluate offline rule expressions. Use `validate` for local classification or `analyze` to also attach local evidence. |
 | `minimum_confidence` | All | Minimum classified confidence, `low`, `medium` or `high`. Unclassified findings remain visible. |
 | `match_context` | Empty | Opt in to surrounding source text using CLI context syntax, e.g. `2L` or `60C`. |
 | `allow_signatures` | Built-in markers | Replace inline suppression markers. An empty array disables them. |
@@ -218,8 +219,9 @@ Layer read failures and integrity errors always fail the scan.
 
 ## Scope and limits
 
-- Detection and text redaction only: there is no provider validation, revocation, remote Git
-  cloning, or Rust callback interface in this version.
+- Local checks evaluate only offline rule expressions. A local `valid` status
+  records the rule's decision and makes no assertion about live credentials.
+  Provider requests, revocation, remote Git cloning and Rust callbacks are unavailable.
 - Default scans perform no network requests. Custom TOML extensions can read
   local files, according to the existing config loader's behavior.
 - Source prefilters and finding filters use the existing SDK behavior, including

@@ -6,6 +6,9 @@ from betterleaks._version import __version__
 
 if sys.platform != "win32":
     from betterleaks_sdk import (
+        Analysis as Analysis,
+        AnalysisAccount as AnalysisAccount,
+        AnalysisIdentity as AnalysisIdentity,
         BetterleaksError,
         Finding as Finding,
         Location as Location,
@@ -53,4 +56,4 @@ __all__ = [
 ]
 
 if sys.platform != "win32":
-    __all__ += ["Finding", "Location", "Match"]
+    __all__ += ["Analysis", "AnalysisAccount", "AnalysisIdentity", "Finding", "Location", "Match"]

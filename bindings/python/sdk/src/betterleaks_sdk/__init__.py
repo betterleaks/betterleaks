@@ -4,7 +4,7 @@ High-performance in-process secret and credential detection powered by Go (bindi
 """
 
 import os
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 from betterleaks_sdk._lib import (
     _NativeRedactorBacking,
@@ -13,9 +13,20 @@ from betterleaks_sdk._lib import (
     scan_backing,
 )
 from betterleaks_sdk._version import __version__
-from betterleaks_sdk.models import BetterleaksError, Finding, Location, Match
+from betterleaks_sdk.models import (
+    Analysis,
+    AnalysisAccount,
+    AnalysisIdentity,
+    BetterleaksError,
+    Finding,
+    Location,
+    Match,
+)
 
 __all__ = [
+    "Analysis",
+    "AnalysisIdentity",
+    "AnalysisAccount",
     "BetterleaksError",
     "Finding",
     "Location",
@@ -116,6 +127,7 @@ class Scanner:
         max_input_bytes: Optional[int] = None,
         max_findings: Optional[int] = None,
         redact: bool = False,
+        local_checks: Optional[Literal["validate", "analyze"]] = None,
         minimum_confidence: Optional[str] = None,
         match_context: Optional[str] = None,
         allow_signatures: Optional[Sequence[str]] = None,
@@ -130,6 +142,7 @@ class Scanner:
             max_input_bytes=max_input_bytes,
             max_findings=max_findings,
             redact=redact,
+            local_checks=local_checks,
             minimum_confidence=minimum_confidence,
             match_context=match_context,
             allow_signatures=allow_signatures,
@@ -326,6 +339,7 @@ def create_scanner(
     max_input_bytes: Optional[int] = None,
     max_findings: Optional[int] = None,
     redact: bool = False,
+    local_checks: Optional[Literal["validate", "analyze"]] = None,
     minimum_confidence: Optional[str] = None,
     match_context: Optional[str] = None,
     allow_signatures: Optional[Sequence[str]] = None,
@@ -341,6 +355,7 @@ def create_scanner(
         max_input_bytes=max_input_bytes,
         max_findings=max_findings,
         redact=redact,
+        local_checks=local_checks,
         minimum_confidence=minimum_confidence,
         match_context=match_context,
         allow_signatures=allow_signatures,

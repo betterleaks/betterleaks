@@ -16,6 +16,7 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
+	"github.com/betterleaks/betterleaks/v2/internal/provider"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -63,6 +64,7 @@ type engineOptions struct {
 }
 
 type scannerOptions struct {
+	LocalChecks string `json:"local_checks"`
 	engineOptions
 	MinimumConfidence   string   `json:"minimum_confidence"`
 	MatchContext        string   `json:"match_context"`
@@ -74,6 +76,7 @@ type scannerOptions struct {
 }
 
 type nativeScanner struct {
+	checks        provider.LocalChecks
 	scanner       *scan.Scanner
 	prefilter     sources.PrefilterFunc
 	configHash    string
@@ -183,7 +186,15 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
-	return &nativeScanner{scanner, skip, cfg.Hash(), options.MaxInputBytes, options.MaxFindings, mask}, nil
+	var checks provider.LocalChecks
+	switch options.LocalChecks {
+	case "":
+	case "validate", "analyze":
+		checks = provider.NewLocalChecks(cfg, options.LocalChecks == "analyze")
+	default:
+		return nil, failure(statusInvalid, "local_checks must be validate or analyze")
+	}
+	return &nativeScanner{scanner: scanner, prefilter: skip, configHash: cfg.Hash(), maxInputBytes: options.MaxInputBytes, maxFindings: options.MaxFindings, mask: mask, checks: checks}, nil
 }
 
 type scanSummary struct {
@@ -297,6 +308,11 @@ func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler 
 			return failure(statusLimit, "scan exceeds max_findings")
 		}
 		count++
+		if s.checks != nil {
+			if err := s.checks.Apply(ctx, &f); err != nil {
+				return err
+			}
+		}
 		return handler(f)
 	})
 	if err != nil {

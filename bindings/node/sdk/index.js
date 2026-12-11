@@ -80,7 +80,7 @@ exports.scanFile = async function scanFile(path) {
 exports.createScanner = async function createScanner(options = {}) {
   const config = parseOptions(options, {
     ...commonOptions, maxFindings: "integer", redact: "boolean",
-    minimumConfidence: "string", matchContext: "string", allowSignatures: "strings",
+    localChecks: "string", minimumConfidence: "string", matchContext: "string", allowSignatures: "strings",
     ignoredFingerprints: "strings", fingerprintKey: "bytes",
   }, "scanner");
   const scanner = await native().createScanner(JSON.stringify(config));

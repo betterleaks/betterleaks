@@ -96,6 +96,23 @@ and allows active calls to finish.
 - `allow_signatures` replaces inline allow markers. Pass `[]` to disable them.
 - `ignored_fingerprints` suppresses matching value fingerprints across locations. A nonempty `fingerprint_key` (`bytes`) selects HMAC-SHA-256. Use a stable private key and ignore entries generated with that key. Plain and keyed fingerprints cannot be mixed.
 
+## Local validation and analysis
+
+By default the scanner only detects findings. Set `local_checks` to `"validate"`
+to run a rule's local `validate` expression. Use `"analyze"` to also run
+`analyze` after a local `valid` result. Read `finding.analysis` for the status,
+reason, identity, capabilities, severity and public metadata when available.
+Rules with no validation expression omit analysis. Redaction is applied after
+the checks and before delivery, including callbacks.
+
+These expressions can use Expr built-ins, `finding` and `components`.
+Analysis also sees `validation` and `analysis.capabilities`. The evaluation
+environment has no HTTP, provider or environment-variable helpers. A local
+`valid` result only means the rule accepted the input. Provider liveness and
+access remain unverified. Validation expressions that cannot compile locally
+produce `needs_validation`. Unsupported analysis sets `metadata.analysis_error`.
+Use trusted rules and treat any returned metadata as sensitive.
+
 ## Scan local sources
 
 ```python

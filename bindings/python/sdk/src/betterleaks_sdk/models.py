@@ -82,6 +82,54 @@ class Location:
         }
 
 
+@dataclass(repr=False)
+class AnalysisAccount:
+    id: Optional[str] = None
+    name: Optional[str] = None
+    domains: List[str] = field(default_factory=list)
+
+
+@dataclass(repr=False)
+class AnalysisIdentity:
+    id: Optional[str] = None
+    username: Optional[str] = None
+    name: Optional[str] = None
+    email: Optional[str] = None
+    account: Optional[AnalysisAccount] = None
+
+
+@dataclass(repr=False)
+class Analysis:
+    """Local rule evidence. A valid result does not establish provider liveness."""
+
+    status: str
+    status_reason: Optional[str] = None
+    status_metadata: Dict[str, Any] = field(default_factory=dict)
+    severity: Optional[str] = None
+    identity: Optional[AnalysisIdentity] = None
+    capabilities: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> Analysis:
+        identity = None
+        if data.get("identity"):
+            fields = dict(data["identity"])
+            account = fields.pop("account", None)
+            identity = AnalysisIdentity(
+                account=AnalysisAccount(**account) if account else None, **fields
+            )
+        return cls(
+            status=data.get("status", ""),
+            status_reason=data.get("status_reason"),
+            status_metadata=data.get("status_metadata") or {},
+            severity=data.get("severity"),
+            identity=identity,
+            capabilities=data.get("capabilities") or [],
+            metadata=data.get("metadata") or {},
+        )
+
+
 @dataclass
 class Finding(Mapping):
     rule_id: str
@@ -91,6 +139,11 @@ class Finding(Mapping):
     location: Location
     tags: List[str] = field(default_factory=list)
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def analysis(self) -> Optional[Analysis]:
+        data = self.raw.get("analysis")
+        return Analysis.from_dict(data) if data else None
 
     @property
     def secret(self) -> str:

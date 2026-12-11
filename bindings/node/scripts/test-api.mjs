@@ -203,3 +203,21 @@ async function testControls() {
   await assert.rejects(createScanner({ configToml, ignoredFingerprints: ["bad"] }), { status: 1 });
 }
 if (isMainThread && process.platform !== "win32") await testControls();
+
+async function testLocalChecks() {
+  const configToml = inlineConfig + `
+validate = '{"result":"valid","analysis":{"label":"example","private":"internal-only"}}'
+analyze = '{"identity":{"username":validation.analysis.label},"capabilities":["read"]}'
+`;
+  const scanner = await createScanner({ configToml, localChecks: "analyze", redact: true });
+  try {
+    const [finding] = (await scanner.scanText("INLINE_ABCDEF")).findings;
+    assert.equal(finding.analysis.status, "valid");
+    assert.equal(finding.analysis.identity.username, "example");
+    assert.equal(finding.analysis.severity, "medium");
+    assert.doesNotMatch(JSON.stringify(finding), /INLINE_ABCDEF|internal-only/);
+  } finally {
+    scanner.close();
+  }
+}
+if (isMainThread && process.platform !== "win32") await testLocalChecks();
