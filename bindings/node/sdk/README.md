@@ -135,22 +135,21 @@ API for secrets that can span lines. Keep the redactor open while iterating.
 - `allowSignatures` replaces inline allow markers. Pass `[]` to disable them.
 - `ignoredFingerprints` suppresses matching value fingerprints across locations. A nonempty `fingerprintKey` (`Uint8Array`) selects HMAC-SHA-256. Use a stable private key and ignore entries generated with that key. Plain and keyed fingerprints cannot be mixed.
 
-## Local validation and analysis
+## Validation and analysis
 
-By default the scanner only detects findings. Set `localChecks` to `"validate"`
-to run a rule's local `validate` expression. Use `"analyze"` to also run
-`analyze` after a local `valid` result. Read `finding.analysis` for the status,
-reason, identity, capabilities, severity and public metadata when available.
-Rules with no validation expression omit analysis. Redaction is applied after
-the checks and before delivery, including callbacks.
+Both options are off by default. Set `validate: true` on a reusable scanner to
+run the configured validation rules. Set `analyze: true` to include validation
+and run analysis for valid findings. These options use the same Go pipeline as
+the CLI flags `--validate` and `--analyze`.
 
-These expressions can use Expr built-ins, `finding` and `components`.
-Analysis also sees `validation` and `analysis.capabilities`. The evaluation
-environment has no HTTP, provider or environment-variable helpers. A local
-`valid` result only means the rule accepted the input. Provider liveness and
-access remain unverified. Validation expressions that cannot compile locally
-produce `needs_validation`. Unsupported analysis sets `metadata.analysis_error`.
-Use trusted rules and treat any returned metadata as sensitive.
+Read `finding.analysis` for the status, reason and any identity, capabilities,
+severity or public metadata the rule returns. Findings without a validation
+rule have no analysis. Callbacks receive the same results as collected scans.
+
+**Provider rules can send credentials over the network before redaction.**
+Use trusted rules and only check credentials you have permission to verify.
+Redaction masks values in returned findings. Identity and metadata can still
+be sensitive.
 
 ## Capture spans
 
@@ -161,7 +160,7 @@ Overlapping captures can produce overlapping ranges. A decoded finding covers
 the original encoded segment. No matched text is returned.
 
 Content rules, prefilters, confidence, inline markers and limits apply.
-Span scans skip fingerprint ignores and local checks. Each call examines
+Span scans skip fingerprint ignores, validation and analysis. Each call examines
 at most 100,000 regex matches.
 
 ## Scan local sources
