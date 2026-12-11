@@ -319,6 +319,7 @@ class _NativeScannerBacking(_NativeHandle):
 class _NativeRedactorBacking(_NativeHandle):
     def __init__(self, **options: Any) -> None:
         super().__init__(_get_native_library(), redactor=True, **options)
+        self.max_input_bytes = options.get("max_input_bytes") or (8 << 20)
 
     def redact_string(self, content: str, attributes: Optional[Dict[str, str]]) -> str:
         data, attrs = content.encode(), _attributes(attributes)

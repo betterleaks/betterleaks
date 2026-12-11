@@ -101,7 +101,14 @@ export interface RedactorOptions extends EngineOptions {
   minimumConfidence?: "low" | "medium" | "high";
 }
 
+export type TextChunks = Iterable<string | Uint8Array> | AsyncIterable<string | Uint8Array>;
+/** Redact complete LF/CRLF records. Numbering restarts on every line. */
+export function redactLines(input: TextChunks, attributes?: Record<string, string>): AsyncGenerator<string>;
+
 export interface Redactor {
+  redactLines: typeof redactLines;
+  /** Async generator transform for node:stream/promises pipeline(). */
+  createTransform(attributes?: Record<string, string>): (source: TextChunks) => AsyncGenerator<string>;
   redactText(text: string, attributes?: Record<string, string>): Promise<string>;
   close(): void;
 }

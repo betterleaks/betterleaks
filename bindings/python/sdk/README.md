@@ -89,6 +89,26 @@ The maximum input is 64 MiB. Native errors expose `BetterleaksError.status`
 Scanners and redactors support concurrent calls. Closing rejects new work
 and allows active calls to finish.
 
+## Redact line-oriented streams
+
+Use `redact_lines(chunks)` on the module or on a redactor. Supply an iterable
+of text chunks, including a text file opened with `newline=""` to retain CRLF.
+
+```python
+import sys
+from betterleaks_sdk import Redactor
+
+with Redactor() as redactor:
+    for line in redactor.redact_lines(sys.stdin):
+        sys.stdout.write(line)
+```
+
+The iterator joins split records, preserves LF and CRLF, and emits a final
+unterminated line. Each line is a separate message. Numbering and byte limits
+restart per line, excluding its separator. An error stops output, though
+previous lines may already have been delivered. Use the complete-message
+API for secrets that can span lines. Keep the redactor open while iterating.
+
 ## Scanner controls
 
 - `minimum_confidence` filters classified findings by `low`, `medium` or `high`. Unclassified findings remain visible.

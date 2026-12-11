@@ -236,3 +236,29 @@ async function testSpans() {
   await assert.rejects(scanner.scanSpans(text), /closed/);
 }
 if (isMainThread && process.platform !== "win32") await testSpans();
+
+async function testRedactLines() {
+  const { redactLines } = await import(packageName);
+  const { pipeline } = await import("node:stream/promises");
+  const { Readable } = await import("node:stream");
+  async function join(lines) {
+    let result = "";
+    for await (const line of lines) result += line;
+    return result;
+  }
+  const r = await createRedactor({ configToml: inlineConfig, replacement: "<{n}>", maxInputBytes: 40 });
+  const text = "🙂éINLINE_ABCDEF INLINE_QWERTY\r\n\nINLINE_QWERTY\nINLINE_ABCDEF";
+  const expected = "🙂é<1> <2>\r\n\n<1>\n<1>";
+  assert.equal(await join(r.redactLines(text.split(""))), expected);
+  const chunks = [...Buffer.from(text)].map(byte => Uint8Array.of(byte));
+  assert.equal(await pipeline(Readable.from(chunks), r.createTransform(), join), expected);
+  assert.equal(await join(redactLines(["plain\r", "\n"])), "plain\r\n");
+  assert.equal(await join(r.redactLines(["a".repeat(40) + "\r", "\n"])), "a".repeat(40) + "\r\n");
+  await assert.rejects(join(r.redactLines([Buffer.from([0xff])])), TypeError);
+  await assert.rejects(join(r.redactLines(["é".repeat(21)])), { status: 4 });
+  const it = r.redactLines(["INLINE_ABCDEF\nINLINE_QWERTY"]);
+  assert.equal((await it.next()).value, "<1>\n");
+  r.close();
+  await assert.rejects(it.next(), /closed/);
+}
+if (isMainThread && process.platform !== "win32") await testRedactLines();
