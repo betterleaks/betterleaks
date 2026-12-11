@@ -381,6 +381,89 @@ func TestFastlyValidationUsesTokenIntrospection(t *testing.T) {
 	}
 }
 
+func TestGitHubAppTokenValidationUsesTokenTypeEndpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		secret     string
+		uri        string
+		statusCode int
+		body       string
+		status     report.ValidationStatus
+		metadata   map[string]any
+	}{
+		{
+			name:       "user access token",
+			secret:     "ghu_fixture",
+			uri:        "/user",
+			statusCode: http.StatusOK,
+			body:       `{"id":7,"login":"octocat","html_url":"https://github.com/octocat"}`,
+			status:     report.ValidationStatusValid,
+			metadata:   map[string]any{"login": "octocat", "html_url": "https://github.com/octocat"},
+		},
+		{
+			name:       "installation token",
+			secret:     "ghs_fixture",
+			uri:        "/installation/repositories?per_page=1",
+			statusCode: http.StatusOK,
+			body:       `{"total_count":0,"repository_selection":"selected","repositories":[]}`,
+			status:     report.ValidationStatusValid,
+			metadata:   map[string]any{"repository_selection": "selected", "total_count": float64(0)},
+		},
+		{
+			name:       "rejected installation token",
+			secret:     "ghs_fixture",
+			uri:        "/installation/repositories?per_page=1",
+			statusCode: http.StatusUnauthorized,
+			body:       `{"message":"Bad credentials"}`,
+			status:     report.ValidationStatusInvalid,
+		},
+		{
+			name:       "forbidden user access token",
+			secret:     "ghu_fixture",
+			uri:        "/user",
+			statusCode: http.StatusForbidden,
+			body:       `{"message":"Resource protected by organization SAML enforcement."}`,
+			status:     report.ValidationStatusUnknown,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(request *http.Request) (*http.Response, error) {
+				requests++
+				assert.Equal(t, http.MethodGet, request.Method)
+				assert.Equal(t, test.uri, request.URL.RequestURI())
+				assert.Equal(t, "Bearer "+test.secret, request.Header.Get("Authorization"))
+				return &http.Response{
+					StatusCode: test.statusCode,
+					Body:       io.NopCloser(strings.NewReader(test.body)),
+				}, nil
+			})})
+			require.NoError(t, err)
+
+			program, err := runtime.CompileValidation(githubAppTokenExpr)
+			require.NoError(t, err)
+			value, err := runtime.EvalValidation(
+				t.Context(),
+				program,
+				map[string]string{"rule_id": "github-app-token", "secret": test.secret},
+				nil,
+				nil,
+				exprruntime.EvalOptions{},
+			)
+			require.NoError(t, err)
+			result := provider.ParseResult(value.Value)
+
+			assert.Equal(t, 1, requests)
+			assert.Equal(t, test.status, result.Status)
+			if test.metadata != nil {
+				assert.Equal(t, test.metadata, result.Metadata)
+			}
+		})
+	}
+}
+
 func TestCredentialAnalysisUnknownGrantsDoNotAddCapabilities(t *testing.T) {
 	result := evaluateProviderAnalysis(t, gitlabPatAnalyzeExpr, map[string]any{
 		"user_id": "42",
