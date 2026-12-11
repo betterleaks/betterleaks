@@ -90,6 +90,8 @@ try {
 Redactors return text and ignore inline allow markers. The default replacement is
 `[REDACTED]`. An empty string removes each value. Numbering restarts per message.
 Inputs excluded by a prefilter pass through unchanged.
+Redaction fails with status 4 if a call exceeds 100,000 regex matches across
+rules and decoding passes or produces more than 64 MiB of output.
 
 Both factories accept `configPath`, `configToml`, `workers`, `maxInputBytes`
 (default 8 MiB, maximum 64 MiB) and `maxDecodeDepth` (default five for redaction,

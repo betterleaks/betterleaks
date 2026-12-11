@@ -24,6 +24,9 @@ extern "C" {
 
 uint32_t bl_abi_version(void);
 
+/* Configured byte limit for a live scanner or redactor. Invalid handles return zero. */
+size_t bl_max_input_bytes(uint64_t handle);
+
 /* Inputs are borrowed only for the duration of the call and never modified.
  * A NULL input is valid only when its length is zero. All output pointers must
  * be non-NULL, writable, and distinct. Initialize output buffers to {NULL, 0}.

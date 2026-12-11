@@ -149,6 +149,9 @@ func (c *cursor) run(s *nativeScanner, src sources.Source, strict bool, w *warni
 	}()
 	total := 0
 	summary, err := s.run(c.ctx, src, func(f report.Finding) error {
+		if s.mask != 0 {
+			f = f.RedactedCopy(s.mask)
+		}
 		encoded, err := json.Marshal(f)
 		if err != nil {
 			return &apiError{statusInternal, err}

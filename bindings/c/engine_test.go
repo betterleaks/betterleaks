@@ -263,3 +263,52 @@ func TestNativeRedactor(t *testing.T) {
 		}
 	}
 }
+
+func TestReportMasksSharedMetadataAcrossFragments(t *testing.T) {
+	other := "example_abcdef0123456789abcdef0123456789"
+	input := []byte(testToken + "\n" + strings.Repeat("abc\n", 65536) + other + "\n")
+	attrs, err := json.Marshal(map[string]string{"path": other, testToken: "value=" + other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := scannerForTest(t, testConfig, map[string]any{"redact": true})
+	data, err := scanner.process(input, attrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response scanResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Findings) != 2 || strings.Contains(string(data), testToken) || strings.Contains(string(data), other) {
+		t.Fatal("expected both findings with secrets masked throughout the report")
+	}
+}
+
+func TestRedactorLimitsAndReuse(t *testing.T) {
+	for _, tc := range []struct{ name, replacement, input string }{
+		{"output", strings.Repeat("a", 1<<20), strings.Repeat("x", 65)},
+		{"spans", "*", strings.Repeat("x", maxRedactionMatches+1)},
+		{"numbered", "{n}", strings.Repeat("x", maxRedactionMatches+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := json.Marshal(map[string]any{"config_toml": "[[rules]]\nid='dense'\nregex='x'", "replacement": tc.replacement, "max_decode_depth": 0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := newRedactor(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := r.process([]byte(tc.input), nil)
+			var api *apiError
+			if !errors.As(err, &api) || api.status != statusLimit || out != nil {
+				t.Fatalf("got %d bytes, error %v", len(out), err)
+			}
+			out, err = r.process([]byte("x"), nil)
+			if err != nil || string(out) != strings.ReplaceAll(tc.replacement, "{n}", "1") {
+				t.Fatalf("reuse got %d bytes, error %v", len(out), err)
+			}
+		})
+	}
+}

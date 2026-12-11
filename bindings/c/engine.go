@@ -235,6 +235,15 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		return nil, err
 	}
 	response.Summary = summary
+	if s.mask != 0 {
+		for i := range response.Findings {
+			response.Findings[i] = response.Findings[i].Clone()
+		}
+		report.RedactSourceMetadata(response.Findings, s.mask)
+		for i := range response.Findings {
+			response.Findings[i].Redact(s.mask)
+		}
+	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		return nil, &apiError{statusInternal, err}
@@ -252,9 +261,6 @@ func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler 
 			return failure(statusLimit, "scan exceeds max_findings")
 		}
 		count++
-		if s.mask != 0 {
-			f = f.RedactedCopy(s.mask)
-		}
 		return handler(f)
 	})
 	if err != nil {

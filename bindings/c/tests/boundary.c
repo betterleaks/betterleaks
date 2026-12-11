@@ -13,6 +13,7 @@ int main(void) {
     bl_buffer_free(error);
 
     assert(bl_scanner_new(NULL, 0, &scanner, &error) == BL_OK);
+    assert(bl_max_input_bytes(scanner) == (8u << 20));
     assert(scanner != 0 && error.data == NULL && error.len == 0);
     uint8_t input[] = "prefix\0GITHUB_TOKEN=ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5\n";
     assert(bl_scanner_scan(scanner, input, sizeof(input) - 1, NULL, 0, &result, &error) == BL_OK);
@@ -44,6 +45,7 @@ int main(void) {
     assert(bl_redactor_redact(redactor, NULL, 0, NULL, 0, &result, &error) == BL_OK);
     assert(result.len == 0 && result.data == NULL);
     assert(bl_redactor_free(redactor) == BL_OK);
+    assert(bl_max_input_bytes(redactor) == 0);
     assert(bl_redactor_free(redactor) == BL_INVALID_ARGUMENT);
 
     uint8_t options[] = "{\"git_diff\":{}}";
