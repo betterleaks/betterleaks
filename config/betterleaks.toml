@@ -5269,11 +5269,13 @@ regex = '''glcbt-[0-9a-zA-Z]{1,5}_[0-9a-zA-Z_-]{20}'''
 confidence = "high"
 keywords = ["glcbt-"]
 validate = '''
-let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
+let base_url = env.getOrDefault("GITLAB_BASE_URL", "https://gitlab.com");
+  let r = http.get(base_url + "/api/v4/job", {
+    "JOB-TOKEN": finding["secret"]
+  }); r.status == 200 && r.json?.id != nil ? {
+    "result": "valid",
+    "metadata": {"web_url": (r.json?.web_url ?? "")}
+  } : r.status == 401 ? {
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)
@@ -5291,16 +5293,6 @@ description = "Identified a GitLab Deploy Token, risking access to repositories,
 regex = '''gldt-[0-9a-zA-Z_\-]{20}'''
 confidence = "high"
 keywords = ["gldt-"]
-validate = '''
-let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -5627,16 +5619,6 @@ description = "Found a GitLab Pipeline Trigger Token, potentially compromising c
 regex = '''glptt-[0-9a-f]{40}'''
 confidence = "high"
 keywords = ["glptt-"]
-validate = '''
-let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -5650,16 +5632,6 @@ description = "Discovered a GitLab Runner Registration Token, posing a risk to C
 regex = '''GR1348941[\w-]{20}'''
 confidence = "high"
 keywords = ["gr1348941"]
-validate = '''
-let r = http.post("https://gitlab.com/api/v4/runners/verify", {
-    "Content-Type": "application/x-www-form-urlencoded"
-  }, "token=" + finding["secret"]); r.status == 200 && !(r.body contains "token is missing") && !(r.body contains "403 Forbidden") ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -5673,16 +5645,6 @@ description = "Discovered a GitLab Runner Authentication Token, posing a risk to
 regex = '''glrt-[0-9a-zA-Z_\-]{20}'''
 confidence = "high"
 keywords = ["glrt-"]
-validate = '''
-let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -5696,16 +5658,6 @@ description = "Discovered a GitLab Runner Authentication Token (Routable), posin
 regex = '''\bglrt-t\d_[0-9a-zA-Z_\-]{27,300}\.[0-9a-z]{2}[0-9a-z]{7}\b'''
 confidence = "high"
 keywords = ["glrt-"]
-validate = '''
-let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-'''
 filter = '''
 entropy(finding["secret"]) <= 4.0
 '''
