@@ -9,13 +9,18 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "plaid-client-id",
 	Confidence:  "medium",
 	Description: "Uncovered a Plaid Client ID, which could lead to unauthorized financial service integrations and data breaches.",
-	Regex:       rulebuilder.Assignment([]string{"plaid"}, `(?i)[a-z0-9]{24}`),
+	Regex: rulebuilder.ProviderAssignment(
+		[]string{"plaid"}, `(?i)[a-z0-9]{24}`,
+		rulebuilder.WithFields("client id"),
+		rulebuilder.WithAssignmentAliases("plaid token"),
+	),
 	Keywords: []string{
 		"plaid",
 	},
 	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `plaidToken = "RFbD56TI2smTyVsGd5Xav0yu"`, "RFbD56TI2smTyVsGd5Xav0yu"),
+		rulebuilder.Match("Python client ID", `plaid.Configuration(host=plaid.Environment.Sandbox, api_key={"clientId": "RFbD56TI2smTyVsGd5Xav0yu"})`, "RFbD56TI2smTyVsGd5Xav0yu"),
 	},
 })
 

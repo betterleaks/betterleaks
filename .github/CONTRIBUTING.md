@@ -115,8 +115,16 @@ from them.
      such as `api_key` or `token` inside a call, object, or config block named
      for the provider: `BeamerClient(api_key="b_...")`, a `beamer:` YAML block,
      a `[beamer]` table, or `provider "beamer" {...}`. Here names must name the
-     provider, not a field. Keep `Assignment` for client IDs, component rules,
-     and sibling rules whose values share a shape.
+     provider, not a field. Keep `Assignment` for component rules and sibling
+     rules whose values share a shape. Most rules need no options:
+     - `WithFields("api key")` accepts only the listed fields, in provider
+       scopes and after the provider name: `PINECONE_API_KEY=...` and
+       `Pinecone(api_key="...")` match, `PINECONE_PROJECT_ID=...` does not. Write
+       field names as words separated by spaces; `"api key"` also matches
+       `apiKey`, `API_KEY`, `api-key`, and `api.key`.
+     - `WithAssignmentAliases("CO_API_KEY")` adds a direct assignment name that
+       does not contain the provider's name. It does not open a provider scope.
+       Add the alias to the rule's `Keywords` so it matches on its own.
 
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.

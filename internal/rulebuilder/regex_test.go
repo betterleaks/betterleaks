@@ -177,6 +177,11 @@ func TestProviderAssignment(t *testing.T) {
 		"call with bare key field":   `AcmeClient(key="{s}", token="0000")`,
 		"constructor method":         `acme.NewClient(token="{s}")`,
 		"arbitrary method":           `acme.transcribe(api_key="{s}")`,
+		"split method call":          "acme\r\n  .connect(api_key=\"{s}\")",
+		"newline before value":       "acme.transcribe(api_key=\n  \"{s}\")",
+		"OAuth2 token field":         `AcmeClient(oauth2_access_token="{s}")`,
+		"bearer token field":         `AcmeClient(bearerToken="{s}")`,
+		"prefixed constructor":       `createAcmeClient(api_key="{s}")`,
 		"dotted field prefix":        `AcmeClient(other.api_key="{s}")`,
 		"ruby constructor":           `AcmeClient.new(api_key: "{s}")`,
 		"multiline call":             "AcmeClient(\n    logger=get_logger(\"acme\"),\n    trace_id=\"9a3c4e5f60718293\",\n    api_key=\"{s}\",\n)",
@@ -240,6 +245,40 @@ func TestProviderAssignment(t *testing.T) {
 				input = strings.ReplaceAll(input, "{s}", secret)
 				if got := re.FindStringSubmatch(input); got != nil {
 					t.Errorf("%s: unexpected match %q\ninput: %s", name, got[0], input)
+				}
+			}
+		})
+	}
+}
+
+func TestProviderAssignmentOptions(t *testing.T) {
+	const secret = "5f0c2a9e81d7b34c"
+	regex := ProviderAssignment([]string{"acme"}, `[a-f0-9]{16}`,
+		WithFields("api key", "access token"), WithAssignmentAliases("AC_KEY", "ac.key", "ac token"))
+	for _, engine := range engines {
+		t.Run(engine.Version(), func(t *testing.T) {
+			re := compileForEngine(t, engine, regex)
+			for _, input := range []string{
+				`ACME_API_KEY     ="{s}"`, `PROD_ACME_API_KEY="{s}"`,
+				`-Dacme.apiKey={s}`, `java "-Dacme.apiKey={s}"`,
+				`acme.connect(apiKey="{s}")`, `acme.connect("access-token": "{s}")`,
+				`{"name": "ACME_API_KEY", "value": "{s}"}`, `<add key="Acme:APIKey" value="{s}" />`,
+				`export ac_key     ="{s}"`, `PROD_AC_KEY="{s}"`, `ac.key="{s}"`,
+				`AC_TOKEN="{s}"`, `acToken="{s}"`, `ac-token="{s}"`,
+			} {
+				if got := re.FindStringSubmatch(strings.ReplaceAll(input, "{s}", secret)); len(got) != 2 || got[1] != secret {
+					t.Errorf("%s: got %q, want the full value", input, got)
+				}
+			}
+			for _, input := range []string{
+				`ACME_PROJECT_ID="{s}"`, `ACME_API_KEY_ID="{s}"`, `NOTACME_API_KEY="{s}"`,
+				`java -Dacme.projectId={s}`, `java --Dacme.apiKey={s}`, `java -dacme.apiKey={s}`,
+				`acme.connect(project_id="{s}")`, `OtherClient(api_key="{s}")`,
+				`{"name": "ACME_PROJECT_ID", "value": "{s}"}`,
+				`AC_KEY_ID="{s}"`, `acXkey="{s}"`, `AC_KEY(api_key="{s}")`,
+			} {
+				if re.MatchString(strings.ReplaceAll(input, "{s}", secret)) {
+					t.Errorf("%s: unexpected match", input)
 				}
 			}
 		})

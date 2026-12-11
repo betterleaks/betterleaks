@@ -12,14 +12,15 @@ import (
 const (
 	// credentialField is a field that holds the provider's credential. A
 	// bare value field counts only in a record labeled for the provider.
-	credentialField = `(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value`
+	credentialField = `(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token`
 
 	// wrapperName names a section that keeps the enclosing provider, such as
 	// auth: under deepgram:.
 	wrapperName = `(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client`
 
-	// fieldAssignment is the credential field and its operator, up to the value.
-	fieldAssignment = `["'\x60]?(?:` + credentialField + `)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*["'\x60]?`
+	// fieldOperator follows a field name, up to the value, which may start
+	// on the next line.
+	fieldOperator = `["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?`
 
 	// scopeText is a line of a bracketed scope: any characters but closing
 	// brackets, plus strings and flat groups, which may contain them. A flat
@@ -29,6 +30,13 @@ const (
 	// fieldStart precedes a field, so other_api_key and other-api-key do not
 	// contain an api_key field.
 	fieldStart = `[^\w\n"'\x60)\]}-]`
+
+	// ownerPrefix allows a factory verb before the provider, as in
+	// createDeepgramClient(...).
+	ownerPrefix = `(?:new|create|make|init|configure|setup|async)?_?`
+	// ownerLine is the rest of the provider's line before its bracket. The
+	// call may continue on the next line, as in deepgram\n  .transcribe(...).
+	ownerLine = `[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?`
 
 	// lineEnd ends a line, after an optional comment.
 	lineEnd = `[ \t]*(?:#[^\n]*)?\r?\n`
@@ -40,26 +48,41 @@ const (
 	// recordGap separates a record's label from its value field.
 	recordGap = `(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)`
 
+	// qualifiedName bounds a provider-prefixed field name: at the start of an
+	// identifier, after a qualifier such as PROD_, or after -D in a JVM
+	// argument.
+	qualifiedNameStart = `(?:\b|_|(?:^|[\s"'\x60(])(?-i:-D))`
+	qualifiedNameEnd   = `[ \t]{0,20}`
+
 	// scopeLines bounds the lines between a scope's opener and its field, so
 	// that keyword windows still apply.
 	scopeLines = 8
 )
 
-func providerAssignmentRegex(names []string, secretRegex string, insensitive bool) string {
+func providerAssignmentRegex(names []string, opts providerAssignmentOptions, secretRegex string, insensitive bool) string {
 	provider := `(?:` + strings.Join(names, "|") + `)`
 	lines := func(line string) string {
 		return `(?:` + line + `){0,` + strconv.Itoa(scopeLines) + `}?`
 	}
 
-	// The direct assignment, as Assignment writes it.
-	var direct strings.Builder
-	direct.WriteString(identifierCaseInsensitivePrefix)
-	writeIdentifiers(&direct, names)
-	direct.WriteString(identifierCaseInsensitiveSuffix + operator + secretPadding)
+	// The direct assignment, as Assignment writes it, unless the rule names
+	// its fields: then only the provider followed by one of them.
+	fields := credentialField
+	direct := provider + identifierTail
+	recordLabel := provider + `(?:[\w.-]|:\w)*`
+	if len(opts.fields) != 0 {
+		fields = strings.Join(opts.fields, "|")
+		recordLabel = provider + `[ :_.-]?(?:` + fields + `)`
+		direct = qualifiedNameStart + recordLabel + qualifiedNameEnd
+	}
+	if len(opts.aliases) != 0 {
+		direct = `(?:` + direct + `|` + qualifiedNameStart + `(?:` + strings.Join(opts.aliases, "|") + `)` + qualifiedNameEnd + `)`
+	}
+	fieldAssignment := `["'\x60]?(?:` + fields + `)` + fieldOperator
 
 	// A bracket opened on the provider's line: DeepgramClient(...),
 	// deepgram.transcribe(...), "deepgram": {...}, provider "deepgram" {...}.
-	bracket := `\b` + provider + `[^\n(){}\[\];,]*[({\[]`
+	bracket := `\b` + ownerPrefix + provider + ownerLine + `[({\[]`
 	// [deepgram], [services.deepgram], [deepgram.auth]
 	table := `(?m:^)[ \t]*\[\[?[^\]\n]*?\b` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
 	body := lines(scopeText+`\r?\n`) + `(?:` + scopeText + fieldStart + `)??`
@@ -70,13 +93,14 @@ func providerAssignmentRegex(names []string, secretRegex string, insensitive boo
 	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + `|` + yaml + `)` + fieldAssignment
 	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
 	// or <add key="Deepgram:ApiKey" value="..."/>.
-	record := `\b` + provider + `(?:[\w.-]|:\w)*["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
+	record := `\b` + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
 
 	var sb strings.Builder
 	if insensitive {
 		sb.WriteString(caseInsensitive)
 	}
-	sb.WriteString(`(?:` + direct.String() + `|(?i:` + scoped + `|` + record + `))(`)
+	sb.WriteString(`(?:` + identifierCaseInsensitivePrefix + direct + assignmentQuotes + identifierCaseInsensitiveSuffix + operator + secretPadding)
+	sb.WriteString(`|(?i:` + scoped + `|` + record + `))(`)
 	sb.WriteString(secretRegex)
 	sb.WriteString(secretSuffix)
 	return sb.String()
