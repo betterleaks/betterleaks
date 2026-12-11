@@ -13,9 +13,20 @@ from betterleaks_sdk._lib import (
     scan_backing,
 )
 from betterleaks_sdk._version import __version__
-from betterleaks_sdk.models import BetterleaksError, Finding, Location, Match
+from betterleaks_sdk.models import (
+    Analysis,
+    AnalysisAccount,
+    AnalysisIdentity,
+    BetterleaksError,
+    Finding,
+    Location,
+    Match,
+)
 
 __all__ = [
+    "Analysis",
+    "AnalysisIdentity",
+    "AnalysisAccount",
     "BetterleaksError",
     "Finding",
     "Location",
@@ -121,6 +132,8 @@ class Scanner:
         allow_signatures: Optional[Sequence[str]] = None,
         ignored_fingerprints: Optional[Sequence[str]] = None,
         fingerprint_key: Optional[bytes] = None,
+        validate: bool = False,
+        analyze: bool = False,
     ) -> None:
         self._backing = create_backing(
             config_path=config_path,
@@ -135,6 +148,8 @@ class Scanner:
             allow_signatures=allow_signatures,
             ignored_fingerprints=ignored_fingerprints,
             fingerprint_key=fingerprint_key,
+            validate=validate,
+            analyze=analyze,
         )
 
     def scan_string(
@@ -331,6 +346,8 @@ def create_scanner(
     allow_signatures: Optional[Sequence[str]] = None,
     ignored_fingerprints: Optional[Sequence[str]] = None,
     fingerprint_key: Optional[bytes] = None,
+    validate: bool = False,
+    analyze: bool = False,
 ) -> Scanner:
     """Create a configured reusable Betterleaks scanner."""
     return Scanner(
@@ -346,6 +363,8 @@ def create_scanner(
         allow_signatures=allow_signatures,
         ignored_fingerprints=ignored_fingerprints,
         fingerprint_key=fingerprint_key,
+        validate=validate,
+        analyze=analyze,
     )
 
 

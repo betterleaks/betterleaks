@@ -33,12 +33,29 @@ interface Detection {
   decode_depth?: number;
 }
 
+export type ValidationStatus = "valid" | "invalid" | "revoked" | "unknown" | "error" | "needs_validation";
+
+/** Validation status and optional identity and capabilities from the configured rule. */
+export interface Analysis {
+  status: ValidationStatus;
+  status_reason?: string;
+  status_metadata?: Record<string, unknown>;
+  severity?: "unknown" | "medium" | "high";
+  identity?: {
+    id?: string; name?: string; username?: string; email?: string;
+    account?: { id?: string; name?: string; domains?: string[] };
+  };
+  capabilities?: ("read" | "write" | "read_secrets" | "create_credentials" | "manage_users" | "admin")[];
+  metadata?: Record<string, unknown>;
+}
+
 export interface Finding extends Detection {
+  analysis?: Analysis;
   description: string;
   confidence: string;
   tags?: string[];
   attributes?: Record<string, string>;
-  component_sets?: { components: (Detection & { optional?: boolean })[] }[];
+  component_sets?: { analysis?: Pick<Analysis, "status" | "severity">; components: (Detection & { optional?: boolean })[] }[];
   component_sets_truncated?: boolean;
 }
 
@@ -60,6 +77,10 @@ interface EngineOptions {
 
 export interface ScannerOptions extends EngineOptions {
   maxFindings?: number;
+  /** Run configured validation rules. May send credentials to providers. */
+  validate?: boolean;
+  /** Include identity and permissions for valid findings. Implies validate. */
+  analyze?: boolean;
   minimumConfidence?: "low" | "medium" | "high";
   /** Opt in to retaining surrounding text, e.g. "2L" or "60C". */
   matchContext?: string;

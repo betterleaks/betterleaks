@@ -1,6 +1,7 @@
 // Copied into the clean npm consumer so both import styles use the installed package.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { once } from "node:events";
@@ -203,3 +204,66 @@ async function testControls() {
   await assert.rejects(createScanner({ configToml, ignoredFingerprints: ["bad"] }), { status: 1 });
 }
 if (isMainThread && process.platform !== "win32") await testControls();
+
+async function testAnalysis() {
+  const requests = [];
+  let active = true;
+  const server = createServer((req, res) => {
+    requests.push(req.url);
+    if (req.headers["x-fixture"] !== "INLINE_ABCDEF") return res.end("unknown");
+    if (req.url === "/validate") return res.end(active ? "valid" : "revoked");
+    if (req.url === "/account" && active) return res.end("demo-user");
+    res.writeHead(403).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const configToml = inlineConfig + `
+validate = '''
+let check = http.get("${origin}/validate", {"X-Fixture": finding.secret});
+{"result": check.body, "analysis": {"private": "internal-only"}}
+'''
+analyze = '''
+let user = http.get("${origin}/account", {"X-Fixture": finding.secret});
+{"identity": {"username": user.body}, "capabilities": ["read"]}
+'''
+`;
+    const plain = await createScanner({ configToml });
+    try {
+      assert.equal((await plain.scanText("INLINE_ABCDEF")).findings[0].analysis, undefined);
+      assert.deepEqual(requests, []);
+    } finally {
+      plain.close();
+    }
+    const validateOnly = await createScanner({ configToml, validate: true });
+    try {
+      const [finding] = (await validateOnly.scanText("INLINE_ABCDEF")).findings;
+      assert.equal(finding.analysis.status, "valid");
+      assert.equal(finding.analysis.identity, undefined);
+      assert.deepEqual(requests, ["/validate"]);
+    } finally {
+      validateOnly.close();
+    }
+    const scanner = await createScanner({ configToml, analyze: true, redact: true });
+    try {
+      const [finding] = (await scanner.scanText("INLINE_ABCDEF")).findings;
+      assert.equal(finding.analysis.status, "valid");
+      assert.equal(finding.analysis.identity.username, "demo-user");
+      assert.deepEqual(finding.analysis.capabilities, ["read"]);
+      assert.equal(finding.analysis.severity, "medium");
+      assert.doesNotMatch(JSON.stringify(finding), /INLINE_ABCDEF|internal-only/);
+      active = false;
+      const [revoked] = (await scanner.scanText("INLINE_ABCDEF")).findings;
+      assert.equal(revoked.analysis.status, "revoked");
+      assert.equal(revoked.analysis.identity, undefined);
+      assert.equal(revoked.analysis.capabilities, undefined);
+      assert.deepEqual(requests, ["/validate", "/validate", "/account", "/validate"]);
+    } finally {
+      scanner.close();
+    }
+  } finally {
+    server.close();
+  }
+}
+if (isMainThread && process.platform !== "win32") await testAnalysis();

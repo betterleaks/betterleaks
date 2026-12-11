@@ -96,6 +96,22 @@ and allows active calls to finish.
 - `allow_signatures` replaces inline allow markers. Pass `[]` to disable them.
 - `ignored_fingerprints` suppresses matching value fingerprints across locations. A nonempty `fingerprint_key` (`bytes`) selects HMAC-SHA-256. Use a stable private key and ignore entries generated with that key. Plain and keyed fingerprints cannot be mixed.
 
+## Validation and analysis
+
+Both options are off by default. Set `validate=True` on a reusable scanner to
+run the configured validation rules. Set `analyze=True` to include validation
+and run analysis for valid findings. These options use the same Go pipeline as
+the CLI flags `--validate` and `--analyze`.
+
+Read `finding.analysis` for the status, reason and any identity, capabilities,
+severity or public metadata the rule returns. Findings without a validation
+rule have no analysis. Callbacks receive the same results as collected scans.
+
+**Provider rules can send credentials over the network before redaction.**
+Use trusted rules and only check credentials you have permission to verify.
+Redaction masks values in returned findings. Identity and metadata can still
+be sensitive.
+
 ## Scan local sources
 
 ```python

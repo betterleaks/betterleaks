@@ -80,6 +80,7 @@ exports.scanFile = async function scanFile(path) {
 exports.createScanner = async function createScanner(options = {}) {
   const config = parseOptions(options, {
     ...commonOptions, maxFindings: "integer", redact: "boolean",
+    validate: "boolean", analyze: "boolean",
     minimumConfidence: "string", matchContext: "string", allowSignatures: "strings",
     ignoredFingerprints: "strings", fingerprintKey: "bytes",
   }, "scanner");
