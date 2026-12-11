@@ -23,6 +23,9 @@ def test_reexports_sdk_on_posix():
     assert betterleaks.Location is betterleaks_sdk.Location
     assert betterleaks.Match is betterleaks_sdk.Match
     assert betterleaks.Scanner is betterleaks_sdk.Scanner
+    assert betterleaks.Redactor is betterleaks_sdk.Redactor
+    assert betterleaks.create_redactor is betterleaks_sdk.create_redactor
+    assert betterleaks.redact_string is betterleaks_sdk.redact_string
     assert betterleaks.create_scanner is betterleaks_sdk.create_scanner
     assert betterleaks.scan_file is betterleaks_sdk.scan_file
     assert betterleaks.scan_string is betterleaks_sdk.scan_string

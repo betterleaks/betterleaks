@@ -43,20 +43,43 @@ export interface Finding extends Detection {
 }
 
 /** Scan up to 8 MiB of UTF-8 text with the built-in rules. */
-export function scanText(text: string): Promise<ScanResult>;
+export function scanText(text: string, attributes?: Record<string, string>): Promise<ScanResult>;
 
 /** Scan one local regular file with filesystem rules and path metadata. */
 export function scanFile(path: string): Promise<ScanResult>;
 
-export interface ScannerOptions {
+interface EngineOptions {
+  workers?: number;
+  maxDecodeDepth?: number;
+  maxInputBytes?: number;
   /** Read TOML from this path. With configToml, use it as the inline config's source name. */
   configPath?: string;
   /** Supply TOML directly. It can extend the built-in rules. */
   configToml?: string;
 }
 
+export interface ScannerOptions extends EngineOptions {
+  maxFindings?: number;
+  /** Mask credential values before returning findings. */
+  redact?: boolean;
+}
+
+export interface RedactorOptions extends EngineOptions {
+  /** Defaults to [REDACTED]. Use {n} to number distinct values per call. */
+  replacement?: string;
+  minimumConfidence?: "low" | "medium" | "high";
+}
+
+export interface Redactor {
+  redactText(text: string, attributes?: Record<string, string>): Promise<string>;
+  close(): void;
+}
+
+export function createRedactor(options?: RedactorOptions): Promise<Redactor>;
+export function redactText(text: string, attributes?: Record<string, string>): Promise<string>;
+
 export interface Scanner {
-  scanText(text: string): Promise<ScanResult>;
+  scanText(text: string, attributes?: Record<string, string>): Promise<ScanResult>;
   scanFile(path: string): Promise<ScanResult>;
   /** Stop accepting scans. Already submitted scans finish normally. Safe to call repeatedly. */
   close(): void;

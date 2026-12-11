@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { isMainThread, Worker } from "node:worker_threads";
 
 const packageName = process.argv[2];
-const { createScanner, scanText, scanFile } = await import(packageName);
+const { createScanner, scanText, scanFile, createRedactor, redactText } = await import(packageName);
 const require = createRequire(import.meta.url);
 assert.equal(createScanner, require(packageName).createScanner);
 assert.equal(scanText, require(packageName).scanText);
@@ -90,4 +90,26 @@ if (process.platform === "win32") {
   await assert.rejects(scanFile("."), /regular file/);
   await assert.rejects(scanFile(path + "\0suffix"), /NUL/);
   await testConfiguredScanners(token);
+  assert.equal(createRedactor, require(packageName).createRedactor);
+  assert.equal(await redactText(token + " # betterleaks:allow"), "GITHUB_TOKEN=[REDACTED] # betterleaks:allow");
+  const redactor = await createRedactor({ configToml: inlineConfig, replacement: "<{n}>" });
+  const pending = redactor.redactText("ñ\0INLINE_ABCDEF INLINE_QWERTY INLINE_ABCDEF");
+  redactor.close();
+  assert.equal(await pending, "ñ\0<1> <2> <1>");
+  await assert.rejects(redactor.redactText(""), /closed/);
+  const remove = await createRedactor({ configToml: inlineConfig, replacement: "" });
+  assert.equal(await remove.redactText("INLINE_ABCDEF"), "");
+  remove.close();
+  const masked = await createScanner({ configToml: inlineConfig, workers: 1, redact: true,
+    maxDecodeDepth: 1, maxFindings: 1, maxInputBytes: 64 });
+  const result = await masked.scanText("INLINE_ABCDEF", { path: "example.env", tag: "test" });
+  assert.equal(result.findings[0].location.path, "example.env");
+  assert.equal(result.findings[0].attributes.tag, "test");
+  assert.ok(!JSON.stringify(result).includes("INLINE_ABCDEF"));
+  await assert.rejects(masked.scanText("INLINE_ABCDEF INLINE_ABCDEF"), { status: 4 });
+  await assert.rejects(masked.scanText("é".repeat(33)), { status: 4 });
+  await assert.rejects(masked.scanText("a", { path: 1 }), TypeError);
+  masked.close();
+  await assert.rejects(createScanner({ workers: 1.5 }), TypeError);
+  await assert.rejects(createRedactor({ configToml: "[" }), { status: 2 });
 }

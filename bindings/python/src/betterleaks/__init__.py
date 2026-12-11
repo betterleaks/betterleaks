@@ -11,6 +11,9 @@ if sys.platform != "win32":
         Location as Location,
         Match as Match,
         Scanner,
+        Redactor,
+        create_redactor,
+        redact_string,
         create_scanner,
         scan_file,
         scan_string,
@@ -25,11 +28,15 @@ else:
             "Use the betterleaks CLI to scan on this platform."
         )
 
+    create_redactor = Redactor = redact_string = _unsupported
     create_scanner = Scanner = scan_file = scan_string = _unsupported
 
 __all__ = [
     "BetterleaksError",
     "Scanner",
+    "Redactor",
+    "create_redactor",
+    "redact_string",
     "__version__",
     "create_scanner",
     "scan_file",

@@ -72,3 +72,30 @@ Reuse a scanner for concurrent text and file scans. Call `close()` when finished
 The native addon supports macOS 12+ and glibc Linux 2.35+ on x64 and arm64. Keep optional dependencies enabled and install them for the platform where Node will run. Installation works with `--ignore-scripts`.
 
 For Git history, directories, archives, or the `betterleaks` command, install the [combined CLI and SDK package](https://www.npmjs.com/package/betterleaks).
+
+## Redact complete messages
+
+```js
+import { createRedactor, redactText } from "@betterleaks/sdk";
+
+const safe = await redactText(message);
+const redactor = await createRedactor({ replacement: "[SECRET_{n}]" });
+try {
+  const numbered = await redactor.redactText(message, { path: "session.txt" });
+} finally {
+  redactor.close();
+}
+```
+
+Redactors return text and ignore inline allow markers. The default replacement is
+`[REDACTED]`. An empty string removes each value. Numbering restarts per message.
+Inputs excluded by a prefilter pass through unchanged.
+
+Both factories accept `configPath`, `configToml`, `workers`, `maxInputBytes`
+(default 8 MiB, maximum 64 MiB) and `maxDecodeDepth` (default five for redaction,
+zero for scanning). Redactors also accept `minimumConfidence`.
+`scanText(text, attributes)` accepts a map of string metadata, including `path`.
+Scanners accept `maxFindings` and `redact: true` to mask detected credentials
+in the report before serialization. Fingerprints remain available. Treat other
+metadata and errors as sensitive. Native failures expose `error.status`
+(1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).

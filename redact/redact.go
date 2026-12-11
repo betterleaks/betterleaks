@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"log/slog"
 	"runtime"
 	"slices"
@@ -247,14 +248,36 @@ func (r *Redactor) render(raw string, matches redaction, labels labelTable) stri
 	}
 	var out strings.Builder
 	out.Grow(len(raw))
+	// strings.Builder writes always succeed.
+	_ = r.renderTo(&out, raw, matches, labels)
+	return out.String()
+}
+
+// WriteFragment detects a complete message before writing the redacted text.
+// A writer error stops rendering immediately and may leave a prefix in dst.
+func (r *Redactor) WriteFragment(ctx context.Context, dst io.Writer, f sources.Fragment) error {
+	if dst == nil {
+		return errors.New("redact: destination writer is nil")
+	}
+	matches, err := r.detectSpans(ctx, f)
+	if err != nil {
+		return err
+	}
+	return r.renderTo(dst, f.Raw, matches, r.newLabels())
+}
+
+func (r *Redactor) renderTo(dst io.Writer, raw string, matches redaction, labels labelTable) error {
 	last := 0
 	for i, span := range matches.spans {
-		out.WriteString(raw[last:span.Start])
-		out.WriteString(r.label(matches.keys, i, labels))
+		if err := writeText(dst, raw[last:span.Start]); err != nil {
+			return err
+		}
+		if err := writeText(dst, r.label(matches.keys, i, labels)); err != nil {
+			return err
+		}
 		last = span.End
 	}
-	out.WriteString(raw[last:])
-	return out.String()
+	return writeText(dst, raw[last:])
 }
 
 func (r *Redactor) newLabels() labelTable {

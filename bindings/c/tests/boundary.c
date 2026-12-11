@@ -31,6 +31,21 @@ int main(void) {
     assert(bl_scanner_scan(scanner, invalid_utf8, 1, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
     bl_buffer_free(error);
 
+    uint64_t redactor = 0;
+    assert(bl_redactor_new(NULL, 0, &redactor, &error) == BL_OK);
+    assert(bl_scanner_free(redactor) == BL_INVALID_ARGUMENT);
+    assert(bl_redactor_free(scanner) == BL_INVALID_ARGUMENT);
+    assert(bl_redactor_redact(scanner, NULL, 0, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
+    bl_buffer_free(error);
+    assert(bl_redactor_redact(redactor, input, sizeof(input)-1, NULL, 0, &result, &error) == BL_OK);
+    const char expected[] = "prefix\0GITHUB_TOKEN=[REDACTED]\n";
+    assert(result.len == sizeof(expected)-1 && !memcmp(result.data, expected, result.len));
+    bl_buffer_free(result);
+    assert(bl_redactor_redact(redactor, NULL, 0, NULL, 0, &result, &error) == BL_OK);
+    assert(result.len == 0 && result.data == NULL);
+    assert(bl_redactor_free(redactor) == BL_OK);
+    assert(bl_redactor_free(redactor) == BL_INVALID_ARGUMENT);
+
     assert(bl_scanner_free(scanner) == BL_OK);
     assert(bl_scanner_free(scanner) == BL_INVALID_ARGUMENT);
     assert(bl_scanner_scan(scanner, NULL, 0, NULL, 0, &result, &error) == BL_INVALID_ARGUMENT);
