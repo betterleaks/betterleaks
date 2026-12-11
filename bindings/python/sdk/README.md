@@ -76,6 +76,8 @@ Redaction ignores inline allow markers and defaults to five decoding passes.
 Use `max_decode_depth=0` to disable decoding. You can supply `config_path`,
 `config_toml`, `workers`, `max_input_bytes` and `minimum_confidence`.
 Inputs excluded by a prefilter pass through unchanged.
+Redaction fails with status 4 if a call exceeds 100,000 regex matches across
+rules and decoding passes or produces more than 64 MiB of output.
 
 Scanner option `redact=True` masks detected credentials in findings before serialization.
 Fingerprints remain available. Treat other metadata and errors as sensitive.

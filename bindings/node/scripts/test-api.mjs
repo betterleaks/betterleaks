@@ -109,7 +109,21 @@ if (process.platform === "win32") {
   await assert.rejects(masked.scanText("INLINE_ABCDEF INLINE_ABCDEF"), { status: 4 });
   await assert.rejects(masked.scanText("é".repeat(33)), { status: 4 });
   await assert.rejects(masked.scanText("a", { path: 1 }), TypeError);
+  const reused = await masked.scanText("INLINE_ABCDEF", { path: "inline.env" });
+  assert.equal(reused.summary.findings, 1);
   masked.close();
+  const small = await createRedactor({ configToml: inlineConfig, maxInputBytes: 4 });
+  assert.equal(await small.redactText("éé"), "éé");
+  await assert.rejects(small.redactText("éé!"), { name: "RangeError", status: 4 });
+  small.close();
+  await assert.rejects(redactText("x".repeat((8 << 20) + 1)), { name: "RangeError", status: 4 });
+  const shared = await createScanner({ configToml: inlineConfig, redact: true });
+  const multiple = await shared.scanText("INLINE_ABCDEF INLINE_QWERTY", {
+    path: "INLINE_QWERTY", INLINE_ABCDEF: "INLINE_QWERTY",
+  });
+  assert.equal(multiple.summary.findings, 2);
+  assert.doesNotMatch(JSON.stringify(multiple), /INLINE_ABCDEF|INLINE_QWERTY/);
+  shared.close();
   await assert.rejects(createScanner({ workers: 1.5 }), TypeError);
   await assert.rejects(createRedactor({ configToml: "[" }), { status: 2 });
 }

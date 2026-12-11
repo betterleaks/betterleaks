@@ -64,6 +64,19 @@ func recoverCall(status *C.int32_t, outError *C.bl_buffer) {
 //export bl_abi_version
 func bl_abi_version() C.uint32_t { return abiVersion }
 
+//export bl_max_input_bytes
+func bl_max_input_bytes(handle C.uint64_t) C.size_t {
+	handles.RLock()
+	defer handles.RUnlock()
+	if s := scanners[uint64(handle)]; s != nil {
+		return C.size_t(s.inputLimit())
+	}
+	if r := redactors[uint64(handle)]; r != nil {
+		return C.size_t(r.inputLimit())
+	}
+	return 0
+}
+
 //export bl_scanner_new
 func bl_scanner_new(options *C.uint8_t, optionsLen C.size_t, outScanner *C.uint64_t, outError *C.bl_buffer) (status C.int32_t) {
 	return createHandle(options, optionsLen, outScanner, outError, newScanner, scanners)

@@ -39,6 +39,7 @@ static void create_default_scanner(void) {
 typedef struct {
     uint64_t id;
     size_t refs;
+    size_t input_limit;
     bool redactor;
 } scanner_ref;
 
@@ -118,7 +119,8 @@ static napi_status wrap_scanner(napi_env env, scan_task *task, napi_value *value
     bool redactor = task->op == CREATE_REDACTOR;
     scanner_ref *scanner = malloc(sizeof(*scanner));
     if (!scanner) return napi_generic_failure;
-    *scanner = (scanner_ref){.id = task->created, .refs = 1, .redactor = redactor};
+    *scanner = (scanner_ref){.id = task->created, .refs = 1, .redactor = redactor,
+                             .input_limit = bl_max_input_bytes(task->created)};
     if (napi_create_object(env, value) != napi_ok ||
         napi_type_tag_object(env, *value, &scanner_tag) != napi_ok ||
         napi_define_properties(env, *value, redactor ? 2 : 3, redactor ? redact_methods : methods) != napi_ok ||
@@ -205,8 +207,17 @@ static napi_value start_work(napi_env env, napi_callback_info info, operation op
         return NULL;
     }
     // Bound allocation before copying input for the asynchronous call.
-    if (!owner && op == SCAN_TEXT && len > (8u << 20)) {
-        napi_throw_range_error(env, NULL, "Text exceeds 8 MiB");
+    size_t limit = owner ? ((scanner_ref *)owner)->input_limit : (8u << 20);
+    if ((op == SCAN_TEXT || op == REDACT_TEXT) && len > limit) {
+        napi_value message, error, code;
+        if (napi_create_string_utf8(env, "Text exceeds max_input_bytes", NAPI_AUTO_LENGTH, &message) == napi_ok &&
+            napi_create_range_error(env, NULL, message, &error) == napi_ok &&
+            napi_create_int32(env, BL_LIMIT_EXCEEDED, &code) == napi_ok &&
+            napi_set_named_property(env, error, "status", code) == napi_ok) {
+            napi_throw(env, error);
+        } else {
+            napi_throw_range_error(env, NULL, "Text exceeds max_input_bytes");
+        }
         return NULL;
     }
     if (len > operations[op].max_bytes) {

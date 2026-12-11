@@ -9,8 +9,11 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/redact"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
+	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
 )
+
+const maxRedactionMatches = 100_000
 
 type nativeRedactor struct {
 	redactor      *redact.Redactor
@@ -35,7 +38,7 @@ func newRedactor(data []byte) (*nativeRedactor, error) {
 		return nil, err
 	}
 	r, err := redact.New(redact.WithConfig(cfg), redact.WithRegexEngine(re2.RE2{}), redact.WithPrecompile(),
-		redact.WithWorkers(options.Workers), redact.WithReplacement(options.Replacement),
+		redact.WithMaxSpanMatches(maxRedactionMatches), redact.WithWorkers(options.Workers), redact.WithReplacement(options.Replacement),
 		redact.WithMaxDecodeDepth(options.MaxDecodeDepth), redact.WithMinimumConfidence(options.MinimumConfidence))
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
@@ -65,6 +68,9 @@ func (r *nativeRedactor) process(input, attrs []byte) ([]byte, error) {
 	var out limitedText
 	err = r.redactor.WriteFragment(context.Background(), &out, sources.Fragment{Raw: string(input), Attributes: attributes})
 	if err != nil {
+		if errors.Is(err, scan.ErrSpanMatchLimit) {
+			return nil, &apiError{statusLimit, err}
+		}
 		var api *apiError
 		if errors.As(err, &api) {
 			return nil, api
