@@ -86,10 +86,10 @@ func TestDirectoryPinsRoot(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), root); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{root, root + "/"} {
+	for _, path := range []string{root, root + "/", root + "/.", root + "/././/"} {
 		if unexpected, err := s.openDirectory(path, slog.New(new(warnings))); err == nil {
 			unexpected.root.Close()
-			t.Fatal("accepted a symlink at the root")
+			t.Fatalf("accepted symlink root %q", path)
 		}
 	}
 	var got string

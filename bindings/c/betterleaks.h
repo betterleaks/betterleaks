@@ -58,8 +58,9 @@ int32_t bl_redactor_redact(uint64_t redactor, uint8_t *input, size_t input_len,
                            bl_buffer *out_result, bl_buffer *out_error);
 int32_t bl_redactor_free(uint64_t redactor);
 
-/* Start a source scan. Input is a path or UTF-8 patch. See bindings/README.md
- * for the options schema. Pull JSON findings until a response has a summary.
+/* Start a source scan. Input is a caller-authorized path or UTF-8 patch.
+ * See bindings/README.md for the options schema. Pull JSON findings until
+ * a response has a summary.
  * Earlier findings are provisional. A subsequent read may report an error.
  * Concurrent reads are invalid. Cancel is safe during reads. Always free the
  * cursor, even on error or early return. Free requests cancellation. */

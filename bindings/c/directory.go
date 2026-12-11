@@ -29,10 +29,11 @@ type directorySource struct {
 const readFlags = unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC | unix.O_NOCTTY
 
 func (s *nativeScanner) openDirectory(path string, logger *slog.Logger) (*directorySource, error) {
-	// A trailing slash would force the OS to resolve a final symlink first.
-	path = strings.TrimRight(path, "/")
-	if path == "" {
-		path = "/"
+	// O_NOFOLLOW applies to the last component. A trailing slash or "/."
+	// would force the OS to resolve a symlink first. Preserve "/" and avoid
+	// cleaning interior ".." components, which could change the requested root.
+	for len(path) > 1 && (strings.HasSuffix(path, "/") || strings.HasSuffix(path, "/.")) {
+		path = path[:len(path)-1]
 	}
 	root, err := os.OpenFile(path, readFlags|unix.O_DIRECTORY, 0)
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {

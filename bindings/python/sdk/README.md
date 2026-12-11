@@ -110,6 +110,10 @@ Scanner methods with the `_report` suffix include the final summary. Supply
 source scans on that scanner. Cancellation and deadlines raise status 6.
 Findings are provisional until the scan finishes successfully.
 
+Only scan local paths your application has authorized. If a request comes
+from another user, map it to an approved directory or repository before
+calling the SDK. The SDK reads with the host process's permissions.
+
 Diff scans inspect additions from Git patches. Local Git scans read committed
 history without running Git or fetching remotes. The default walks HEAD and
 non-note refs and skips merge patches. Pass a revision or range, or select full
