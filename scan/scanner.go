@@ -852,12 +852,18 @@ ScanLoop:
 					for _, m := range ruleFindings {
 						finding := m.Finding
 						if !confidence.Meets(finding.Confidence, s.minimumConfidence) {
+							if s.redact > 0 {
+								detection.suppressedSecrets = append(detection.suppressedSecrets, finding.CredentialValues()...)
+							}
 							continue
 						}
 						// Components are checked during assembly; an ignored primary
 						// suppresses every combination that remains.
 						hash := s.valueFingerprint(finding.Match.Value)
 						if _, ignored := s.ignoredFingerprints[hash]; ignored {
+							if s.redact > 0 {
+								detection.suppressedSecrets = append(detection.suppressedSecrets, finding.CredentialValues()...)
+							}
 							continue
 						}
 						if finding.Match.Value != "" {
@@ -931,7 +937,7 @@ ScanLoop:
 	findings = s.filterIndexed(findings, &priorFindings)
 	detachFindingText(findings)
 	if s.redact > 0 {
-		report.RedactSourceText(findings, s.redact)
+		report.RedactSourceText(findings, s.redact, detection.suppressedSecrets...)
 	}
 	return findings, detectionErr
 }
@@ -981,12 +987,13 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values         *spanCollector
-	higherSpans    []Span
-	spans          []regexspan.Span
-	component      bool
-	lineOffsets    []int
-	lineOffsetsBuf []int
+	values            *spanCollector
+	higherSpans       []Span
+	spans             []regexspan.Span
+	component         bool
+	lineOffsets       []int
+	lineOffsetsBuf    []int
+	suppressedSecrets []string
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -1330,6 +1337,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		if loc.startLine == 1 {
 			finding.Match.LineColumnOffset = fragment.StartColumnOffset
 		}
+		if s.redact > 0 && len(encodedSegments) == 0 && value.End > value.Start && value.Start >= loc.startLineIndex && value.End <= loc.endLineIndex {
+			finding.Match.ValueOffset = value.Start - loc.startLineIndex + 1
+		}
 		finding.SetAttributes(fragment.Attributes)
 		if r.rule.Confidence != "" {
 			finding.Confidence = r.rule.Confidence
@@ -1609,10 +1619,15 @@ nextPrimary:
 		hasNew := len(encodedSegments) == 0 || primaryFinding.decoded
 		for i, component := range r.components {
 			before := len(componentFindings)
+			ignoredMatch := false
 			for _, found := range allComponentFindings[i] {
 				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding.Finding, found.Finding, component.window) {
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
+						ignoredMatch = true
+						if s.redact > 0 {
+							state.suppressedSecrets = append(state.suppressedSecrets, found.CredentialValues()...)
+						}
 						continue
 					}
 					if found.decoded {
@@ -1633,6 +1648,15 @@ nextPrimary:
 				}
 			}
 			if !component.optional && len(componentFindings) == before {
+				if s.redact > 0 && ignoredMatch {
+					state.suppressedSecrets = append(state.suppressedSecrets, primaryFinding.CredentialValues()...)
+					for _, comp := range componentFindings {
+						state.suppressedSecrets = append(state.suppressedSecrets, comp.Match.Value)
+						for _, v := range comp.Match.Captures {
+							state.suppressedSecrets = append(state.suppressedSecrets, v)
+						}
+					}
+				}
 				continue nextPrimary
 			}
 		}

@@ -110,6 +110,12 @@ type Match struct {
 	// Line for snippet rendering. It is not serialized.
 	LineColumnOffset int `json:"-"`
 
+	// ValueOffset is the one-based byte offset of Value within Line (zero when
+	// unknown, such as for decoded or externally constructed findings). It lets
+	// pretty output highlight the finding's own value when earlier secrets in
+	// Line are redacted to the same placeholder. It is not serialized.
+	ValueOffset int `json:"-"`
+
 	// Context is the explicitly requested source window around the match, also
 	// exposed as finding.context to local filters. It stays empty when no context
 	// was requested; Line is never used as a default. Provider expressions cannot
@@ -166,10 +172,11 @@ func (f *Finding) Redact(percent uint) {
 	secrets = credentialSecretsForRedaction(secrets)
 	replacer := secretReplacer(secrets, percent)
 	redactMatch := func(match *Match) {
+		oldValue := match.Value
 		match.Full = replacer.Replace(match.Full)
 		match.Value = replacer.Replace(match.Value)
 		match.Captures = redactStrings(match.Captures, replacer.Replace)
-		match.Line = replacer.Replace(match.Line)
+		match.Line, match.ValueOffset = replaceMatchLine(match.Line, oldValue, match.Value, match.ValueOffset, replacer)
 		match.Context = replacer.Replace(match.Context)
 	}
 	f.RuleID = replacer.Replace(f.RuleID)
@@ -205,22 +212,30 @@ func (f Finding) RedactedCopy(percent uint) Finding {
 }
 
 // RedactSourceText masks every credential value of findings reported from
-// one scanned text wherever it appears in their source text: each full
-// match, line, and context, including components'. That text can contain
-// other findings' values, which redacting a finding by itself leaves visible.
-// Values and captures are kept for validation; Redact masks them.
-func RedactSourceText(findings []Finding, percent uint) {
-	if len(findings) < 2 {
+// one scanned text (plus any extraSecrets suppressed by output policy such as
+// minimum confidence or ignore fingerprints) wherever it appears in their
+// source text: each full match, line, and context, including components'.
+// That text can contain other findings' values, which redacting a finding by
+// itself leaves visible. Values and captures are kept for validation; Redact
+// masks them.
+func RedactSourceText(findings []Finding, percent uint, extraSecrets ...string) {
+	if len(findings) == 0 || (len(findings) < 2 && len(extraSecrets) == 0) {
 		return
 	}
-	var secrets []string
+	secrets := make([]string, 0, len(extraSecrets)+len(findings))
+	secrets = append(secrets, extraSecrets...)
 	for _, f := range findings {
 		secrets = append(secrets, f.CredentialValues()...)
 	}
-	replacer := secretReplacer(credentialSecretsForRedaction(secrets), percent)
+	secrets = credentialSecretsForRedaction(secrets)
+	if len(secrets) == 0 {
+		return
+	}
+	replacer := secretReplacer(secrets, percent)
 	redact := func(match *Match) {
+		maskedValue := replacer.Replace(match.Value)
 		match.Full = replacer.Replace(match.Full)
-		match.Line = replacer.Replace(match.Line)
+		match.Line, match.ValueOffset = replaceMatchLine(match.Line, match.Value, maskedValue, match.ValueOffset, replacer)
 		match.Context = replacer.Replace(match.Context)
 	}
 	for i := range findings {
@@ -231,6 +246,33 @@ func RedactSourceText(findings []Finding, percent uint) {
 			}
 		}
 	}
+}
+
+// replaceMatchLine applies replacer to line and updates the one-based byte
+// offset of the finding's value when splitting around it produces the exact
+// same output as replacing the whole line. If an overlapping longer secret
+// crosses the value's bounds, the offset is cleared so callers fall back.
+func replaceMatchLine(line, value, maskedValue string, valueOffset int, replacer *strings.Replacer) (string, int) {
+	full := replacer.Replace(line)
+	if valueOffset <= 0 {
+		return full, 0
+	}
+	off := valueOffset - 1
+	if value != "" && off+len(value) <= len(line) && line[off:off+len(value)] == value {
+		prefix := replacer.Replace(line[:off])
+		val := replacer.Replace(line[off : off+len(value)])
+		suffix := replacer.Replace(line[off+len(value):])
+		if prefix+val+suffix == full {
+			return full, len(prefix) + 1
+		}
+	} else if maskedValue != "" && off+len(maskedValue) <= len(line) && line[off:off+len(maskedValue)] == maskedValue {
+		prefix := replacer.Replace(line[:off])
+		suffix := replacer.Replace(line[off+len(maskedValue):])
+		if prefix+maskedValue+suffix == full {
+			return full, len(prefix) + 1
+		}
+	}
+	return full, 0
 }
 
 // secretReplacer masks secrets, which must be ordered longest first. Longest

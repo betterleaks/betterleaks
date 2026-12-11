@@ -3911,6 +3911,73 @@ func TestRedactionMasksNeighborsInSourceText(t *testing.T) {
 	}
 }
 
+func TestRedactionMasksSuppressedFindingsInSourceText(t *testing.T) {
+	t.Run("minimum confidence", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "low-rule", Confidence: "low", Regex: `LOW_[A-Z0-9]+`},
+			{ID: "high-rule", Confidence: "high", Regex: `scope\(\n\s*a = "LOW_[A-Z0-9]+",\n\s*b = "(HIGH_[A-Z0-9]+)"`},
+		}}
+		const input = "scope(\n  a = \"LOW_SECRET123\",\n  b = \"HIGH_SECRET456\"\n)"
+		findings := mustNew(t, cfg, WithMinimumConfidence(ConfidenceHigh), WithMatchContext("1L"), WithRedaction(100)).ScanString(input)
+		require.Len(t, findings, 1)
+		f := findings[0]
+		require.Equal(t, "high-rule", f.RuleID)
+		require.Equal(t, report.Location{StartLine: 1, EndLine: 3, StartColumn: 1, EndColumn: 22}, f.Location)
+		require.Equal(t, "HIGH_SECRET456", f.Match.Value, "primary value stays intact for validation")
+
+		redacted := f.RedactedCopy(100)
+		for _, text := range []string{redacted.Match.Full, redacted.Match.Value, redacted.Match.Line, redacted.Match.Context} {
+			require.NotContains(t, text, "LOW_SECRET123")
+			require.NotContains(t, text, "HIGH_SECRET456")
+		}
+		require.Contains(t, redacted.Match.Full, "scope(")
+
+		var out bytes.Buffer
+		require.NoError(t, report.WritePretty(&out, f, report.PrettyOptions{NoColor: true, Redact: 100}))
+		require.Contains(t, out.String(), "│ 1 │ scope(\n│ 2 │   a = \"REDACTED\",\n│ 3 │   b = \"REDACTED\"\n│   │        ^^^^^^^^\n")
+	})
+
+	t.Run("ignored primary and component fingerprints", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "ignored-rule", Regex: `IGN_[A-Z0-9]+`},
+			{ID: "comp-part", Regex: `COMP_[A-Z0-9]+`, SkipReport: true},
+			{
+				ID:         "composite-rule",
+				Regex:      `PRIM_[A-Z0-9]+`,
+				Components: []config.Component{{RuleID: "comp-part", Within: "5L"}},
+			},
+			{ID: "kept-rule", Regex: `KEPT_[A-Z0-9]+`},
+		}}
+		const input = "IGN_SECRET111\nCOMP_SECRET222 PRIM_SECRET333\nKEPT_SECRET444"
+		ignored := []fingerprint.Hash{
+			fingerprint.Sum([]byte("IGN_SECRET111")),
+			fingerprint.Sum([]byte("COMP_SECRET222")),
+		}
+		findings := mustNew(t, cfg, WithIgnoredFingerprints(ignored...), WithMatchContext("3L"), WithRedaction(100)).ScanString(input)
+		require.Len(t, findings, 1)
+		require.Equal(t, "kept-rule", findings[0].RuleID)
+
+		redacted := findings[0].RedactedCopy(100)
+		require.Equal(t, "REDACTED\nREDACTED REDACTED\nREDACTED", redacted.Match.Context)
+		for _, secret := range []string{"IGN_SECRET111", "COMP_SECRET222", "PRIM_SECRET333", "KEPT_SECRET444"} {
+			require.NotContains(t, redacted.Match.Context, secret)
+		}
+	})
+
+	t.Run("allow signature remains unmasked", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "alpha", Regex: `ALPHA_[A-Z0-9]+`},
+			{ID: "beta", Regex: `BETA_[A-Z0-9]+`},
+		}}
+		const input = "ALPHA_ALLOWED # betterleaks:allow\nBETA_SECRET"
+		findings := mustNew(t, cfg, WithMatchContext("2L"), WithRedaction(100)).ScanString(input)
+		require.Len(t, findings, 1)
+		redacted := findings[0].RedactedCopy(100)
+		require.Contains(t, redacted.Match.Context, "ALPHA_ALLOWED")
+		require.NotContains(t, redacted.Match.Context, "BETA_SECRET")
+	})
+}
+
 func TestConfigPathDoesNotControlSDKScanning(t *testing.T) {
 	cfg := &config.Config{Path: "rules.toml", Rules: []config.Rule{{ID: "token", Regex: `TOKEN`}}}
 	for _, exclude := range []bool{false, true} {

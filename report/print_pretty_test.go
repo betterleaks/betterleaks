@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -254,4 +255,58 @@ func TestGitLocalOnlyPresentation(t *testing.T) {
 	require.NoError(t, WritePretty(&out, f, options))
 	require.NotContains(t, out.String(), "local only")
 	require.Contains(t, out.String(), f.Attr("url"))
+}
+
+func TestWritePrettyRedactedMultiLineCaretPointsAtOwnSecret(t *testing.T) {
+	const (
+		clientID = "RFbD56TI2smTyVsGd5Xav0yu"
+		secret   = "45251d310b5dc8c8cdd6b830c2e499"
+	)
+	snippet := "plaid.open(\n  api_key={\n    \"clientId\": \"" + clientID + "\",\n    \"secret\": \"" + secret + "\","
+	for _, percent := range []uint{50, 100} {
+		t.Run(fmt.Sprintf("redact=%d", percent), func(t *testing.T) {
+			findings := []Finding{
+				{
+					RuleID: "plaid-client-id",
+					Match: Match{
+						Full:        snippet[:strings.Index(snippet, ",\n")],
+						Value:       clientID,
+						Line:        snippet[:strings.Index(snippet, "\n    \"secret\"")],
+						ValueOffset: strings.Index(snippet, clientID) + 1,
+					},
+					Location: Location{StartLine: 1, EndLine: 3, StartColumn: 1, EndColumn: 41},
+				},
+				{
+					RuleID: "plaid-secret-key",
+					Match: Match{
+						Full:        snippet[:len(snippet)-1],
+						Value:       secret,
+						Line:        snippet,
+						ValueOffset: strings.Index(snippet, secret) + 1,
+					},
+					Location: Location{StartLine: 1, EndLine: 4, StartColumn: 1, EndColumn: 46},
+				},
+			}
+			RedactSourceText(findings, percent)
+
+			var out bytes.Buffer
+			require.NoError(t, WritePretty(&out, findings[1], PrettyOptions{NoColor: true, Redact: percent}))
+			got := out.String()
+			require.NotContains(t, got, clientID)
+			require.NotContains(t, got, secret)
+
+			maskedSecret := "REDACTED"
+			maskedClient := "REDACTED"
+			if percent < 100 {
+				maskedSecret = MaskSecret(secret, percent)
+				maskedClient = MaskSecret(clientID, percent)
+			}
+			want := "│ 1 │ plaid.open(\n" +
+				"│ 2 │   api_key={\n" +
+				"│ 3 │     \"clientId\": \"" + maskedClient + "\",\n" +
+				"│ 4 │     \"secret\": \"" + maskedSecret + "\",\n" +
+				"│   │                " + strings.Repeat("^", len(maskedSecret)) + "\n"
+			require.Contains(t, got, want)
+		})
+	}
 }
