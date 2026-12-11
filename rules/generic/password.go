@@ -9,6 +9,9 @@ var _ = rulebuilder.Add(genericPassword())
 
 func genericPassword() config.Rule {
 	quotedPassword := `"((?:\\.|[^"\\\r\n]){5,250})"`
+	const terraformDeclaration = `^[ \t]*variable[ \t]+"password"[ \t]*\{`
+	const terraformLines = `(?:[ \t]*\r?\n){1,16}[ \t]*`
+	terraformPasswordRegex := `(?m-i:` + terraformDeclaration + terraformLines + `(?:type[ \t]*=[ \t]*string` + terraformLines + `)?default[ \t]*=[ \t]*` + quotedPassword + `[ \t]*(?:#|//|\r?$))`
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
 	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
@@ -30,7 +33,7 @@ func genericPassword() config.Rule {
 		ID:          "generic-password",
 		Confidence:  "low",
 		Description: "Detected a potential hardcoded password literal, which may expose account credentials.",
-		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + authArgumentRegex + `|` + xmlPasswordRegex + `)`,
+		Regex:       `(?i)(?:` + passwordAssignmentRegex + `|` + authArgumentRegex + `|` + xmlPasswordRegex + `|` + terraformPasswordRegex + `)`,
 		Keywords: []string{
 			"passw", "psw", "_pw", "-pw", ".pw",
 			"login(", "login (",
@@ -173,6 +176,7 @@ let isContextualAlgorithmName = hasNonPlaintextPasswordContext && matchesAny(fin
 let level = (
   (
     isDirectAuthArgument
+    || matchesAny(finding["match"], [` + "`" + terraformDeclaration + "`" + `])
     || (hasAuthContext && hasIdentityFieldContext)
   )
   && !isCommented
