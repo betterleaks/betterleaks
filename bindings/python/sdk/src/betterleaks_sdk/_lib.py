@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import base64
 import contextlib
 import ctypes
 import json
@@ -211,6 +212,19 @@ def _attributes(attributes: Optional[Dict[str, str]]) -> bytes:
 
 class _NativeScannerBacking(_NativeHandle):
     def __init__(self, lib: _NativeLibrary, **options: Any) -> None:
+        key = options.get("fingerprint_key")
+        if key is not None:
+            if not isinstance(key, bytes):
+                raise TypeError("fingerprint_key must be bytes")
+            options["fingerprint_key"] = base64.b64encode(key).decode("ascii")
+        for name in ("allow_signatures", "ignored_fingerprints"):
+            values = options.get(name)
+            if values is not None:
+                if isinstance(values, (str, bytes)):
+                    raise TypeError(f"{name} must be a sequence of strings")
+                options[name] = list(values)
+                if not all(isinstance(v, str) for v in options[name]):
+                    raise TypeError(f"{name} must be a sequence of strings")
         super().__init__(lib, **options)
         self._scans: Set[int] = set()
 

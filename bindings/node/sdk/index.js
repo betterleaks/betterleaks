@@ -38,6 +38,12 @@ function parseOptions(options, allowed, name) {
     if (!Object.hasOwn(allowed, key)) throw new TypeError(`Unknown ${name} option: ${key}`);
     if (value === undefined) continue;
     const type = allowed[key];
+    if (type === "bytes") {
+      if (!(value instanceof Uint8Array)) throw new TypeError(`${key} must be a Uint8Array`);
+      if (value.byteLength > (8 << 20)) throw new RangeError("Options exceed 8 MiB");
+      config.fingerprint_key = Buffer.from(value).toString("base64");
+      continue;
+    }
     if (type === "strings") {
       if (!Array.isArray(value) || value.some(item => typeof item !== "string")) {
         throw new TypeError(`${key} must be an array of strings`);
@@ -72,7 +78,11 @@ exports.scanFile = async function scanFile(path) {
 };
 
 exports.createScanner = async function createScanner(options = {}) {
-  const config = parseOptions(options, { ...commonOptions, maxFindings: "integer", redact: "boolean" }, "scanner");
+  const config = parseOptions(options, {
+    ...commonOptions, maxFindings: "integer", redact: "boolean",
+    minimumConfidence: "string", matchContext: "string", allowSignatures: "strings",
+    ignoredFingerprints: "strings", fingerprintKey: "bytes",
+  }, "scanner");
   const scanner = await native().createScanner(JSON.stringify(config));
   return {
     async scanText(text, attributes) {

@@ -116,6 +116,11 @@ class Scanner:
         max_input_bytes: Optional[int] = None,
         max_findings: Optional[int] = None,
         redact: bool = False,
+        minimum_confidence: Optional[str] = None,
+        match_context: Optional[str] = None,
+        allow_signatures: Optional[Sequence[str]] = None,
+        ignored_fingerprints: Optional[Sequence[str]] = None,
+        fingerprint_key: Optional[bytes] = None,
     ) -> None:
         self._backing = create_backing(
             config_path=config_path,
@@ -125,6 +130,11 @@ class Scanner:
             max_input_bytes=max_input_bytes,
             max_findings=max_findings,
             redact=redact,
+            minimum_confidence=minimum_confidence,
+            match_context=match_context,
+            allow_signatures=allow_signatures,
+            ignored_fingerprints=ignored_fingerprints,
+            fingerprint_key=fingerprint_key,
         )
 
     def scan_string(
@@ -316,6 +326,11 @@ def create_scanner(
     max_input_bytes: Optional[int] = None,
     max_findings: Optional[int] = None,
     redact: bool = False,
+    minimum_confidence: Optional[str] = None,
+    match_context: Optional[str] = None,
+    allow_signatures: Optional[Sequence[str]] = None,
+    ignored_fingerprints: Optional[Sequence[str]] = None,
+    fingerprint_key: Optional[bytes] = None,
 ) -> Scanner:
     """Create a configured reusable Betterleaks scanner."""
     return Scanner(
@@ -326,6 +341,11 @@ def create_scanner(
         max_input_bytes=max_input_bytes,
         max_findings=max_findings,
         redact=redact,
+        minimum_confidence=minimum_confidence,
+        match_context=match_context,
+        allow_signatures=allow_signatures,
+        ignored_fingerprints=ignored_fingerprints,
+        fingerprint_key=fingerprint_key,
     )
 
 

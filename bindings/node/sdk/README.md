@@ -104,6 +104,13 @@ change an earlier callback. Fingerprints remain available. Treat other metadata
 and errors as sensitive. Native failures expose `error.status`
 (1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
 
+## Scanner controls
+
+- `minimumConfidence` filters classified findings by `low`, `medium` or `high`. Unclassified findings remain visible.
+- `matchContext` requests surrounding text in `match.context` using CLI syntax such as `2L` or `60C`. Context may contain sensitive data and is off by default.
+- `allowSignatures` replaces inline allow markers. Pass `[]` to disable them.
+- `ignoredFingerprints` suppresses matching value fingerprints across locations. A nonempty `fingerprintKey` (`Uint8Array`) selects HMAC-SHA-256. Use a stable private key and ignore entries generated with that key. Plain and keyed fingerprints cannot be mixed.
+
 ## Scan local sources
 
 ```js

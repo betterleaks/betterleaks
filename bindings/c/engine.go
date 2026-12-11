@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -62,8 +64,13 @@ type engineOptions struct {
 
 type scannerOptions struct {
 	engineOptions
-	Redact      bool `json:"redact"`
-	MaxFindings int  `json:"max_findings"`
+	MinimumConfidence   string   `json:"minimum_confidence"`
+	MatchContext        string   `json:"match_context"`
+	AllowSignatures     []string `json:"allow_signatures"`
+	IgnoredFingerprints []string `json:"ignored_fingerprints"`
+	FingerprintKey      *string  `json:"fingerprint_key"`
+	Redact              bool     `json:"redact"`
+	MaxFindings         int      `json:"max_findings"`
 }
 
 type nativeScanner struct {
@@ -142,8 +149,37 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
-	scanner, err := scan.New(cfg, scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata())
+	opts := []scan.Option{
+		scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
+		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
+		scan.WithMinimumConfidence(options.MinimumConfidence),
+	}
+	if options.MatchContext != "" {
+		opts = append(opts, scan.WithMatchContext(options.MatchContext))
+	}
+	// An explicit empty list disables the default inline markers.
+	if options.AllowSignatures != nil {
+		opts = append(opts, scan.WithAllowSignatures(options.AllowSignatures...))
+	}
+	if options.FingerprintKey != nil {
+		key, err := base64.StdEncoding.Strict().DecodeString(*options.FingerprintKey)
+		if err != nil || len(key) == 0 {
+			return nil, failure(statusInvalid, "fingerprint_key must encode a nonempty key in base64")
+		}
+		opts = append(opts, scan.WithFingerprintKey(key))
+	}
+	if len(options.IgnoredFingerprints) > 0 {
+		hashes := make([]fingerprint.Hash, len(options.IgnoredFingerprints))
+		for i, value := range options.IgnoredFingerprints {
+			hash, err := fingerprint.Parse(value)
+			if err != nil {
+				return nil, &apiError{statusInvalid, fmt.Errorf("invalid ignored_fingerprints entry at index %d", i)}
+			}
+			hashes[i] = hash
+		}
+		opts = append(opts, scan.WithIgnoredFingerprints(hashes...))
+	}
+	scanner, err := scan.New(cfg, opts...)
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
