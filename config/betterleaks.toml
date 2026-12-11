@@ -941,6 +941,13 @@ description = "Detected an AssemblyAI API Key, which may expose speech-to-text s
 regex = '''(?i)(?:assemblyai)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
 keywords = ["assemblyai"]
+validate = '''
+let r = http.get("https://api.assemblyai.com/v2/transcript/00000000-0000-0000-0000-000000000000", {"Authorization": finding["secret"]});
+(r.status in [409] && (string(r.json?.error ?? "") contains "disabled or deleted")) ? {"result": "revoked"} :
+(r.status in [400] && (string(r.json?.error ?? "") contains "transcript id not found")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
