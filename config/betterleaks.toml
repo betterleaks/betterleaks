@@ -3908,9 +3908,15 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "finnhub-access-token"
 description = "Found a Finnhub Access Token, risking unauthorized access to financial market data and analytics."
-regex = '''(?i)(?:finnhub)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)(?:finnhub)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:[a-z0-9]{20}|[a-z0-9]{40}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["finnhub"]
+validate = '''
+let r = http.get("https://finnhub.io/api/v1/stock/market-status?" + "exchange=US", {"X-Finnhub-Token": finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 '''
