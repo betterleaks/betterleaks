@@ -5825,8 +5825,63 @@ description = "Detected a Greptile API Key, which may expose AI-powered code sea
 regex = '''(?i)(?:(?i:(?:greptile)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:greptile)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:greptile)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:greptile)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:greptile)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-zA-Z0-9+/]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["greptile"]
+validate = '''
+let r = http.get("https://api.greptile.com/v1/whoami", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# greptile-api-key-prefixed
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "greptile-api-key-prefixed"
+description = "Detected a Greptile API Key, which may expose AI-powered code search and analysis services to unauthorized access."
+regex = '''\b(gak_[A-Za-z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["gak_"]
+validate = '''
+let r = http.get("https://api.greptile.com/v1/whoami", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
+filter = '''
+entropy(finding["secret"]) <= 0.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
