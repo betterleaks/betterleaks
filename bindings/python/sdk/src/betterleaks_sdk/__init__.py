@@ -4,7 +4,8 @@ High-performance in-process secret and credential detection powered by Go (bindi
 """
 
 import os
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from io import StringIO
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 from betterleaks_sdk._lib import (
     _NativeRedactorBacking,
@@ -38,6 +39,7 @@ __all__ = [
     "Redactor",
     "create_redactor",
     "redact_string",
+    "redact_lines",
     "__version__",
     "create_scanner",
     "scan_file",
@@ -427,6 +429,42 @@ def scan_file(file_path: str, config_path: Optional[str] = None) -> List[Finding
     return [Finding.from_dict(item) for item in resp["findings"]]
 
 
+def _redact_lines(
+    backing: _NativeRedactorBacking,
+    chunks: Iterable[str],
+    attributes: Optional[Dict[str, str]],
+) -> Iterator[str]:
+    # The extra byte allows a CRLF separator split between input chunks.
+    limit = backing.max_input_bytes
+    pending = StringIO()
+    size = 0
+    for chunk in chunks:
+        if not isinstance(chunk, str):
+            raise TypeError("expected text chunks")
+        start = 0
+        while start < len(chunk):
+            newline = chunk.find("\n", start)
+            end = len(chunk) if newline == -1 else newline
+            if end - start > limit + 1 - size:
+                raise BetterleaksError("line exceeds max_input_bytes", 4)
+            part = chunk[start:end]
+            size += len(part.encode("utf-8"))
+            if size > limit + 1 or (size > limit and part and not part.endswith("\r")):
+                raise BetterleaksError("line exceeds max_input_bytes", 4)
+            pending.write(part)
+            if newline == -1:
+                break
+            line = pending.getvalue()
+            pending = StringIO()
+            size = 0
+            start = newline + 1
+            crlf = line.endswith("\r")
+            safe = backing.redact_string(line[:-1] if crlf else line, attributes)
+            yield safe + ("\r\n" if crlf else "\n")
+    if size:
+        yield backing.redact_string(pending.getvalue(), attributes)
+
+
 class Redactor:
     """Redact complete messages with one reusable ruleset."""
 
@@ -460,6 +498,12 @@ class Redactor:
     def close(self) -> None:
         self._backing.close()
 
+    def redact_lines(
+        self, chunks: Iterable[str], *, attributes: Optional[Dict[str, str]] = None
+    ) -> Iterator[str]:
+        """Redact LF/CRLF records lazily. Matches and numbering are per line."""
+        return _redact_lines(self._backing, chunks, attributes)
+
     def __enter__(self) -> "Redactor":
         return self
 
@@ -473,6 +517,13 @@ create_redactor = Redactor
 def redact_string(content: str, *, attributes: Optional[Dict[str, str]] = None) -> str:
     """Redact a complete message with the built-in rules and [REDACTED]."""
     return default_redactor().redact_string(content, attributes)
+
+
+def redact_lines(
+    chunks: Iterable[str], *, attributes: Optional[Dict[str, str]] = None
+) -> Iterator[str]:
+    """Redact LF/CRLF records with the default redactor."""
+    return _redact_lines(default_redactor(), chunks, attributes)
 
 
 def scan_git(

@@ -102,10 +102,73 @@ exports.createScanner = async function createScanner(options = {}) {
   };
 };
 
+// Convert text in bounded slices and join surrogate pairs split across chunks.
+// Byte streams can split a UTF-8 sequence anywhere. Decode only complete lines.
+async function* utf8Chunks(source) {
+  let high = "";
+  for await (const chunk of source) {
+    if (chunk instanceof Uint8Array) {
+      if (high) throw new TypeError("Incomplete Unicode before byte input");
+      yield Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      continue;
+    }
+    if (typeof chunk !== "string") throw new TypeError("Expected text or UTF-8 byte chunks");
+    for (let i = 0; i < chunk.length; i += 65536) {
+      let text = high + chunk.slice(i, i + 65536);
+      high = "";
+      const last = text.charCodeAt(text.length - 1);
+      if (last >= 0xd800 && last <= 0xdbff) {
+        high = text.slice(-1);
+        text = text.slice(0, -1);
+      }
+      if (/[\uD800-\uDFFF]/u.test(text)) throw new TypeError("Invalid Unicode input");
+      yield Buffer.from(text);
+    }
+  }
+  if (high) throw new TypeError("Incomplete Unicode input");
+}
+
+async function* lineRecords(source, limit, redact) {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let line = Buffer.alloc(0), size = 0;
+  for await (const chunk of utf8Chunks(source)) {
+    let start = 0;
+    while (start < chunk.length) {
+      const lf = chunk.indexOf(10, start);
+      const end = lf < 0 ? chunk.length : lf;
+      const length = size + end - start;
+      // Permit a trailing CR at the limit until the next chunk arrives.
+      if (length > limit + 1 || (length > limit && end > start && chunk[end - 1] !== 13)) {
+        throw Object.assign(new RangeError("Line exceeds max_input_bytes"), { status: 4 });
+      }
+      if (line.length < length) {
+        const next = Buffer.alloc(Math.min(limit + 1, Math.max(256, length, 2 * line.length)));
+        line.copy(next, 0, 0, size);
+        line = next;
+      }
+      chunk.copy(line, size, start, end);
+      size = length;
+      if (lf < 0) break;
+      const crlf = size > 0 && line[size - 1] === 13;
+      const text = decoder.decode(line.subarray(0, crlf ? size - 1 : size));
+      yield (await redact(text)) + (crlf ? "\r\n" : "\n");
+      size = 0;
+      start = lf + 1;
+    }
+  }
+  if (size) yield await redact(decoder.decode(line.subarray(0, size)));
+}
+
 exports.createRedactor = async function createRedactor(options = {}) {
   const config = parseOptions(options, { ...commonOptions, replacement: "string", minimumConfidence: "string" }, "redactor");
   const redactor = await native().createRedactor(JSON.stringify(config));
+  function redactLines(input, attributes) {
+    const attrs = attributesJSON(attributes);
+    return lineRecords(input, config.max_input_bytes ?? (8 << 20), text => redactor.redactText(text, attrs));
+  }
   return {
+    redactLines,
+    createTransform(attributes) { return source => redactLines(source, attributes); },
     async redactText(text, attributes) { return redactor.redactText(text, attributesJSON(attributes)); },
     close() { redactor.close(); },
   };
@@ -115,6 +178,11 @@ let defaultRedactor;
 exports.redactText = async function redactText(text, attributes) {
   defaultRedactor ??= exports.createRedactor();
   return (await defaultRedactor).redactText(text, attributes);
+};
+
+exports.redactLines = async function* redactLines(input, attributes) {
+  defaultRedactor ??= exports.createRedactor();
+  yield* (await defaultRedactor).redactLines(input, attributes);
 };
 
 const sourceOptions = {

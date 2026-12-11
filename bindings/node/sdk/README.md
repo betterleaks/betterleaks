@@ -104,6 +104,30 @@ change an earlier callback. Fingerprints remain available. Treat other metadata
 and errors as sensitive. Native failures expose `error.status`
 (1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
 
+## Redact line-oriented streams
+
+Use `redactLines(input)` on the module or on a redactor. Supply an iterable
+or async iterable of strings or UTF-8 byte chunks. For Node pipelines,
+`createTransform()` returns an async generator function.
+
+```js
+import { pipeline } from "node:stream/promises";
+import { createRedactor } from "@betterleaks/sdk";
+
+const redactor = await createRedactor();
+try {
+  await pipeline(process.stdin, redactor.createTransform(), process.stdout);
+} finally {
+  redactor.close();
+}
+```
+
+The iterator joins split records, preserves LF and CRLF, and emits a final
+unterminated line. Each line is a separate message. Numbering and byte limits
+restart per line, excluding its separator. An error stops output, though
+previous lines may already have been delivered. Use the complete-message
+API for secrets that can span lines. Keep the redactor open while iterating.
+
 ## Scanner controls
 
 - `minimumConfidence` filters classified findings by `low`, `medium` or `high`. Unclassified findings remain visible.
