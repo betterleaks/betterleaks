@@ -88,6 +88,17 @@ type extendConfig struct {
 }
 
 func ParseTOML(data []byte, path string, options ...LoadOption) (*Config, error) {
+	cfg, err := parseTOML(data, path, options)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func parseTOML(data []byte, path string, options []LoadOption) (*Config, error) {
 	loadOptions := resolveLoadOptions(options)
 	rc := rawConfig{Config: Config{Path: path}, logger: loadOptions.logger}
 	if err := rc.decode(data); err != nil {
@@ -111,9 +122,6 @@ func ParseTOML(data []byte, path string, options ...LoadOption) (*Config, error)
 		if rule.Tags == nil {
 			rule.Tags = []string{}
 		}
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
 	}
 	return &cfg, nil
 }
@@ -147,8 +155,11 @@ func LoadFile(path string, options ...LoadOption) (*Config, error) {
 	return ParseTOML(data, path, options...)
 }
 
+// Default returns the embedded configuration. Tests validate it, and New
+// validates any configuration it is given, so Default does not parse every
+// pattern a second time.
 func Default(options ...LoadOption) (*Config, error) {
-	return ParseTOMLString(defaultConfig, "", options...)
+	return parseTOML([]byte(defaultConfig), "", options)
 }
 
 func validateMinVersion(logger *slog.Logger, minVersion, configPath string) error {

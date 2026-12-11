@@ -1052,10 +1052,7 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			if compiled.span == nil {
 				compiled.literalGuard = inferLiteralGuard(parsed)
 			}
-			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
-			}
+			compiled.regex = blregexp.CompileParsed(rule.Regex, parsed, engine)
 		}
 		if rule.Path != "" {
 			var err error

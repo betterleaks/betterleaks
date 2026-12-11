@@ -311,6 +311,13 @@ func TestLoadConfigFixtures(t *testing.T) {
 	}
 }
 
+// Default skips validation because this test covers the embedded configuration.
+func TestDefaultConfigValidates(t *testing.T) {
+	cfg, err := Default()
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
+}
+
 func TestDefaultConfigExpressionsCompileWithExpr(t *testing.T) {
 	cfg, err := Default()
 	require.NoError(t, err)
