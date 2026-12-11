@@ -75,6 +75,20 @@ def test_local_git(tmp_path):
         report = scanner.scan_git_report(tmp_path, strict=False)
         assert report["summary"]["warnings"] >= 1
 
+    file.write_text("INLINE_LOOSEY\n")
+    git("hash-object", "-w", "settings.env")
+    git("notes", "add", "-m", "INLINE_NOTEST")
+    for kind in ("objects", "unreachable-objects", "notes"):
+        selection = {"include": [kind], "exclude": ["history"]}
+        with sdk.Scanner(config_toml=RULE, max_input_bytes=14) as scanner:
+            assert scanner.scan_git(tmp_path, **selection)
+        with sdk.Scanner(config_toml=RULE, max_input_bytes=13) as scanner:
+            with pytest.raises(sdk.BetterleaksError, match="incomplete"):
+                scanner.scan_git(tmp_path, **selection)
+            report = scanner.scan_git_report(tmp_path, strict=False, **selection)
+            assert not report["findings"]
+            assert report["summary"]["warnings"] >= 1
+
 
 def test_stream_directory(tmp_path):
     (tmp_path / "sub").mkdir()
@@ -100,3 +114,14 @@ def test_stream_directory(tmp_path):
     with sdk.Scanner(config_toml=RULE, max_findings=1) as scanner:
         with pytest.raises(sdk.BetterleaksError, match="max_findings"):
             scanner.scan_directory(tmp_path)
+
+
+def test_stream_masks_shared_path(tmp_path):
+    path = tmp_path / "INLINE_SECOND.env"
+    path.write_text("INLINE_FIRSTA INLINE_SECOND\n")
+    with sdk.Scanner(config_toml=RULE, redact=True) as scanner:
+        seen = []
+        scanner.scan_directory_report(tmp_path, on_finding=seen.append)
+        assert len(seen) == 2
+        for finding in seen:
+            assert finding.file == str(tmp_path / "REDACTED.env")

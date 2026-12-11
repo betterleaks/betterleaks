@@ -143,7 +143,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 		return nil, &apiError{statusConfig, err}
 	}
 	scanner, err := scan.New(cfg, scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask))
+		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata())
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}

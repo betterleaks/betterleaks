@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/betterleaks/betterleaks/v2/sources"
 )
 
 func TestSourceOptions(t *testing.T) {
@@ -86,5 +89,51 @@ func TestSourceStopWithBlockedProducer(t *testing.T) {
 				t.Fatal("producer did not stop")
 			}
 		}
+	}
+}
+
+func TestCursorCountsWholeResponses(t *testing.T) {
+	s := scannerForTest(t, testConfig, nil)
+	run := func(limit int) (int, error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := &cursor{ctx: ctx, cancel: cancel, findings: make(chan []byte, 1)}
+		src := &sources.Reader{Content: strings.NewReader(testToken + " " + testToken)}
+		go c.run(s, src, true, new(warnings), limit)
+		total := 0
+		for {
+			data, err := c.next()
+			if err != nil {
+				return total, err
+			}
+			total += len(data)
+			var chunk struct {
+				Summary  *scanSummary      `json:"summary"`
+				Findings []json.RawMessage `json:"findings"`
+			}
+			if err := json.Unmarshal(data, &chunk); err != nil {
+				t.Fatal(err)
+			}
+			if chunk.Summary != nil {
+				if chunk.Summary.Findings != 2 {
+					t.Fatalf("got %d findings", chunk.Summary.Findings)
+				}
+				return total, nil
+			}
+			if len(chunk.Findings) != 1 {
+				t.Fatalf("unexpected chunk: %s", data)
+			}
+		}
+	}
+	size, err := run(maxResultBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := run(size); err != nil || n != size {
+		t.Fatalf("exact boundary: %d bytes, %v", n, err)
+	}
+	var api *apiError
+	if n, err := run(size - 1); !errors.As(err, &api) || api.status != statusLimit || n > size-1 {
+		t.Fatalf("over boundary: %d bytes, %v", n, err)
 	}
 }

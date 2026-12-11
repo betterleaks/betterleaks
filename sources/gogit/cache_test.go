@@ -143,7 +143,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	to := &storedObject{id: gitobj.NewHash(strings.Repeat("2", 40)), kind: gitobj.BlobObject, raw: "first\nTOKEN\nlast\n"}
 	objects.Put(from)
 	objects.Put(to)
-	w := worker{source: &Source{}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}, maxBlob: 1 << 20}
+	w := worker{source: &Source{MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
 	change := &gitobj.Change{
 		From: gitobj.ChangeEntry{Name: "old.txt", TreeEntry: gitobj.TreeEntry{Hash: from.id, Mode: filemode.Regular}},
 		To:   gitobj.ChangeEntry{Name: "new.txt", TreeEntry: gitobj.TreeEntry{Hash: to.id, Mode: filemode.Regular}},
@@ -192,7 +192,7 @@ func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
 	objects := newObjectCache(1 << 20)
 	to := &storedObject{id: gitobj.NewHash(strings.Repeat("2", 40)), kind: gitobj.BlobObject, raw: archive.String()}
 	objects.Put(to)
-	w := worker{source: &Source{MaxArchiveDepth: 1}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}, maxBlob: 1 << 20}
+	w := worker{source: &Source{MaxArchiveDepth: 1, MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
 	change := &gitobj.Change{
 		From: gitobj.ChangeEntry{Name: "archive.zip", TreeEntry: gitobj.TreeEntry{Hash: gitobj.NewHash(strings.Repeat("1", 40)), Mode: filemode.Regular}},
 		To:   gitobj.ChangeEntry{Name: "archive.zip", TreeEntry: gitobj.TreeEntry{Hash: to.id, Mode: filemode.Regular}},

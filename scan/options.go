@@ -32,6 +32,7 @@ type scannerOptions struct {
 	fingerprintKey      []byte
 	precompile          bool
 	redact              uint
+	redactMetadata      bool
 	logger              *slog.Logger
 }
 
@@ -149,6 +150,15 @@ func WithRedaction(percent uint) Option {
 			return fmt.Errorf("redaction percent %d exceeds 100", percent)
 		}
 		options.redact = percent
+		return nil
+	}}
+}
+
+// WithRedactedMetadata extends WithRedaction to shared source attributes and
+// paths before findings from a fragment are delivered to the handler.
+func WithRedactedMetadata() Option {
+	return Option{apply: func(options *scannerOptions) error {
+		options.redactMetadata = true
 		return nil
 	}}
 }

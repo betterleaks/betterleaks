@@ -134,6 +134,7 @@ if (process.platform === "win32") {
   await assert.rejects(masked.scanText("INLINE_ABCDEF INLINE_ABCDEF"), { status: 4 });
   await assert.rejects(masked.scanText("é".repeat(33)), { status: 4 });
   await assert.rejects(masked.scanText("a", { path: 1 }), TypeError);
+  await assert.rejects(masked.scanGitDiff("é".repeat(33)), { name: "RangeError", status: 4 });
   const reused = await masked.scanText("INLINE_ABCDEF", { path: "inline.env" });
   assert.equal(reused.summary.findings, 1);
   masked.close();

@@ -56,6 +56,10 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 		if obj.Type() != gitobj.BlobObject {
 			return nil
 		}
+		if err := s.checkBlobSize(id, obj.Size()); err != nil {
+			s.skip(err, "object %s", id)
+			return nil
+		}
 		reader, err := obj.Reader()
 		if err != nil {
 			return err

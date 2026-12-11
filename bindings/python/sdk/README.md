@@ -80,6 +80,8 @@ Redaction fails with status 4 if a call exceeds 100,000 regex matches across
 rules and decoding passes or produces more than 64 MiB of output.
 
 Scanner option `redact=True` masks detected credentials in findings before serialization.
+For streaming sources, metadata masking covers credentials found in the same
+input fragment. A later fragment cannot change an earlier callback.
 Fingerprints remain available. Treat other metadata and errors as sensitive.
 A scanner defaults to zero decoding passes, 8 MiB per input and 10,000 findings.
 The maximum input is 64 MiB. Native errors expose `BetterleaksError.status`
