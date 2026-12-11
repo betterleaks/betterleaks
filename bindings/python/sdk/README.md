@@ -56,3 +56,33 @@ Use `scanner.scan_string_report(text)` or `scanner.scan_file_report(path)` to ob
 ## License
 
 MIT License. See [LICENSE](https://github.com/betterleaks/betterleaks/blob/main/LICENSE) for details.
+
+## Redact complete messages
+
+```python
+from betterleaks_sdk import create_redactor, create_scanner, redact_string
+
+safe = redact_string(message)
+with create_redactor(replacement="[SECRET_{n}]") as r:
+    safe = r.redact_string(message, attributes={"path": "session.txt"})
+
+with create_scanner(redact=True) as scanner:
+    report = scanner.scan_string_report(message)
+```
+
+A redactor returns only text. Each call assigns the same number to repeated values.
+The default replacement is `[REDACTED]` and an empty replacement removes the value.
+Redaction ignores inline allow markers and defaults to five decoding passes.
+Use `max_decode_depth=0` to disable decoding. You can supply `config_path`,
+`config_toml`, `workers`, `max_input_bytes` and `minimum_confidence`.
+Inputs excluded by a prefilter pass through unchanged.
+Redaction fails with status 4 if a call exceeds 100,000 regex matches across
+rules and decoding passes or produces more than 64 MiB of output.
+
+Scanner option `redact=True` masks detected credentials in findings before serialization.
+Fingerprints remain available. Treat other metadata and errors as sensitive.
+A scanner defaults to zero decoding passes, 8 MiB per input and 10,000 findings.
+The maximum input is 64 MiB. Native errors expose `BetterleaksError.status`
+(1 invalid argument, 2 configuration, 3 scan, 4 limit, 5 internal).
+Scanners and redactors support concurrent calls. Closing rejects new work
+and allows active calls to finish.

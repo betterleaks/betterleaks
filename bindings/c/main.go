@@ -64,8 +64,30 @@ func recoverCall(status *C.int32_t, outError *C.bl_buffer) {
 //export bl_abi_version
 func bl_abi_version() C.uint32_t { return abiVersion }
 
+//export bl_max_input_bytes
+func bl_max_input_bytes(handle C.uint64_t) C.size_t {
+	handles.RLock()
+	defer handles.RUnlock()
+	if s := scanners[uint64(handle)]; s != nil {
+		return C.size_t(s.inputLimit())
+	}
+	if r := redactors[uint64(handle)]; r != nil {
+		return C.size_t(r.inputLimit())
+	}
+	return 0
+}
+
 //export bl_scanner_new
 func bl_scanner_new(options *C.uint8_t, optionsLen C.size_t, outScanner *C.uint64_t, outError *C.bl_buffer) (status C.int32_t) {
+	return createHandle(options, optionsLen, outScanner, outError, newScanner, scanners)
+}
+
+//export bl_redactor_new
+func bl_redactor_new(options *C.uint8_t, optionsLen C.size_t, outHandle *C.uint64_t, outError *C.bl_buffer) C.int32_t {
+	return createHandle(options, optionsLen, outHandle, outError, newRedactor, redactors)
+}
+
+func createHandle[T any](options *C.uint8_t, optionsLen C.size_t, outScanner *C.uint64_t, outError *C.bl_buffer, create func([]byte) (T, error), registry registry[T]) (status C.int32_t) {
 	if outScanner == nil || outError == nil {
 		return C.BL_INVALID_ARGUMENT
 	}
@@ -75,11 +97,11 @@ func bl_scanner_new(options *C.uint8_t, optionsLen C.size_t, outScanner *C.uint6
 	if err != nil {
 		return writeError(outError, err)
 	}
-	scanner, err := newScanner(data)
+	scanner, err := create(data)
 	if err != nil {
 		return writeError(outError, err)
 	}
-	handle, err := registerScanner(scanner)
+	handle, err := registry.add(scanner)
 	if err != nil {
 		return writeError(outError, err)
 	}
@@ -90,16 +112,32 @@ func bl_scanner_new(options *C.uint8_t, optionsLen C.size_t, outScanner *C.uint6
 //export bl_scanner_scan
 func bl_scanner_scan(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
 	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer) (status C.int32_t) {
+	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, scanners)
+}
+
+//export bl_redactor_redact
+func bl_redactor_redact(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
+	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer) C.int32_t {
+	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, redactors)
+}
+
+type textEngine interface {
+	inputLimit() int
+	process([]byte, []byte) ([]byte, error)
+}
+
+func runText[T textEngine](handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
+	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer, registry registry[T]) (status C.int32_t) {
 	if outResult == nil || outError == nil || outResult == outError {
 		return C.BL_INVALID_ARGUMENT
 	}
 	*outResult, *outError = C.bl_buffer{}, C.bl_buffer{}
 	defer recoverCall(&status, outError)
-	scanner, err := lookupScanner(uint64(handle))
+	scanner, err := registry.get(uint64(handle))
 	if err != nil {
 		return writeError(outError, err)
 	}
-	data, err := copyInput(input, inputLen, scanner.maxInputBytes)
+	data, err := copyInput(input, inputLen, scanner.inputLimit())
 	if err != nil {
 		return writeError(outError, err)
 	}
@@ -107,7 +145,7 @@ func bl_scanner_scan(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
 	if err != nil {
 		return writeError(outError, err)
 	}
-	encoded, err := scanner.scan(data, attrs)
+	encoded, err := scanner.process(data, attrs)
 	if err != nil {
 		return writeError(outError, err)
 	}
@@ -123,7 +161,7 @@ func bl_scanner_scan_file(handle C.uint64_t, path *C.uint8_t, pathLen C.size_t,
 	}
 	*outResult, *outError = C.bl_buffer{}, C.bl_buffer{}
 	defer recoverCall(&status, outError)
-	scanner, err := lookupScanner(uint64(handle))
+	scanner, err := scanners.get(uint64(handle))
 	if err != nil {
 		return writeError(outError, err)
 	}
@@ -144,7 +182,15 @@ func bl_scanner_scan_file(handle C.uint64_t, path *C.uint8_t, pathLen C.size_t,
 
 //export bl_scanner_free
 func bl_scanner_free(handle C.uint64_t) C.int32_t {
-	if !deleteScanner(uint64(handle)) {
+	if scanners.remove(uint64(handle)) == nil {
+		return C.BL_INVALID_ARGUMENT
+	}
+	return C.BL_OK
+}
+
+//export bl_redactor_free
+func bl_redactor_free(handle C.uint64_t) C.int32_t {
+	if redactors.remove(uint64(handle)) == nil {
 		return C.BL_INVALID_ARGUMENT
 	}
 	return C.BL_OK

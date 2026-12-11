@@ -49,7 +49,7 @@ func scannerForTest(t *testing.T, cfg string, extra map[string]any) *nativeScann
 func TestMatchesGoSDK(t *testing.T) {
 	input := "é\x00TOKEN=" + testToken + "\n"
 	native := scannerForTest(t, testConfig, nil)
-	encoded, err := native.scan([]byte(input), []byte(`{"path":"config.env"}`))
+	encoded, err := native.process([]byte(input), []byte(`{"path":"config.env"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,21 +123,21 @@ func TestLimitsAndErrors(t *testing.T) {
 		{nil, []byte(`[]`), statusInvalid},
 		{nil, []byte(`{"path":3}`), statusInvalid},
 	} {
-		result, err := s.scan(tc.input, tc.attrs)
+		result, err := s.process(tc.input, tc.attrs)
 		var api *apiError
 		if result != nil || !errors.As(err, &api) || api.status != tc.status {
 			t.Fatalf("expected no partial result and status %d, got %s, %v", tc.status, result, err)
 		}
 	}
 	// Limit errors must not poison reuse of the same scanner.
-	if _, err := s.scan([]byte(testToken), nil); err != nil {
+	if _, err := s.process([]byte(testToken), nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPrefilterAndHandleLifetime(t *testing.T) {
 	s := scannerForTest(t, "prefilter = '''attributes[\"path\"] == \"ignored.env\"'''\n"+testConfig, nil)
-	encoded, err := s.scan([]byte(testToken), []byte(`{"path":"ignored.env"}`))
+	encoded, err := s.process([]byte(testToken), []byte(`{"path":"ignored.env"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,42 +148,42 @@ func TestPrefilterAndHandleLifetime(t *testing.T) {
 	if len(response.Findings) != 0 || response.Summary.BytesInspected != 0 {
 		t.Fatal("source prefilter was not applied")
 	}
-	handle, err := registerScanner(s)
+	handle, err := scanners.add(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	retained, err := lookupScanner(handle)
+	retained, err := scanners.get(handle)
 	if err != nil || retained != s {
 		t.Fatal("registered scanner cannot be retrieved")
 	}
-	if !deleteScanner(handle) || deleteScanner(handle) {
+	if scanners.remove(handle) == nil || scanners.remove(handle) != nil {
 		t.Fatal("handle deletion must succeed exactly once")
 	}
-	if _, err := lookupScanner(handle); err == nil {
+	if _, err := scanners.get(handle); err == nil {
 		t.Fatal("deleted handle remains accessible")
 	}
-	if _, err := retained.scan([]byte(testToken), []byte(`{"path":"included.env"}`)); err != nil {
+	if _, err := retained.process([]byte(testToken), []byte(`{"path":"included.env"}`)); err != nil {
 		t.Fatalf("in-flight reference invalidated by deletion: %v", err)
 	}
 }
 
 func TestConcurrentScans(t *testing.T) {
 	s := scannerForTest(t, testConfig, nil)
-	handle, err := registerScanner(s)
+	handle, err := scanners.add(s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { deleteScanner(handle) })
+	t.Cleanup(func() { scanners.remove(handle) })
 	var group sync.WaitGroup
 	for range 8 {
 		group.Go(func() {
 			for range 25 {
-				scanner, err := lookupScanner(handle)
+				scanner, err := scanners.get(handle)
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				if _, err := scanner.scan([]byte(testToken), nil); err != nil {
+				if _, err := scanner.process([]byte(testToken), nil); err != nil {
 					t.Error(err)
 					return
 				}
@@ -200,7 +200,7 @@ func TestScanFileUsesFilesystemSource(t *testing.T) {
 	if err := os.WriteFile(cfgPath, []byte(testConfig+"\npath = 'config[.]env$'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	configJSON, err := json.Marshal(scannerOptions{ConfigPath: cfgPath, MaxInputBytes: len(testToken), MaxFindings: 1})
+	configJSON, err := json.Marshal(scannerOptions{engineOptions: engineOptions{ConfigPath: cfgPath, MaxInputBytes: len(testToken)}, MaxFindings: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,5 +234,81 @@ func TestScanFileUsesFilesystemSource(t *testing.T) {
 		if result != nil || !errors.As(err, &api) || api.status != tc.status {
 			t.Fatalf("scanFile(%q) returned %s, %v", tc.path, result, err)
 		}
+	}
+}
+
+func TestNativeRedactor(t *testing.T) {
+	options, err := json.Marshal(map[string]any{
+		"config_toml": "prefilter = '''attributes[\"path\"] == \"skip.env\"'''\n" + testConfig,
+		"replacement": "secret-{n}", "max_input_bytes": len(testToken),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := newRedactor(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ attrs, want string }{
+		{`{"path":"skip.env"}`, testToken}, {`{"path":"keep.env"}`, "secret-1"},
+	} {
+		got, err := r.process([]byte(testToken), []byte(tc.attrs))
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+	for _, input := range [][]byte{{0xff}, []byte(testToken + "x")} {
+		if out, err := r.process(input, nil); out != nil || err == nil {
+			t.Fatal("invalid input did not fail")
+		}
+	}
+}
+
+func TestReportMasksSharedMetadataAcrossFragments(t *testing.T) {
+	other := "example_abcdef0123456789abcdef0123456789"
+	input := []byte(testToken + "\n" + strings.Repeat("abc\n", 65536) + other + "\n")
+	attrs, err := json.Marshal(map[string]string{"path": other, testToken: "value=" + other})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := scannerForTest(t, testConfig, map[string]any{"redact": true})
+	data, err := scanner.process(input, attrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response scanResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response.Findings) != 2 || strings.Contains(string(data), testToken) || strings.Contains(string(data), other) {
+		t.Fatal("expected both findings with secrets masked throughout the report")
+	}
+}
+
+func TestRedactorLimitsAndReuse(t *testing.T) {
+	for _, tc := range []struct{ name, replacement, input string }{
+		{"output", strings.Repeat("a", 1<<20), strings.Repeat("x", 65)},
+		{"spans", "*", strings.Repeat("x", maxRedactionMatches+1)},
+		{"numbered", "{n}", strings.Repeat("x", maxRedactionMatches+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := json.Marshal(map[string]any{"config_toml": "[[rules]]\nid='dense'\nregex='x'", "replacement": tc.replacement, "max_decode_depth": 0})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := newRedactor(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := r.process([]byte(tc.input), nil)
+			var api *apiError
+			if !errors.As(err, &api) || api.status != statusLimit || out != nil {
+				t.Fatalf("got %d bytes, error %v", len(out), err)
+			}
+			out, err = r.process([]byte("x"), nil)
+			if err != nil || string(out) != strings.ReplaceAll(tc.replacement, "{n}", "1") {
+				t.Fatalf("reuse got %d bytes, error %v", len(out), err)
+			}
+		})
 	}
 }

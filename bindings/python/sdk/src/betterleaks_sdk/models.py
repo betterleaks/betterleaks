@@ -8,7 +8,11 @@ from typing import Any, Dict, List, Optional
 
 
 class BetterleaksError(Exception):
-    """Exception raised for Betterleaks scanning or runtime errors."""
+    """Native failures carry the numeric BL_* status code."""
+
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 @dataclass
@@ -97,6 +101,11 @@ class Finding(Mapping):
     def file(self) -> Optional[str]:
         """Convenience property returning the file path if present."""
         return self.location.path
+
+    @property
+    def attributes(self) -> Dict[str, str]:
+        """Source metadata, excluding the path promoted to location.path."""
+        return self.raw.get("attributes") or {}
 
     @property
     def component_sets(self) -> List[Dict[str, Any]]:

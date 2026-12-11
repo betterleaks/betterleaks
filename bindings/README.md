@@ -140,6 +140,16 @@ libraries from the same target catalog used by the native builder.
 | `max_decode_depth` | `0` | Recursive decoding passes |
 | `max_input_bytes` | `8388608` | Per-call byte limit, from 1 through 67108864 |
 | `max_findings` | `10000` | Per-call finding limit, from 1 through 100000 |
+| `redact` | `false` | Mask credential values in findings before JSON serialization. |
+
+`bl_redactor_new` accepts the same config, worker and input options, with
+`max_decode_depth` defaulting to five. Instead of `redact` and `max_findings`,
+it accepts `replacement` (default `[REDACTED]`, optional `{n}` numbering) and
+`minimum_confidence`. `bl_redactor_redact` accepts the same text and attributes
+as a scan and returns UTF-8 text. Redaction returns `BL_LIMIT_EXCEEDED` above
+100,000 regex matches across rules and decoding passes or 64 MiB of output.
+Free the returned buffer
+even on errors and release the handle with `bl_redactor_free`.
 
 An empty options buffer selects defaults. An empty attributes buffer in
 `bl_scanner_scan` means no source metadata. Nonempty options and attributes must
@@ -167,7 +177,7 @@ buffers are owned by each individual call.
 
 ## Scope and limits
 
-- Detection only: there is no provider validation, revocation, directory or Git
+- Detection and text redaction only: there is no provider validation, revocation, directory or Git
   traversal, Rust callback interface, or cancellation API in this version.
 - Default scans perform no network requests. Custom TOML extensions can read
   local files, according to the existing config loader's behavior.

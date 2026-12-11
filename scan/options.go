@@ -23,6 +23,7 @@ const (
 type scannerOptions struct {
 	regexEngine         regexp.Engine
 	workers             int
+	maxSpanMatches      int
 	maxDecodeDepth      int
 	matchContext        contextwindow.Spec
 	minimumConfidence   string
@@ -93,6 +94,18 @@ func WithWorkers(workers int) Option {
 			return errors.New("workers must be non-negative")
 		}
 		options.workers = workers
+		return nil
+	}}
+}
+
+// WithMaxSpanMatches bounds regex matches examined per fragment during span
+// collection, across rules, components, and decoding passes. Zero is unlimited.
+func WithMaxSpanMatches(limit int) Option {
+	return Option{apply: func(options *scannerOptions) error {
+		if limit < 0 {
+			return errors.New("maximum span matches must be non-negative")
+		}
+		options.maxSpanMatches = limit
 		return nil
 	}}
 }

@@ -23,6 +23,9 @@ extern "C" {
 
 uint32_t bl_abi_version(void);
 
+/* Configured byte limit for a live scanner or redactor. Invalid handles return zero. */
+size_t bl_max_input_bytes(uint64_t handle);
+
 /* Inputs are borrowed only for the duration of the call and never modified.
  * A NULL input is valid only when its length is zero. All output pointers must
  * be non-NULL, writable, and distinct. Initialize output buffers to {NULL, 0}.
@@ -43,6 +46,16 @@ int32_t bl_scanner_scan(uint64_t scanner, uint8_t *input, size_t input_len,
  * to the file. Recognized archives require a separate archive scanning API. */
 int32_t bl_scanner_scan_file(uint64_t scanner, uint8_t *path, size_t path_len,
                              bl_buffer *out_result, bl_buffer *out_error);
+
+/* Redactors have independent handles. Same ownership rules as scanners.
+ * On success result contains length-delimited UTF-8 text (possibly empty).
+ * No JSON or original findings are returned. */
+int32_t bl_redactor_new(uint8_t *options, size_t options_len,
+                       uint64_t *out_redactor, bl_buffer *out_error);
+int32_t bl_redactor_redact(uint64_t redactor, uint8_t *input, size_t input_len,
+                           uint8_t *attributes, size_t attributes_len,
+                           bl_buffer *out_result, bl_buffer *out_error);
+int32_t bl_redactor_free(uint64_t redactor);
 
 /* Concurrent scans are supported. Free invalidates the handle for new calls;
  * calls that have already acquired the scanner finish normally. Handles are

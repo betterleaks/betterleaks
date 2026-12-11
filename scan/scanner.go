@@ -177,6 +177,7 @@ func (s *fastSem) Release() {
 type Scanner struct {
 	ignoredFingerprints map[fingerprint.Hash]struct{}
 	fingerprintKey      []byte
+	maxSpanMatches      int
 	maxDecodeDepth      int
 	matchContext        contextwindow.Spec
 	minimumConfidence   string
@@ -307,6 +308,7 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 	}
 	s := &Scanner{
 		maxDecodeDepth:     settings.maxDecodeDepth,
+		maxSpanMatches:     settings.maxSpanMatches,
 		fingerprintKey:     settings.fingerprintKey,
 		matchContext:       settings.matchContext,
 		minimumConfidence:  settings.minimumConfidence,
@@ -1168,10 +1170,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		if err := r.regex.Compile(); err != nil {
 			return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
 		}
-		if r.regex.NumSubexp() > 0 {
-			return r.regex.FindAllStringSubmatchIndex(raw, -1), nil
-		}
-		return r.regex.FindAllStringIndex(raw, -1), nil
+		return state.values.find(r.regex, raw, r.regex.NumSubexp() > 0)
 	}
 	spans := state.spans
 	var localWindows regexspan.Windows
@@ -1248,7 +1247,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
 					unchangedChecked = true
 					var err error
-					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments)
+					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
 					if err != nil {
 						return nil, err
 					}
@@ -1494,7 +1493,7 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 // matches on this decode pass cannot produce a new composite finding.
 // Component assembly scans component rules directly without keyword/window
 // filtering, so this check matches that behavior.
-func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment) (bool, error) {
+func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, values *spanCollector) (bool, error) {
 	for _, component := range r.components {
 		comp := &s.rulesBySpecificity[component.ruleIndex]
 		if comp.regex == nil {
@@ -1512,7 +1511,11 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 		if err := comp.regex.Compile(); err != nil {
 			return false, fmt.Errorf("compile rule %q regex: %w", comp.rule.ID, err)
 		}
-		for _, m := range comp.regex.FindAllStringIndex(currentRaw, -1) {
+		matches, err := values.find(comp.regex, currentRaw, false)
+		if err != nil {
+			return false, err
+		}
+		for _, m := range matches {
 			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, m[0], m[1])) > 0 {
 				return true, nil
 			}
