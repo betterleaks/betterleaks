@@ -2,6 +2,7 @@
 
 const sdk = require("@betterleaks/sdk");
 exports.createScanner = sdk.createScanner;
+exports.scanSpans = sdk.scanSpans;
 exports.scanText = sdk.scanText;
 exports.scanFile = sdk.scanFile;
 exports.redactText = sdk.redactText;

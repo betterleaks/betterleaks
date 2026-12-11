@@ -154,7 +154,7 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	}
 	opts := []scan.Option{
 		scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
+		scan.WithMaxSpanMatches(maxRedactionMatches), scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
 		scan.WithMinimumConfidence(options.MinimumConfidence),
 	}
 	if options.MatchContext != "" {

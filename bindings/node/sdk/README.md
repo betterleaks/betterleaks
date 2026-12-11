@@ -128,6 +128,18 @@ access remain unverified. Validation expressions that cannot compile locally
 produce `needs_validation`. Unsupported analysis sets `metadata.analysis_error`.
 Use trusted rules and treat any returned metadata as sensitive.
 
+## Capture spans
+
+`scanSpans(text)` is available on the module and reusable scanner. It returns
+sorted, distinct half-open ranges with zero-based UTF-8 byte offsets. Use
+`Buffer.from(text).subarray(span.start, span.end)` to index the original bytes.
+Overlapping captures can produce overlapping ranges. A decoded finding covers
+the original encoded segment. No matched text is returned.
+
+Content rules, prefilters, confidence, inline markers and limits apply.
+Span scans skip fingerprint ignores and local checks. Each call examines
+at most 100,000 regex matches.
+
 ## Scan local sources
 
 ```js

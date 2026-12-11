@@ -69,6 +69,10 @@ function attributesJSON(attributes) {
   return JSON.stringify(Object.fromEntries(entries));
 }
 
+exports.scanSpans = async function scanSpans(text, attributes) {
+  return JSON.parse(await native().scanSpans(text, attributesJSON(attributes)));
+};
+
 exports.scanText = async function scanText(text, attributes) {
   return JSON.parse(await native().scanText(text, attributesJSON(attributes)));
 };
@@ -85,6 +89,9 @@ exports.createScanner = async function createScanner(options = {}) {
   }, "scanner");
   const scanner = await native().createScanner(JSON.stringify(config));
   return {
+    async scanSpans(text, attributes) {
+      return JSON.parse(await scanner.scanSpans(text, attributesJSON(attributes)));
+    },
     async scanText(text, attributes) {
       return JSON.parse(await scanner.scanText(text, attributesJSON(attributes)));
     },

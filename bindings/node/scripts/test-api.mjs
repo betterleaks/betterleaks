@@ -221,3 +221,18 @@ analyze = '{"identity":{"username":validation.analysis.label},"capabilities":["r
   }
 }
 if (isMainThread && process.platform !== "win32") await testLocalChecks();
+
+async function testSpans() {
+  const { scanSpans } = await import(packageName);
+  assert.deepEqual(await scanSpans(""), []);
+  const scanner = await createScanner({ configToml: inlineConfig, maxInputBytes: 48, maxFindings: 1 });
+  const text = "🙂é\0INLINE_ABCDEF";
+  assert.deepEqual(await scanner.scanSpans(text), [{ start: 7, end: Buffer.byteLength(text) }]);
+  await assert.rejects(scanner.scanSpans("a".repeat(49)), { status: 4 });
+  await assert.rejects(scanner.scanSpans("INLINE_ABCDEF INLINE_QWERTY"), { status: 4 });
+  const pending = scanner.scanSpans(text);
+  scanner.close();
+  assert.equal((await pending).length, 1);
+  await assert.rejects(scanner.scanSpans(text), /closed/);
+}
+if (isMainThread && process.platform !== "win32") await testSpans();

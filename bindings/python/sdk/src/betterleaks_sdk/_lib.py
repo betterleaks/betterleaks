@@ -48,6 +48,8 @@ class _NativeLibrary:
             ctypes.POINTER(_BlBuffer),
         ]
         self.abi.bl_scanner_scan.restype = ctypes.c_int32
+        self.abi.bl_scanner_spans.argtypes = self.abi.bl_scanner_scan.argtypes
+        self.abi.bl_scanner_spans.restype = ctypes.c_int32
 
         self.abi.bl_scanner_scan_file.argtypes = [
             ctypes.c_uint64,
@@ -278,6 +280,17 @@ class _NativeScannerBacking(_NativeHandle):
                 with self._lock:
                     self._scans.discard(cursor.value)
                 lib.abi.bl_scan_free(cursor)
+
+    def scan_spans(
+        self, content: str, attributes: Optional[Dict[str, str]] = None
+    ) -> list:
+        data, attrs = content.encode(), _attributes(attributes)
+        with self.borrow() as handle:
+            result = self._lib.call(
+                self._lib.abi.bl_scanner_spans, handle, data, len(data),
+                attrs, len(attrs), text=True,
+            )
+        return json.loads(result)
 
     def scan_string(
         self, content: str, attributes: Optional[Dict[str, str]] = None

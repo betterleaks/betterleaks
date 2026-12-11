@@ -1,3 +1,7 @@
+/** Zero-based UTF-8 byte offsets, with an exclusive end. */
+export interface Span { start: number; end: number }
+export function scanSpans(text: string, attributes?: Record<string, string>): Promise<Span[]>;
+
 export interface ScanResult {
   schema_version: 1;
   engine_version: string;
@@ -146,6 +150,7 @@ export type ContainerOptions = SourceOptions & ContainerTarget & {
 export function scanContainer(options: ContainerOptions): Promise<ScanResult>;
 
 export interface Scanner {
+  scanSpans: typeof scanSpans;
   scanContainer: typeof scanContainer;
   scanGit: typeof scanGit;
   scanGitDiff: typeof scanGitDiff;

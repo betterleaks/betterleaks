@@ -181,6 +181,14 @@ with `bl_buffer_free`, and every scanner with `bl_scanner_free`. Buffers are
 length-delimited, not NUL-terminated. Scanners support concurrent calls;
 buffers are owned by each individual call.
 
+## Capture spans
+
+`bl_scanner_spans` takes the same input and attributes as `bl_scanner_scan`
+and returns a JSON array of `{"start":0,"end":4}` ranges in the original UTF-8
+bytes. The end offset is exclusive. The result contains no matched text.
+The scanner's input and finding limits apply, with at most 100,000 regex
+matches examined. Span scans omit fingerprint ignores and local enrichment.
+
 ## Local source scans
 
 `bl_scanner_start` takes a path or UTF-8 Git patch and an options object with

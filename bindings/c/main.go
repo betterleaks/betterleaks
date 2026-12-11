@@ -112,22 +112,27 @@ func createHandle[T any](options *C.uint8_t, optionsLen C.size_t, outScanner *C.
 //export bl_scanner_scan
 func bl_scanner_scan(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
 	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer) (status C.int32_t) {
-	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, scanners)
+	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, scanners, (*nativeScanner).process)
+}
+
+//export bl_scanner_spans
+func bl_scanner_spans(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
+	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer) C.int32_t {
+	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, scanners, (*nativeScanner).spans)
 }
 
 //export bl_redactor_redact
 func bl_redactor_redact(handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
 	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer) C.int32_t {
-	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, redactors)
+	return runText(handle, input, inputLen, attributes, attributesLen, outResult, outError, redactors, (*nativeRedactor).process)
 }
 
 type textEngine interface {
 	inputLimit() int
-	process([]byte, []byte) ([]byte, error)
 }
 
 func runText[T textEngine](handle C.uint64_t, input *C.uint8_t, inputLen C.size_t,
-	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer, registry registry[T]) (status C.int32_t) {
+	attributes *C.uint8_t, attributesLen C.size_t, outResult, outError *C.bl_buffer, registry registry[T], process func(T, []byte, []byte) ([]byte, error)) (status C.int32_t) {
 	if outResult == nil || outError == nil || outResult == outError {
 		return C.BL_INVALID_ARGUMENT
 	}
@@ -145,7 +150,7 @@ func runText[T textEngine](handle C.uint64_t, input *C.uint8_t, inputLen C.size_
 	if err != nil {
 		return writeError(outError, err)
 	}
-	encoded, err := scanner.process(data, attrs)
+	encoded, err := process(scanner, data, attrs)
 	if err != nil {
 		return writeError(outError, err)
 	}

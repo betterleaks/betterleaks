@@ -42,6 +42,12 @@ int32_t bl_scanner_scan(uint64_t scanner, uint8_t *input, size_t input_len,
                         uint8_t *attributes, size_t attributes_len,
                         bl_buffer *out_result, bl_buffer *out_error);
 
+/* JSON array of {start,end} byte offsets in the original UTF-8 input.
+ * Offsets are zero-based and end-exclusive. No secret text is returned. */
+int32_t bl_scanner_spans(uint64_t scanner, uint8_t *input, size_t input_len,
+                         uint8_t *attributes, size_t attributes_len,
+                         bl_buffer *out_result, bl_buffer *out_error);
+
 /* Scan a regular file using filesystem rules and source metadata. The path
  * is length-delimited, contains no NUL, and the scanner's input limit applies
  * to the file. Recognized archives require a separate archive scanning API. */
