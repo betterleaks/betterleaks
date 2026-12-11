@@ -36,7 +36,7 @@ Try the [runnable Node.js example](https://github.com/betterleaks/betterleaks/bl
 
 Both functions return a promise and run the scan off the JavaScript thread using the built-in rules. A scan with no matches resolves with an empty `findings` array. File reads, invalid input, and scan limits can reject the promise. The default limits are 8 MiB of input and 10,000 findings per scan. Findings can contain raw credentials in `match.value` and `match.full`. Log rule IDs and locations when reporting detections.
 
-`scanFile(path)` accepts one local regular file and applies filesystem rules. Use the CLI to scan directories, archives, or Git history.
+`scanFile(path)` accepts one local regular file and applies filesystem rules. Use `scanDirectory` for a tree, `scanGit` for local history, `scanGitDiff` for added lines, and `scanContainer` for images. To redact a complete message, use `redactText` or `createRedactor`. The [SDK guide](https://www.npmjs.com/package/@betterleaks/sdk) covers options, cancellation, and incremental delivery.
 
 ## Run the CLI
 

@@ -32,11 +32,12 @@ type gitOptions struct {
 }
 
 type sourceOptions struct {
-	Git       *gitOptions `json:"git"`
-	Directory *struct{}   `json:"directory"`
-	Diff      *struct{}   `json:"git_diff"`
-	Strict    bool        `json:"strict"`
-	TimeoutMS int64       `json:"timeout_ms"`
+	Container *containerOptions `json:"container"`
+	Git       *gitOptions       `json:"git"`
+	Directory *struct{}         `json:"directory"`
+	Diff      *struct{}         `json:"git_diff"`
+	Strict    bool              `json:"strict"`
+	TimeoutMS int64             `json:"timeout_ms"`
 }
 
 func (options sourceOptions) inputLimit(scanner *nativeScanner) int {
@@ -63,7 +64,7 @@ func parseSourceOptions(raw []byte) (sourceOptions, error) {
 		return o, &apiError{statusInvalid, err}
 	}
 	count := 0
-	for _, present := range []bool{o.Git != nil, o.Directory != nil, o.Diff != nil} {
+	for _, present := range []bool{o.Git != nil, o.Directory != nil, o.Diff != nil, o.Container != nil} {
 		if present {
 			count++
 		}
@@ -91,6 +92,9 @@ func (s *nativeScanner) source(input []byte, o sourceOptions, logger *slog.Logge
 		return nil, failure(statusInvalid, "expected a nonempty path without NUL")
 	}
 	path := string(input)
+	if o.Container != nil {
+		return s.containerSource(path, o.Container, logger)
+	}
 	if g := o.Git; g != nil {
 		src := &gogit.Source{RepoPath: path, Revision: g.Revision, Commits: g.Commits, MaxCount: g.MaxCommits,
 			Include: g.Include, Exclude: g.Exclude, MaxBlobBytes: int64(s.maxInputBytes), Prefilter: s.prefilter, Logger: logger}

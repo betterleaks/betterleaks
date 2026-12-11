@@ -1,7 +1,7 @@
 # Native bindings (experimental)
 
-Betterleaks can be embedded through a C ABI, a safe Rust wrapper, or the
-[Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
+Betterleaks can be embedded through a C ABI, a safe Rust wrapper, the
+[Python SDK](python/sdk/README.md) or the [Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
 Windows bindings are deferred. The native archive
 contains the Go engine, embedded rules, and Go runtime. Consumers need a platform
 linker but do not need Go or the Betterleaks CLI.
@@ -193,6 +193,21 @@ Use `bl_scan_cancel` from another thread to interrupt it. Cancellation is
 cooperative and returns `BL_CANCELLED` (6). Errors, including timeouts, end
 the scan. The finding count and 64 MiB serialized output limits apply across
 the scan, including incremental consumption.
+
+## Container sources
+
+Use the same cursor API with `{"container":{"target":"archive"}}` and a path
+as the input. `archive` and `oci_layout` are local only. `registry` fetches
+an image by reference. It uses anonymous access unless explicitly given
+`use_local_credentials: true`. Credential helpers stay disabled. `docker`
+and `podman` export an existing image from the configured daemon or an explicit
+`daemon_host`. Only provide trusted paths, references and endpoints.
+
+Container options include `platforms`, `max_file_bytes` (default scanner
+input limit), `max_archive_depth` (0–8, default 8) and `max_archive_bytes`
+(default 20 GiB for the expanded outer tar). Archive and daemon targets use
+temporary storage. These limits do not bound total nested expansion.
+Layer read failures and integrity errors always fail the scan.
 
 ## Scope and limits
 

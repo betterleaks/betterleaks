@@ -9,3 +9,4 @@ exports.createRedactor = sdk.createRedactor;
 exports.scanGit = sdk.scanGit;
 exports.scanGitDiff = sdk.scanGitDiff;
 exports.scanDirectory = sdk.scanDirectory;
+exports.scanContainer = sdk.scanContainer;

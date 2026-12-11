@@ -28,6 +28,7 @@ def test_reexports_sdk_on_posix():
     assert betterleaks.redact_string is betterleaks_sdk.redact_string
     assert betterleaks.create_scanner is betterleaks_sdk.create_scanner
     assert betterleaks.scan_file is betterleaks_sdk.scan_file
+    assert betterleaks.scan_container is betterleaks_sdk.scan_container
     assert betterleaks.scan_directory is betterleaks_sdk.scan_directory
     assert betterleaks.scan_git is betterleaks_sdk.scan_git
     assert betterleaks.scan_git_diff is betterleaks_sdk.scan_git_diff
