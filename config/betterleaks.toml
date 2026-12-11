@@ -5216,32 +5216,6 @@ description = "Detected a GitHub Refresh Token, which could allow prolonged unau
 regex = '''ghr_[0-9a-zA-Z]{36}'''
 confidence = "high"
 keywords = ["ghr_"]
-validate = '''
-let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com"); (let r = http.get(base_url + "/user", {
-      "Accept": "application/vnd.github+json",
-      "Authorization": "token " + finding["secret"]
-    }); r.status == 200 && (r.json?.login ?? "") != "" ? {
-      "result": "valid",
-      "analysis": {
-        "id": r.json?.id != nil ? string(int(r.json.id)) : "",
-        "username": (r.json?.login ?? ""),
-        "name": (r.json?.name ?? ""),
-        "email": (r.json?.email ?? ""),
-        "url": (r.json?.html_url ?? ""),
-        "account_type": (r.json?.type ?? ""),
-        "site_admin": r.json?.site_admin,
-        "company": (r.json?.company ?? ""),
-        "location": (r.json?.location ?? ""),
-        "ldap_dn": (r.json?.ldap_dn ?? ""),
-        "expires_at": (r.headers["github-authentication-token-expiration"] ?? ""),
-        "scopes": strings.splitTrim((r.headers["x-oauth-scopes"] ?? ""), ","),
-        "sso": (r.headers["x-github-sso"] ?? "")
-      }
-    } : r.status in [401, 403] ? {
-      "result": "invalid",
-      "reason": "Unauthorized"
-    } : validate.unknown(r))
-'''
 revoke = '''
 let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
 let r = http.post(base_url + "/credentials/revoke", {

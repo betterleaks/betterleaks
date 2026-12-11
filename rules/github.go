@@ -164,15 +164,18 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
+// A refresh token is not an access token: GET /user rejects it, so the shared
+// access-token validator would report every live refresh token as invalid. The
+// only endpoint that accepts it is the OAuth refresh grant, which rotates both
+// the refresh token and its access token, so there is no read-only check.
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "github-refresh-token",
-	Confidence:   "high",
-	Description:  "Detected a GitHub Refresh Token, which could allow prolonged unauthorized access to GitHub services.",
-	Regex:        `ghr_[0-9a-zA-Z]{36}`,
-	Keywords:     []string{"ghr_"},
-	ValidateExpr: githubTokenExpr,
-	RevokeExpr:   githubRevokeExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	ID:          "github-refresh-token",
+	Confidence:  "high",
+	Description: "Detected a GitHub Refresh Token, which could allow prolonged unauthorized access to GitHub services.",
+	Regex:       `ghr_[0-9a-zA-Z]{36}`,
+	Keywords:    []string{"ghr_"},
+	RevokeExpr:  githubRevokeExpr,
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `githubToken = "ghr_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"`, "ghr_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
 		rulebuilder.NoMatch("false positive 1", "ghr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),

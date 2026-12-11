@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -349,7 +350,10 @@ func TestConfigShowIDsBuiltinRevocation(t *testing.T) {
 		"slack-bot-token", "slack-user-token", "twitch-api-token",
 	}
 	require.Equal(t, strings.Join(want, "\n")+"\n", stdout.String())
-	// All built-in revocable credentials now also support validation.
+	// Every revocable credential except a GitHub refresh token also supports
+	// validation. GET /user rejects refresh tokens, and the refresh grant that
+	// accepts them rotates the credential, so there is no safe check.
+	want = slices.DeleteFunc(want, func(id string) bool { return id == "github-refresh-token" })
 	root, stdout = newTestCLI(t)
 	root.SetArgs([]string{"config", "show", "ids", "--config", configPath, "--revocation", "--validation"})
 	require.NoError(t, root.Execute())
