@@ -3511,6 +3511,13 @@ description = "Uncovered a Duffel API token, which may compromise travel platfor
 regex = '''duffel_(?:test|live)_(?i)[a-z0-9_\-=]{43}'''
 confidence = "high"
 keywords = ["duffel_"]
+validate = '''
+let r = http.get("https://api.duffel.com/air/aircraft?" + "limit=1", {"Authorization": "Bearer " + finding["secret"], "Duffel-Version": "v2", "Accept": "application/json"});
+(r.body contains "expired_access_token") ? {"result": "revoked"} :
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) <= 2.0
 '''
