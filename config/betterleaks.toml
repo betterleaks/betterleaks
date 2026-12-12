@@ -3472,8 +3472,37 @@ description = "Identified a Dropbox API secret, which could lead to unauthorized
 regex = '''(?i)(?:(?i:(?:dropbox)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:dropbox)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:dropbox)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:dropbox)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:dropbox)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9]{15})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
 keywords = ["dropbox"]
+validate = '''
+(components["dropbox-api-token-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the dropbox-api-token-identifier value set beside the key"} : (
+let r = http.post("https://api.dropboxapi.com/oauth2/token", {"Content-Type": "application/x-www-form-urlencoded"}, "grant_type=client_credentials&client_id=" + strings.urlQueryEscape((components["dropbox-api-token-identifier"]?.secret ?? "")) + "&client_secret=" + strings.urlQueryEscape(finding["secret"]));
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [400]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
+'''
+components = [
+    { id = "dropbox-api-token-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# dropbox-api-token-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "dropbox-api-token-identifier"
+description = "Dropbox App Key (client_id)"
+regex = '''(?i:(?:dropbox_app_key|dropbox_client_id|dropbox_key)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}(\b[a-zA-Z0-9]{15}\b)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = [
+    "dropbox_app_key",
+    "dropbox_client_id",
+    "dropbox_key",
+]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) <= 0.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
