@@ -599,3 +599,92 @@ func decodeLogRecord(t *testing.T, data []byte) testLogRecord {
 	require.NoError(t, json.Unmarshal(data, &record))
 	return record
 }
+
+func TestFilesSummaryCount(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("beta"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ignored.txt"), []byte("skip"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "big.txt"), bytes.Repeat([]byte("x"), 64), 0o600))
+
+	// Create a zip archive containing two entries: counts as 1 file when archive scanning is enabled.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte("member"))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bundle.zip"), zipBuf.Bytes(), 0o600))
+
+	run := func(src *Files) (sources.Summary, error) {
+		var rec sources.SummaryRecorder
+		ctx := sources.WithSummaryRecorder(t.Context(), &rec)
+		err := src.Fragments(ctx, func(sources.Fragment, error) error { return nil })
+		return rec.Snapshot(), err
+	}
+
+	skipIgnored := func(attrs map[string]string) bool {
+		return filepath.Base(attrs[sources.AttrPath]) == "ignored.txt"
+	}
+
+	// Archive scanning enabled: a.txt, b.txt, big.txt, bundle.zip = 4 files (ignored.txt skipped).
+	got, err := run(&Files{Path: dir, Prefilter: skipIgnored, MaxArchiveDepth: 4})
+	require.NoError(t, err)
+	assert.True(t, got.Has(sources.SummaryFiles))
+	assert.Equal(t, uint64(4), got.Count(sources.SummaryFiles))
+
+	// Archive scanning disabled (MaxArchiveDepth=0): bundle.zip is skipped -> 3 files.
+	got, err = run(&Files{Path: dir, Prefilter: skipIgnored, MaxArchiveDepth: 0})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), got.Count(sources.SummaryFiles))
+
+	// MaxFileSize skips big.txt (and bundle.zip which is > 32 bytes) -> a.txt, b.txt = 2 files.
+	got, err = run(&Files{Path: dir, Prefilter: skipIgnored, MaxFileSize: 32, MaxArchiveDepth: 4})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), got.Count(sources.SummaryFiles))
+
+	// Empty directory registers files=0.
+	emptyDir := t.TempDir()
+	got, err = run(&Files{Path: emptyDir})
+	require.NoError(t, err)
+	assert.True(t, got.Has(sources.SummaryFiles))
+	assert.Zero(t, got.Count(sources.SummaryFiles))
+
+	// Nonexistent path returns an error and does not register a files count.
+	got, err = run(&Files{Path: filepath.Join(dir, "missing")})
+	require.Error(t, err)
+	assert.False(t, got.Has(sources.SummaryFiles))
+
+	// Single file target counts 1.
+	got, err = run(&Files{Path: filepath.Join(dir, "a.txt")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), got.Count(sources.SummaryFiles))
+
+	// Concurrent scans sharing one Files source stay isolated.
+	shared := &Files{Path: dir, Prefilter: skipIgnored, MaxArchiveDepth: 4}
+	var wg sync.WaitGroup
+	results := make([]sources.Summary, 4)
+	for i := range results {
+		wg.Go(func() {
+			s, scanErr := run(shared)
+			require.NoError(t, scanErr)
+			results[i] = s
+		})
+	}
+	wg.Wait()
+	for i, s := range results {
+		assert.Equal(t, uint64(4), s.Count(sources.SummaryFiles), "scan %d", i)
+	}
+
+	// Standalone File helper (used by other sources such as git/s3/container) does not record SummaryFiles.
+	var fileRec sources.SummaryRecorder
+	standalone := &File{Content: strings.NewReader("hello"), Path: "hello.txt"}
+	require.NoError(t, standalone.Fragments(
+		sources.WithSummaryRecorder(t.Context(), &fileRec),
+		func(sources.Fragment, error) error { return nil },
+	))
+	assert.True(t, fileRec.Snapshot().Empty())
+}

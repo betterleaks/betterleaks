@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitclone"
@@ -287,7 +288,8 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if workers == 0 {
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
-	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	commits := sources.SummaryRecorderFromContext(ctx).Counter(sources.SummaryCommits)
+	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}, commits: commits} //nolint:exhaustruct // Scan-local caches start empty.
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -369,6 +371,7 @@ type worker struct {
 	patches *patchCache
 	scope   commitResources
 	merges  bool
+	commits *atomic.Uint64
 }
 
 // The storage reconstruction limit also covers commits, trees and delta bases.
@@ -400,6 +403,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		attrs[sources.AttrGitRemoteURL] = w.source.RemoteURL
 		attrs[sources.AttrGitPlatform] = w.source.Platform.String()
 	}
+	scannedMessage := false
 	if w.scope&scanMessages != 0 {
 		messageAttrs := maps.Clone(attrs)
 		messageAttrs[sources.AttrResource] = sources.ResourceGitCommitMessage
@@ -410,10 +414,14 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, Attributes: messageAttrs}, nil); err != nil {
 				return err
 			}
+			scannedMessage = true
 		}
 	}
 	parents := w.store.parents(c)
 	if w.scope&scanPatches == 0 || (len(parents) > 1 && !w.merges) {
+		if w.commits != nil {
+			w.commits.Add(1)
+		}
 		return nil
 	}
 	var parent gitobj.Hash
@@ -423,6 +431,9 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
 		w.source.skip(err, "commit %s", c.Hash)
+		if scannedMessage && w.commits != nil {
+			w.commits.Add(1)
+		}
 		return nil
 	}
 	if err != nil {
@@ -455,6 +466,9 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		if err != nil {
 			return fmt.Errorf("path %q: %w", change.To.Name, err)
 		}
+	}
+	if w.commits != nil {
+		w.commits.Add(1)
 	}
 	return nil
 }

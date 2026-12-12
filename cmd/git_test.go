@@ -90,6 +90,52 @@ func TestGitSkippedBlobDoesNotFailScan(t *testing.T) {
 	require.NotContains(t, stderr.String(), "ERR")
 }
 
+func TestGitLogsCommitsScanned(t *testing.T) {
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q", "-b", "main")
+	gitCmdT(t, repo, "config", "user.name", "Count Test")
+	gitCmdT(t, repo, "config", "user.email", "count@example.test")
+	for _, name := range []string{"one", "two", "three"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name+".txt"), []byte("SECRET_"+strings.ToUpper(name)+"\n"), 0o600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", name)
+	}
+	gitCmdT(t, repo, "commit", "-q", "--allow-empty", "-m", "SECRET_EMPTY")
+	configPath := writeTestConfig(t, "[[rules]]\nid='count-secret'\nregex='SECRET_[A-Z]+'\n")
+
+	for _, tc := range []struct {
+		name        string
+		extraArgs   []string
+		wantLog     string
+		wantCount   uint64
+		hasCount    bool
+		wantFinding int
+	}{
+		{"default", nil, "4 commits scanned.", 4, true, 3},
+		{"commit messages", []string{"--include=commit-messages"}, "4 commits scanned.", 4, true, 4},
+		{"max commits", []string{"--max-commits=2"}, "2 commits scanned.", 2, true, 1},
+		{"objects only", []string{"--exclude=history", "--include=objects"}, "", 0, false, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, stdout := newTestCLI(t)
+			var stderr bytes.Buffer
+			root.runtime.stderr = &stderr
+			args := append([]string{"git", repo, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"}, tc.extraArgs...)
+			root.SetArgs(args)
+			require.NoError(t, root.Execute())
+			metadata, findings := decodeScanJSON(t, stdout.Bytes())
+			require.Len(t, findings, tc.wantFinding)
+			if tc.hasCount {
+				require.Contains(t, stderr.String(), tc.wantLog)
+				require.Equal(t, map[string]uint64{"commits": tc.wantCount}, metadata.SourceCounts)
+			} else {
+				require.NotContains(t, stderr.String(), "commits scanned")
+				require.Nil(t, metadata.SourceCounts)
+			}
+		})
+	}
+}
+
 func TestGitFindingURLs(t *testing.T) {
 	repo := t.TempDir()
 	gitCmdT(t, repo, "init", "-q", "-b", "main")

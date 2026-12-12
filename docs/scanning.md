@@ -316,6 +316,9 @@ far. A provider validation result of `error` does not itself make a scan incompl
 `started` and `finished` are UTC timestamps for invocation start and report
 finalization. `bytes_scanned` totals inspected fragment bytes across all targets,
 after exclusions and source archive expansion; it is not the input's disk size.
+`source_counts` is omitted when a source reports no unit counts, and otherwise
+records source-specific totals such as `commits` for Git scans or `files` for
+filesystem scans.
 `config_hash` identifies the resolved config after `--isolate-rule`
 and `--disable-rule`. All targets use the same configuration, loaded once per
 invocation. `.betterleaks.toml` files in targets or the current directory are

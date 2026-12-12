@@ -335,6 +335,54 @@ func TestSourcePrefilter(t *testing.T) {
 	assert.False(t, skip(map[string]string{sources.AttrPath: "kept.txt"}))
 }
 
+type summarySource struct {
+	fragments []sources.Fragment
+	counts    map[string]uint64
+}
+
+func (s summarySource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	rec := sources.SummaryRecorderFromContext(ctx)
+	for k, v := range s.counts {
+		rec.Add(k, v)
+	}
+	for _, f := range s.fragments {
+		if err := yield(f, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestScanSummaryIncludesIsolatedSourceSummary(t *testing.T) {
+	scanner := mustNew(t, testConfig())
+
+	// Source without counters leaves ScanSummary.Source empty.
+	plain, err := scanner.Scan(t.Context(), fragmentSource{fragments: []sources.Fragment{{Raw: "secret-alpha"}}}, nil)
+	require.NoError(t, err)
+	assert.True(t, plain.Source.Empty())
+	assert.Nil(t, plain.Source.Counts)
+
+	// Nested Scan invoked from a Handler keeps its own isolated Source summary.
+	outerSrc := summarySource{
+		fragments: []sources.Fragment{{Raw: "secret-alpha"}},
+		counts:    map[string]uint64{sources.SummaryCommits: 3},
+	}
+	var innerSummary ScanSummary
+	outerSummary, err := scanner.Scan(t.Context(), outerSrc, func(report.Finding) error {
+		var innerErr error
+		innerSummary, innerErr = scanner.Scan(t.Context(), summarySource{
+			fragments: []sources.Fragment{{Raw: "nothing"}},
+			counts:    map[string]uint64{sources.SummaryFiles: 7},
+		}, nil)
+		return innerErr
+	})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(3), outerSummary.Source.Count(sources.SummaryCommits))
+	assert.False(t, outerSummary.Source.Has(sources.SummaryFiles))
+	assert.Equal(t, uint64(7), innerSummary.Source.Count(sources.SummaryFiles))
+	assert.False(t, innerSummary.Source.Has(sources.SummaryCommits))
+}
+
 func TestScannerRequiresConstruction(t *testing.T) {
 	var output bytes.Buffer
 	previousLogger := slog.Default()

@@ -507,3 +507,41 @@ func TestCancellationInterruptsProviderRequests(t *testing.T) {
 		t.Fatal("provider request was not canceled")
 	}
 }
+
+type summaryFragmentSource struct {
+	fragments []sources.Fragment
+	counts    map[string]uint64
+}
+
+func (s summaryFragmentSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	rec := sources.SummaryRecorderFromContext(ctx)
+	for k, v := range s.counts {
+		rec.Add(k, v)
+	}
+	for _, f := range s.fragments {
+		if err := yield(f, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestPipelinePropagatesSourceSummary(t *testing.T) {
+	for _, withValidation := range []bool{false, true} {
+		t.Run(fmt.Sprintf("validation=%t", withValidation), func(t *testing.T) {
+			cfg := testConfig()
+			if withValidation {
+				cfg.Rules[0].ValidateExpr = `{"result": "valid"}`
+			}
+			runner := mustPipeline(t, cfg)
+			src := summaryFragmentSource{
+				fragments: []sources.Fragment{{Raw: "secret-alpha"}},
+				counts:    map[string]uint64{sources.SummaryCommits: 5, sources.SummaryFiles: 2},
+			}
+			summary, err := runner.Scan(t.Context(), src, nil)
+			require.NoError(t, err)
+			assert.Equal(t, uint64(5), summary.Source.Count(sources.SummaryCommits))
+			assert.Equal(t, uint64(2), summary.Source.Count(sources.SummaryFiles))
+		})
+	}
+}

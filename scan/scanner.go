@@ -386,6 +386,8 @@ func (s *Scanner) tokenCounterInstance() *tokenizer.Counter {
 type ScanSummary struct {
 	// BytesInspected counts fragment bytes after source and path exclusions.
 	BytesInspected uint64
+	// Source holds source-reported unit counts (such as commits or files).
+	Source sources.Summary
 	// Findings is the number of findings that passed local detection filters.
 	Findings int
 }
@@ -434,9 +436,10 @@ type scanResult struct {
 }
 
 type scanState struct {
-	bytes       atomic.Uint64
-	summary     ScanSummary
-	ruleTimings *ruletiming.Collector
+	bytes         atomic.Uint64
+	sourceSummary sources.SummaryRecorder
+	summary       ScanSummary
+	ruleTimings   *ruletiming.Collector
 }
 
 type fragmentResult struct {
@@ -471,6 +474,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			resultSlots.Release()
 		}
 		state.summary.BytesInspected = state.bytes.Load()
+		state.summary.Source = state.sourceSummary.Snapshot()
 		summary = state.summary
 	}()
 
@@ -625,11 +629,12 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 		// ownedsource transfer pooled buffers directly to Scanner.run.
 		// External sources and decorators (including struct-embedding
 		// decorators) always fall through to source.Fragments.
+		sourceCtx := sources.WithSummaryRecorder(runCtx, &state.sourceSummary)
 		var sourceErr error
 		if runOwned := ownedsource.Lookup(source); runOwned != nil {
-			sourceErr = runOwned(runCtx, source, dispatch)
+			sourceErr = runOwned(sourceCtx, source, dispatch)
 		} else {
-			sourceErr = source.Fragments(runCtx, func(fragment sources.Fragment, fragmentErr error) error {
+			sourceErr = source.Fragments(sourceCtx, func(fragment sources.Fragment, fragmentErr error) error {
 				return dispatch(fragment, nil, fragmentErr)
 			})
 		}

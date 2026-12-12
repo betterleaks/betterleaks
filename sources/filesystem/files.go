@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/sources"
@@ -48,6 +49,10 @@ func (s *Files) walkFiles(ctx context.Context, yield func(filePath) error) error
 	if err != nil {
 		return err
 	}
+	return s.walkFilesFrom(ctx, root, yield)
+}
+
+func (s *Files) walkFilesFrom(ctx context.Context, root fs.FileInfo, yield func(filePath) error) error {
 	logger := logging.OrDiscard(s.Logger)
 	visit := func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
@@ -159,6 +164,14 @@ func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) erro
 }
 
 func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := os.Lstat(s.Path)
+	if err != nil {
+		return err
+	}
+	files := sources.SummaryRecorderFromContext(ctx).Counter(sources.SummaryFiles)
 	g, groupCtx := errgroup.WithContext(ctx)
 	// Extra readers retain buffers and decompressor workspaces while detection catches up.
 	workers := max(runtime.GOMAXPROCS(0), 1)
@@ -169,14 +182,14 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				if err := s.readFile(groupCtx, name, owned, yield); err != nil {
+				if err := s.readFile(groupCtx, name, owned, files, yield); err != nil {
 					return err
 				}
 			}
 			return nil
 		})
 	}
-	producerErr := s.walkFiles(groupCtx, func(name filePath) error {
+	producerErr := s.walkFilesFrom(groupCtx, root, func(name filePath) error {
 		select {
 		case paths <- name:
 			return nil
@@ -191,7 +204,7 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 	return errors.Join(producerErr, workerErr, ctx.Err())
 }
 
-func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield ownedYieldFunc) error {
+func (s *Files) readFile(ctx context.Context, name filePath, owned bool, files *atomic.Uint64, yield ownedYieldFunc) error {
 	f, err := os.Open(name.path)
 	if err != nil {
 		if os.IsPermission(err) {
@@ -210,6 +223,7 @@ func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield o
 		Prefilter:       s.Prefilter,
 		MaxArchiveDepth: s.MaxArchiveDepth,
 		prefiltered:     true,
+		countOnScan:     files,
 	}
 
 	return file.fragments(ctx, owned, yield)

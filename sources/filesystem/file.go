@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
@@ -60,6 +61,10 @@ type File struct {
 	// decompressed keeps a compressed filename from identifying its already
 	// decoded stream as the same format again. Inspect this stream by content.
 	decompressed bool
+	// countOnScan is set by Files.readFile so only top-level scanned files
+	// increment the filesystem summary counter (not nested archive entries or
+	// File instances embedded inside other sources).
+	countOnScan *atomic.Uint64
 }
 
 type ownedYieldFunc = ownedsource.YieldFunc
@@ -102,12 +107,16 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 		yieldErr = emit(fragment, buf, err)
 		return yieldErr
 	}
+	scanned := false
 	defer func() {
 		if yieldErr != nil {
 			err = yieldErr
 		}
 		if err == nil {
 			err = ctx.Err()
+		}
+		if err == nil && scanned && s.countOnScan != nil {
+			s.countOnScan.Add(1)
 		}
 	}()
 	var format archives.Format
@@ -164,10 +173,12 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 			return nil
 		}
 		if extractor, ok := format.(archives.Extractor); ok {
+			scanned = true
 			s.extractorFragmentsOwned(ctx, extractor, stream, owned, yield)
 			return nil
 		}
 		if decompressor, ok := format.(archives.Decompressor); ok {
+			scanned = true
 			s.decompressorFragmentsOwned(ctx, decompressor, stream, owned, yield)
 			return nil
 		}
@@ -179,6 +190,7 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 	}
 
 	isArchiveContent := s.archiveDepth > 0
+	scanned = true
 	return s.fileFragments(ctx, stream, isArchiveContent, owned, yield)
 }
 
@@ -340,6 +352,7 @@ func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor arch
 	inner.archiveDepth++
 	inner.DetectArchive = true
 	inner.decompressed = true
+	inner.countOnScan = nil
 	if err := inner.fragments(ctx, owned, yield); err != nil {
 		logging.OrDiscard(s.Logger).Warn("error reading compressed file", "error", err, "path", s.FullPath())
 		s.archiveFailure(yield, err)

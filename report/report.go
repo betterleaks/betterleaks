@@ -26,6 +26,10 @@ type ScanMetadata struct {
 	// BytesScanned counts inspected fragment bytes across all targets, after
 	// exclusions and source archive expansion. It is not the input's disk size.
 	BytesScanned uint64 `json:"bytes_scanned"`
+	// SourceCounts records source-specific scanned unit counts (for example,
+	// "commits" for Git scans or "files" for filesystem scans), omitted when
+	// the source reports none.
+	SourceCounts map[string]uint64 `json:"source_counts,omitempty"`
 	// NumFindings counts reported top-level findings after all output filters.
 	// Each breakdown sums to NumFindings; component sets are not counted again.
 	NumFindings      int              `json:"num_findings"`

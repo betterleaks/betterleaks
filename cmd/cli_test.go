@@ -992,3 +992,51 @@ func TestCorruptArchiveWarningKeepsScanComplete(t *testing.T) {
 	require.Len(t, findings, 1)
 	assert.Contains(t, logs.String(), "could not read compressed file")
 }
+
+func TestFilesystemLogsFilesScanned(t *testing.T) {
+	configPath := writeTestConfig(t, "[[rules]]\nid='token'\nregex='TOKEN_[A-Z]+'\n")
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	emptyDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dirA, "one.txt"), []byte("TOKEN_ONE\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirA, "two.txt"), []byte("plain\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirB, "three.txt"), []byte("TOKEN_THREE\n"), 0o600))
+
+	t.Run("multiple directories aggregate files scanned", func(t *testing.T) {
+		root, stdout := newTestCLI(t)
+		var logs bytes.Buffer
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"filesystem", dirA, dirB, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 2)
+		assert.Contains(t, logs.String(), "3 files scanned.")
+		assert.Equal(t, map[string]uint64{"files": 3}, metadata.SourceCounts)
+	})
+
+	t.Run("empty directory reports zero files scanned", func(t *testing.T) {
+		root, stdout := newTestCLI(t)
+		var logs bytes.Buffer
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"filesystem", emptyDir, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Empty(t, findings)
+		assert.Contains(t, logs.String(), "0 files scanned.")
+		assert.Equal(t, map[string]uint64{"files": 0}, metadata.SourceCounts)
+	})
+
+	t.Run("stdin emits no source counts", func(t *testing.T) {
+		root, stdout := newTestCLI(t)
+		var logs bytes.Buffer
+		root.runtime.stderr = &logs
+		root.SetIn(strings.NewReader("TOKEN_STDIN\n"))
+		root.SetArgs([]string{"stdin", "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		assert.NotContains(t, logs.String(), "files scanned")
+		assert.NotContains(t, logs.String(), "commits scanned")
+		assert.Nil(t, metadata.SourceCounts)
+	})
+}

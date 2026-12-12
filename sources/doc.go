@@ -14,4 +14,8 @@
 // Common, filesystem, and Git attribute constants live here. Provider-specific
 // attribute constants and resource values live with their providers. Their
 // serialized string values are stable across the package split.
+//
+// Sources report per-scan unit counts (such as commits or files scanned)
+// through the scan-scoped SummaryRecorder carried on the context passed to
+// Fragments, keeping Source implementations stateless across concurrent scans.
 package sources

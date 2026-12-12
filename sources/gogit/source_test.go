@@ -795,3 +795,94 @@ func TestTreeExpansionBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestCommitCountSummary(t *testing.T) {
+	repo := initRepo(t)
+	write := func(name, content string) {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0o600))
+	}
+	// Commit 1: adds file.
+	write("a.txt", "SECRET_ONE\n")
+	gitFixture(t, repo, "add", ".")
+	gitFixture(t, repo, "commit", "-qm", "add a")
+	// Commit 2: deletion-only commit.
+	require.NoError(t, os.Remove(filepath.Join(repo, "a.txt")))
+	gitFixture(t, repo, "add", "-A")
+	gitFixture(t, repo, "commit", "-qm", "delete a")
+	// Branch with Commit 3.
+	gitFixture(t, repo, "checkout", "-qb", "side")
+	write("side.txt", "SECRET_SIDE\n")
+	gitFixture(t, repo, "add", ".")
+	gitFixture(t, repo, "commit", "-qm", "add side")
+	// Back on main: Commit 4 (empty) + Commit 5 (merge commit).
+	gitFixture(t, repo, "checkout", "-q", "main")
+	gitFixture(t, repo, "commit", "-q", "--allow-empty", "-m", "empty commit")
+	gitFixture(t, repo, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+
+	run := func(src *Source) sources.Summary {
+		var rec sources.SummaryRecorder
+		ctx := sources.WithSummaryRecorder(t.Context(), &rec)
+		require.NoError(t, src.Fragments(ctx, func(sources.Fragment, error) error { return nil }))
+		return rec.Snapshot()
+	}
+
+	// Default history: 4 non-merge commits (add, delete, side, empty); merge is skipped.
+	got := run(&Source{RepoPath: repo})
+	require.True(t, got.Has(sources.SummaryCommits))
+	require.Equal(t, uint64(4), got.Count(sources.SummaryCommits))
+	require.False(t, got.Has(sources.SummaryFiles))
+
+	// Including merges counts the merge commit too (5 total).
+	got = run(&Source{RepoPath: repo, Include: []string{sources.GitResourceTypeMerges}})
+	require.Equal(t, uint64(5), got.Count(sources.SummaryCommits))
+
+	// Including commit-messages scans the merge commit's message too (5 total).
+	got = run(&Source{RepoPath: repo, Include: []string{sources.GitResourceTypeCommitMessages}})
+	require.Equal(t, uint64(5), got.Count(sources.SummaryCommits))
+
+	// Commit messages only (history excluded) counts all 5 commits whose messages are scanned.
+	got = run(&Source{
+		RepoPath: repo,
+		Exclude:  []string{sources.GitResourceTypeHistory},
+		Include:  []string{sources.GitResourceTypeCommitMessages},
+	})
+	require.Equal(t, uint64(5), got.Count(sources.SummaryCommits))
+
+	// Objects only (no commit walk) does not register the commits counter.
+	got = run(&Source{
+		RepoPath: repo,
+		Exclude:  []string{sources.GitResourceTypeHistory},
+		Include:  []string{sources.GitResourceTypeObjects},
+	})
+	require.False(t, got.Has(sources.SummaryCommits))
+
+	// Future --since matches 0 commits but still registers commits=0.
+	future := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
+	got = run(&Source{RepoPath: repo, Since: &future})
+	require.True(t, got.Has(sources.SummaryCommits))
+	require.Zero(t, got.Count(sources.SummaryCommits))
+
+	// Concurrent scans sharing one Source keep independent commit counts.
+	shared := &Source{RepoPath: repo}
+	var wg sync.WaitGroup
+	results := make([]sources.Summary, 4)
+	for i := range results {
+		wg.Go(func() {
+			results[i] = run(shared)
+		})
+	}
+	wg.Wait()
+	for i, s := range results {
+		require.Equal(t, uint64(4), s.Count(sources.SummaryCommits), "scan %d", i)
+	}
+
+	// Stopping early via yield error does not count unfinished commits.
+	var rec sources.SummaryRecorder
+	stopErr := errors.New("stop")
+	err := (&Source{RepoPath: repo, Workers: 1}).Fragments(
+		sources.WithSummaryRecorder(t.Context(), &rec),
+		func(sources.Fragment, error) error { return stopErr },
+	)
+	require.ErrorIs(t, err, stopErr)
+	require.Less(t, rec.Snapshot().Count(sources.SummaryCommits), uint64(4))
+}
