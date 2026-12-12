@@ -4339,6 +4339,35 @@ func BenchmarkNewDefaultConfig(b *testing.B) {
 	}
 }
 
+func TestChunksKeepLinesWhole(t *testing.T) {
+	// No blank line offers a safe boundary, so chunks must end at a line end.
+	var raw strings.Builder
+	want := make(map[string]bool)
+	for i := range 8000 {
+		value := fmt.Sprintf("Xk9mQ2vLp7%05d", i)
+		want[fmt.Sprintf("%d:%s", i+1, value)] = true
+		raw.WriteString("password=" + value + "\n")
+	}
+	scanner := mustNew(t, &config.Config{Rules: []config.Rule{{ID: "password", Regex: `password=(\w+)`, ValueGroup: 1}}})
+	for name, source := range map[string]sources.Source{
+		"reader": &sources.Reader{Content: strings.NewReader(raw.String())},
+		"file":   &filesystem.File{Content: strings.NewReader(raw.String()), Path: "passwords.env"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			findings, err := collectSourceFindings(t.Context(), scanner, source)
+			require.NoError(t, err)
+			var unexpected []string
+			for _, finding := range findings {
+				if got := fmt.Sprintf("%d:%s", finding.Location.StartLine, finding.Match.Value); !want[got] {
+					unexpected = append(unexpected, got)
+				}
+			}
+			assert.Empty(t, unexpected, "values cut at a chunk boundary")
+			assert.Len(t, findings, len(want))
+		})
+	}
+}
+
 func TestFileChunkFindingColumns(t *testing.T) {
 	const token = "TOKEN123456"
 	raw := strings.Repeat("log: "+strings.Repeat("x", 126_000)+" "+token+"\n", 4)

@@ -107,3 +107,16 @@ func readUntilSafeBoundary(r *bufio.Reader, data []byte, initialSize int, maxPee
 		}
 	}
 }
+
+// partialLine returns the unfinished line that ends chunk when lookahead found
+// no safe boundary, so the caller can move it to the start of the next chunk
+// instead of cutting it in two. Only bytes past initialSize are returned, and
+// fewer than limit, so the next read always has room to make progress. A line
+// longer than the lookahead is still split.
+func partialLine(chunk []byte, initialSize, limit int) []byte {
+	end := bytes.LastIndexByte(chunk, '\n') + 1
+	if end < initialSize || len(chunk)-end >= limit {
+		return nil
+	}
+	return chunk[end:]
+}
