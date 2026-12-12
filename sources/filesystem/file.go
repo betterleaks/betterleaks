@@ -43,8 +43,9 @@ type File struct {
 	Prefilter sources.PrefilterFunc
 	// MaxArchiveDepth limits how deep the sources will explore nested archives
 	MaxArchiveDepth int
-	// DetectArchive also identifies archives by content, for downloads whose
-	// paths do not have a filename extension. Inherited by nested archive entries.
+	// DetectArchive identifies archives by content even at depth zero, so explicit
+	// callers can report strict depth limits. Positive MaxArchiveDepth enables
+	// content identification automatically. Inherited by nested archive entries.
 	DetectArchive bool
 	// StrictArchives reports archive read failures and depth limits through
 	// yield, marking coverage incomplete instead of only logging a warning.
@@ -66,21 +67,29 @@ type ownedYieldFunc = ownedsource.YieldFunc
 
 func init() {
 	ownedsource.Register(func(ctx context.Context, s *File, yield ownedsource.YieldFunc) error {
-		return s.fragments(ctx, true, yield)
+		return s.fragments(ctx, true, yield, false, nil)
 	})
 	ownedsource.Register(func(ctx context.Context, s *Files, yield ownedsource.YieldFunc) error {
 		return s.fragments(ctx, true, yield)
 	})
 }
 
-// Fragments yields fragments for the this source
+// Fragments yields fragments for this source.
 func (s *File) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
 	return s.fragments(ctx, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
 		return yield(fragment, err)
-	})
+	}, false, nil)
 }
 
-func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) (err error) {
+// ArchiveFragments expands this file only if it is an archive. Git uses it
+// for binary blobs, which have no text patch to scan.
+func (s *File) ArchiveFragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	return s.fragments(ctx, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
+		return yield(fragment, err)
+	}, true, nil)
+}
+
+func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc, archiveOnly bool, probe *diskArchiveProbe) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -119,13 +128,22 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 		archiveName = strings.TrimSuffix(archiveName, ext) + ".tar.gz"
 	}
 
-	// Downloads may have opaque names. Local .tar files also need content
-	// inspection because their compression is not always reflected in the name.
-	if s.DetectArchive {
-		format, stream, err = archives.Identify(ctx, "", stream)
-		// Plain package-manager state files can have gzip suffixes.
-		if errors.Is(err, archives.NoMatch) && !s.decompressed &&
-			!strings.EqualFold(filepath.Ext(archiveName), ".gz") {
+	// Enabled archive scanning identifies containers independently of their names.
+	if s.DetectArchive || s.MaxArchiveDepth > 0 {
+		format, stream, err = identifyContent(ctx, stream, probe)
+		// Brotli has no magic bytes, so short binary files can decode as
+		// brotli by chance (betterleaks#522). Trust a brotli content match
+		// only when the name agrees.
+		if _, ok := format.(archives.Brotli); ok && err == nil && !strings.EqualFold(filepath.Ext(archiveName), ".br") {
+			format, err = nil, archives.NoMatch
+		}
+		// Preserve named malformed-archive recovery in permissive mode. Strict
+		// callers must still receive the original identification error. Plain
+		// package-manager state files can have gzip suffixes, so a .gz name
+		// whose content matches no format stays a plain file.
+		noMatch := errors.Is(err, archives.NoMatch)
+		plainGzip := noMatch && strings.EqualFold(filepath.Ext(archiveName), ".gz")
+		if err != nil && !s.decompressed && !plainGzip && (noMatch || !s.StrictArchives) {
 			format, _, err = archives.Identify(ctx, archiveName, nil)
 		}
 	} else if filepath.Ext(s.Path) == ".tar" {
@@ -163,6 +181,14 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 			}
 			return nil
 		}
+		if probe != nil {
+			// Preserve random access for ZIP and 7z, including name-only matches.
+			f := s.Content.(*os.File)
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			stream = f
+		}
 		if extractor, ok := format.(archives.Extractor); ok {
 			s.extractorFragmentsOwned(ctx, extractor, stream, owned, yield)
 			return nil
@@ -178,6 +204,9 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 		}
 	}
 
+	if archiveOnly {
+		return nil
+	}
 	isArchiveContent := s.archiveDepth > 0
 	return s.fileFragments(ctx, stream, isArchiveContent, owned, yield)
 }
@@ -296,7 +325,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			archiveDepth:    s.archiveDepth + 1,
 		}
 
-		return file.fragments(ctx, owned, yield)
+		return file.fragments(ctx, owned, yield, false, nil)
 	})
 
 	if err != nil {
@@ -340,7 +369,7 @@ func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor arch
 	inner.archiveDepth++
 	inner.DetectArchive = true
 	inner.decompressed = true
-	if err := inner.fragments(ctx, owned, yield); err != nil {
+	if err := inner.fragments(ctx, owned, yield, false, nil); err != nil {
 		logging.OrDiscard(s.Logger).Warn("error reading compressed file", "error", err, "path", s.FullPath())
 		s.archiveFailure(yield, err)
 		return

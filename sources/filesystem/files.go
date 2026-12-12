@@ -36,6 +36,9 @@ type Files struct {
 	MaxFileSize     int
 	Path            string
 	MaxArchiveDepth int
+	// BuiltinArchiveFormats enables faster probing for the formats bundled with
+	// Betterleaks. Leave it false when using additional archives.RegisterFormat matchers.
+	BuiltinArchiveFormats bool
 }
 
 // walkFiles calls yield concurrently from directory walkers; yield must be safe
@@ -165,11 +168,15 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 	paths := make(chan filePath, workers)
 	for range workers {
 		g.Go(func() error {
+			var probe *diskArchiveProbe
 			for name := range paths {
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				if err := s.readFile(groupCtx, name, owned, yield); err != nil {
+				if probe == nil && s.BuiltinArchiveFormats && s.MaxArchiveDepth > 0 {
+					probe = new(diskArchiveProbe)
+				}
+				if err := s.readFile(groupCtx, name, owned, probe, yield); err != nil {
 					return err
 				}
 			}
@@ -191,7 +198,7 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 	return errors.Join(producerErr, workerErr, ctx.Err())
 }
 
-func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield ownedYieldFunc) error {
+func (s *Files) readFile(ctx context.Context, name filePath, owned bool, probe *diskArchiveProbe, yield ownedYieldFunc) error {
 	f, err := os.Open(name.path)
 	if err != nil {
 		if os.IsPermission(err) {
@@ -212,5 +219,5 @@ func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield o
 		prefiltered:     true,
 	}
 
-	return file.fragments(ctx, owned, yield)
+	return file.fragments(ctx, owned, yield, false, probe)
 }
