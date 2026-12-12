@@ -4943,6 +4943,29 @@ description = "Detected a Gitea Access Token, which may expose self-hosted Git r
 regex = '''(?i)(?:gitea[_.-]?(?:token|key|secret|access))(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["gitea"]
+validate = '''
+let r = http.get("https://gitea.com/api/v1/user", {"Authorization": "token " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["login"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''
