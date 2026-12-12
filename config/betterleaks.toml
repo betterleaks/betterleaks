@@ -3408,8 +3408,39 @@ description = "Detected a Docker Hub personal access token, which may expose Doc
 regex = '''\b(dckr_pat_[A-Za-z0-9_-]{27})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["dckr_pat_"]
+validate = '''
+(components["dockerhub-personal-access-token-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the dockerhub-personal-access-token-identifier value set beside the key"} : (
+let r = http.post("https://hub.docker.com/v2/auth/token", {"Content-Type": "application/json", "Accept": "application/json"}, "{\"identifier\": \"" + (components["dockerhub-personal-access-token-identifier"]?.secret ?? "") + "\", \"secret\": \"" + finding["secret"] + "\"}");
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5
+'''
+components = [
+    { id = "dockerhub-personal-access-token-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# dockerhub-personal-access-token-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "dockerhub-personal-access-token-identifier"
+description = "Docker Hub username or identifier"
+regex = '''(?i:(?:dockerhub_username|docker_username|dockerhub_user|docker_user|dockerhub_identifier)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-zA-Z0-9]{3,30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = [
+    "dockerhub_username",
+    "docker_username",
+    "dockerhub_user",
+    "docker_user",
+    "dockerhub_identifier",
+]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) <= 0.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
