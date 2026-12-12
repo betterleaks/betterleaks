@@ -32,7 +32,7 @@ CommonJS supports `const { scanText, scanFile } = require("betterleaks")`. TypeS
 
 For custom rules, import `createScanner` from `"betterleaks"` and call `await createScanner({ configPath: "./betterleaks.toml" })` or `await createScanner({ configToml: toml })`. The returned scanner supports `scanText` and `scanFile` and compiles its rules once. Call `scanner.close()` when finished.
 
-Try the [runnable Node.js example](https://github.com/betterleaks/betterleaks/blob/main/examples/node/scan.mjs) in a project with `betterleaks` installed. Run `node scan.mjs` to scan a synthetic token or `node scan.mjs settings.env` to scan a file.
+The [runnable Node.js examples](https://github.com/betterleaks/betterleaks/tree/main/examples#python-and-nodejs) use `@betterleaks/sdk`. They show how to scan text, files and Git history, and how to redact a stream.
 
 Both functions return a promise and run the scan off the JavaScript thread using the built-in rules. A scan with no matches resolves with an empty `findings` array. File reads, invalid input, and scan limits can reject the promise. The default limits are 8 MiB of input and 10,000 findings per scan. Findings can contain raw credentials in `match.value` and `match.full`. Log rule IDs and locations when reporting detections.
 

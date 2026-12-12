@@ -6,6 +6,8 @@ Native in-process Python SDK for [Betterleaks](https://github.com/betterleaks/be
 
 For the full bundle (Python SDK + `betterleaks` CLI), install [`betterleaks`](https://github.com/betterleaks/betterleaks/blob/main/bindings/python/README.md). For the standalone CLI binary, install [`betterleaks-cli`](https://github.com/betterleaks/betterleaks/blob/main/bindings/python/cli/README.md).
 
+Try the [runnable examples](https://github.com/betterleaks/betterleaks/tree/main/examples#python-and-nodejs) for Git scans, keyed fingerprints, mock analysis and streaming redaction.
+
 ---
 
 ## Installation

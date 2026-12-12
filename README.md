@@ -218,14 +218,19 @@ func main() {
 }
 ```
 
-See the [examples directory](examples/) for runnable SDK examples covering redaction, custom configuration, analysis, regex engines, and concurrent scanning.
+See the [Go examples](examples/README.md#go) for redaction, custom configuration, analysis, regex engines and concurrent scanning.
 
 See the [`scan` package documentation](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/scan)
 for complete default-config and custom-config examples.
 
-Experimental [C, Rust, and Node.js bindings](bindings/README.md) target macOS and
-glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper and do not need
-Go installed when using a matching prebuilt archive.
+### Python, Node.js, Rust and C
+
+The experimental [native bindings](bindings/README.md) support macOS and glibc
+Linux on x86-64 and ARM64. Try the [Python and Node.js examples](examples/README.md#python-and-nodejs)
+to scan a Git diff, redact a stream or inspect a container image.
+The [Rust and C examples](examples/README.md#rust-and-c) use a matching native
+build. Rust consumers can use the safe wrapper with a prebuilt archive without
+installing Go.
 
 ### Configuration
 

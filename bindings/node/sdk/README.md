@@ -2,6 +2,8 @@
 
 Scan text and local files for leaked credentials from a Node.js application. npm installs the prebuilt native addon for your OS and CPU. Scans run in the Node process, off the JavaScript thread. The SDK installation includes no CLI executable.
 
+Try the [runnable examples](https://github.com/betterleaks/betterleaks/tree/main/examples#python-and-nodejs) for Git scans, keyed fingerprints, mock analysis and streaming redaction.
+
 ## Try it in a new project
 
 ```sh
