@@ -118,6 +118,28 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 4", "CLOUDFLARE_ORIGIN_CA: v1.0-aaa334dc886f30631ba0a610-0d98ef66290d7e50aac7c27b5986c99e6f3f1084c881d8ac0eae5de1d1aa0644076ff57022069b3237d19afe60ad045f207ef2b16387ee37b749441b2ae2e9ebe5b4606e846475d4a5"),
 		rulebuilder.NoMatch("false positive 5", "CLOUDFLARE_ORIGIN_CA: v1.0-15d20c7fccb4234ac5cdd756-d5c2630d1b606535cf9320ae7456b090e0896cec64169a92fae4e931ab0f72f111b2e4ffed5b2bb40f6fba6b2214df23b188a23693d59ce3fb0d28f7e89a2206d98271b002dac695ed"),
 	},
+	ValidateExpr: `(components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the cloudflare-global-api-key-prefixed-identifier value set beside the key"} : (
+let r = http.get("https://api.cloudflare.com/client/v4/user", {"X-Auth-Key": finding["secret"], "X-Auth-Email": (components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "")});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["result", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["result", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["result", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [400, 401, 403]) ? {"result": "invalid"} :
+validate.unknown(r)
+)`,
+	AnalyzeExpr: `let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}`,
+	Components: []config.Component{{RuleID: "cloudflare-global-api-key-prefixed-identifier", Optional: true, Within: "5L"}},
 })
 
 var _ = rulebuilder.Add(config.Rule{
@@ -180,5 +202,59 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 4", `cloudflare_api_key = "Bu0rrK-lerk6y0Suqo1qSqlDDajOk61wZchCkje4"`),
 		rulebuilder.NoMatch("false positive 5", "CLOUDFLARE_API_KEY: 5oK0U90ME14yU6CVxV90crvfqVlNH2wRKBwcLWDc"),
 		rulebuilder.NoMatch("false positive 6", `cloudflare: "oj9Yoyq0zmOyWmPPob1aoY5YSNNuJ0fbZSOURBlX"`),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "cloudflare-global-api-key-prefixed-identifier",
+	Confidence:  "high",
+	Description: "Cloudflare account email address companion for Global API Key validation",
+	Regex:       rulebuilder.Assignment([]string{"cloudflare_email", "cloudflare_auth_email", "cf_email", "cf_auth_email", "x_auth_email"}, `[-A-Za-z0-9._%+]+@[-A-Za-z0-9.]+\.[A-Za-z]{2,}`),
+	Keywords:    []string{"cloudflare_email", "cloudflare_auth_email", "cf_email", "cf_auth_email", "x_auth_email"},
+	SkipReport:  true,
+	FilterExpr:  `entropy(finding["secret"]) <= 0.0`,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("shape 1", `cloudflare_email = "8Dk7q4hf-_op@7VnPcjO5JCk7QaMTpDkIyp9zzefmppTfJ-P04CTgGum5Cw4RGD3MR2JYQX.yApRkLyywpcwKtXiefJPpgLhDELTnQpSNF"`, `8Dk7q4hf-_op@7VnPcjO5JCk7QaMTpDkIyp9zzefmppTfJ-P04CTgGum5Cw4RGD3MR2JYQX.yApRkLyywpcwKtXiefJPpgLhDELTnQpSNF`),
+		rulebuilder.NoMatchComponent("near miss 1", `cloudflare_email = "0TOFzm+RhyG.ir1+_h+C6jQjOwVDhA6aIzpXrPI4_swLd@qzAMdkW3AWhk2.E8QnVTA3leG9jhFqwWR3zZqRBA.d1hM6uQY1xFqC7lBUMqmFhSQ"`),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "cloudflare-global-api-key-prefixed",
+	Confidence:  "high",
+	Description: "Detected a Cloudflare Global API Key, potentially compromising cloud application deployments and operational security.",
+	Regex:       rulebuilder.Token(`cfk_[A-Za-z0-9]{48}`),
+	Keywords:    []string{"cfk_"},
+	Components:  []config.Component{{RuleID: "cloudflare-global-api-key-prefixed-identifier", Optional: true, Within: "5L"}},
+	ValidateExpr: `(components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the cloudflare-global-api-key-prefixed-identifier value set beside the key"} : (
+let r = http.get("https://api.cloudflare.com/client/v4/user", {"X-Auth-Key": finding["secret"], "X-Auth-Email": (components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "")});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["result", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["result", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["result", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [400, 401, 403]) ? {"result": "invalid"} :
+validate.unknown(r)
+)`,
+	AnalyzeExpr: `let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}`,
+	FilterExpr: `entropy(finding["secret"]) <= 0.0`,
+	Tests: []config.RuleTest{
+		{
+			Name:   "shape 1",
+			Input:  "token = \"cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF\"\ncloudflare_email = \"8Dk7q4hf-_op@7VnPcjO5JCk7QaMTpDkIyp9zzefmppTfJ-P04CTgGum5Cw4RGD3MR2JYQX.yApRkLyywpcwKtXiefJPpgLhDELTnQpSNF\"",
+			Expect: []config.ExpectedFinding{{Secret: "cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF", ComponentSets: []map[string]string{{"cloudflare-global-api-key-prefixed-identifier": "8Dk7q4hf-_op@7VnPcjO5JCk7QaMTpDkIyp9zzefmppTfJ-P04CTgGum5Cw4RGD3MR2JYQX.yApRkLyywpcwKtXiefJPpgLhDELTnQpSNF"}}}},
+		},
+		rulebuilder.Match("shape 1 alone", `token = "cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF"`, `cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF`),
+		rulebuilder.NoMatch("near miss 1", `token = "cfk_reNhTZoLPQs7j3JtPs6Qj19sPUWgIRB85ylbOYnBrzjVFBD"`),
 	},
 })

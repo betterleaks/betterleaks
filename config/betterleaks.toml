@@ -2273,8 +2273,97 @@ description = "Detected a Cloudflare Global API Key, potentially compromising cl
 regex = '''(?i)(?:cloudflare)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-f0-9]{37})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["cloudflare"]
+validate = '''
+(components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the cloudflare-global-api-key-prefixed-identifier value set beside the key"} : (
+let r = http.get("https://api.cloudflare.com/client/v4/user", {"X-Auth-Key": finding["secret"], "X-Auth-Email": (components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "")});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["result", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["result", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["result", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [400, 401, 403]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
+'''
+components = [
+    { id = "cloudflare-global-api-key-prefixed-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# cloudflare-global-api-key-prefixed
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "cloudflare-global-api-key-prefixed"
+description = "Detected a Cloudflare Global API Key, potentially compromising cloud application deployments and operational security."
+regex = '''\b(cfk_[A-Za-z0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["cfk_"]
+validate = '''
+(components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the cloudflare-global-api-key-prefixed-identifier value set beside the key"} : (
+let r = http.get("https://api.cloudflare.com/client/v4/user", {"X-Auth-Key": finding["secret"], "X-Auth-Email": (components["cloudflare-global-api-key-prefixed-identifier"]?.secret ?? "")});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["result", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["result", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["result", "username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [400, 401, 403]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
+filter = '''
+entropy(finding["secret"]) <= 0.0
+'''
+components = [
+    { id = "cloudflare-global-api-key-prefixed-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# cloudflare-global-api-key-prefixed-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "cloudflare-global-api-key-prefixed-identifier"
+description = "Cloudflare account email address companion for Global API Key validation"
+regex = '''(?i:(?:cloudflare_email|cloudflare_auth_email|cf_email|cf_auth_email|x_auth_email)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([-A-Za-z0-9._%+]+@[-A-Za-z0-9.]+\.[A-Za-z]{2,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = [
+    "cloudflare_email",
+    "cloudflare_auth_email",
+    "cf_email",
+    "cf_auth_email",
+    "x_auth_email",
+]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) <= 0.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
