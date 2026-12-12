@@ -33,6 +33,7 @@ func azureNamespace(rt *runtimeBindings) map[string]any {
 		"validateServicePrincipal": rt.azureValidateServicePrincipal,
 		"validateAppConfig":        rt.azureValidateAppConfig,
 		"validateServiceBusSAS":    rt.azureValidateServiceBusSAS,
+		"listOpenAIModels":         rt.azureListOpenAIModels,
 	}
 }
 
@@ -269,6 +270,20 @@ func (rt *runtimeBindings) azureValidateServiceBusSAS(connectionString string) m
 	azureAddXMLError(out, body)
 	azureAddJSONError(out, body)
 	return out
+}
+
+func (rt *runtimeBindings) azureListOpenAIModels(instance, service, key string) (map[string]any, error) {
+	endpoint := url.URL{
+		Scheme: "https",
+		Host:   instance + "." + service + ".azure.com",
+		Path:   "/openai/v1/models",
+	}
+	response, err := rt.httpGet(endpoint.String(), map[string]string{"api-key": key})
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return map[string]any{"status": int64(0), "dns_error": true}, nil
+	}
+	return response, err
 }
 
 func parseAzureConnectionString(s string) map[string]string {

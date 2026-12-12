@@ -1187,6 +1187,21 @@ components = [
 ]
 
 # ──────────────────────────────────────────────────────────────────────────────
+# azure-ai-services-instance
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "azure-ai-services-instance"
+description = "Detected an Azure AI resource hostname exposing a unique Microsoft Foundry / Azure OpenAI resource name."
+regex = '''(?im)(?:^|[\t "'\x60=(:,<\[{])(?:(?:https?|wss?)://)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(?P<azure_service>openai|cognitiveservices|services\.ai)\.azure\.com(?::[0-9]{1,5})?(?:[/?#\s"'\x60,;)}\]>]|$)|(?:^|[^\w.\r\n-])(?:(?:azure[_.-]?open[_.-]?ai|azure[_.-]?cognitive[_.-]?services)[_.-]?)?instance(?:[_.-]?(?:name|id))?["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:["'\x60 \t\r,;)}\]#]|$)'''
+confidence = "medium"
+keywords = [
+    "openai.azure.com",
+    "cognitiveservices.azure.com",
+    "services.ai.azure.com",
+]
+skipReport = true
+
+# ──────────────────────────────────────────────────────────────────────────────
 # azure-app-configuration-connection-string
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
@@ -7609,6 +7624,78 @@ keywords = [
 filter = '''
 entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 '''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# microsoft-cask-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "microsoft-cask-key"
+description = "Detected a Microsoft Common Annotated Security Key (CASK)."
+regex = '''(?:^|[^A-Za-z0-9+/_-])([A-Za-z0-9+/]{52}JQQJ[A-Za-z0-9+/]{28})(?:[^A-Za-z0-9+/_=-]|$)'''
+confidence = "high"
+keywords = ["jqqj"]
+validate = '''
+finding["secret"] contains "ACOG" ? (
+let instance = lower(components["azure-ai-services-instance"]?.secret ?? "");
+let service = lower(components["azure-ai-services-instance"]?.captures?.azure_service ?? "openai");
+if service == "cognitiveservices" {
+  {"result": "unknown", "reason": "Azure Cognitive Services validation requires a service-specific API route"}
+} else if instance matches "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" && service in ["openai", "services.ai"] {
+  let r = azure.listOpenAIModels(instance, service, finding["secret"]);
+  r.dns_error == true ? {
+    "result": "unknown", "reason": "DNS could not resolve the Azure endpoint"
+  } : r.status == 200 && type(r.json) == "map" && r.json?.object == "list" && type(r.json?.data) == "array" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "invalid", "reason": "API key rejected by this Azure instance"
+  } : validate.unknown(r)
+} else {
+  {"result": "needs_validation", "reason": "Validation requires an Azure OpenAI or AI Services instance"}
+}
+) : {
+  "result": "needs_validation",
+  "reason": "Microsoft CASK key lacks the Azure Cognitive Services signature (ACOG)"
+}
+'''
+components = [
+    { id = "azure-ai-services-instance", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# microsoft-legacy-openai-azure-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "microsoft-legacy-openai-azure-key"
+description = "Detected a legacy Azure OpenAI or Cognitive Services API key alongside an Azure instance."
+regex = '''(?im)(?:^|[^\w.\r\n-])(?:(?:(?:azure(?:[_.-]?(?:open[_.-]?ai|cognitive[_.-]?services))?|open[_.-]?ai|key)[_.-]?)?(?:api[_.-]?)?key|authvalue|ocp-apim-subscription-key)["'\x60]?[ \t]*(?:=>|:=|=|:)[ \t]*["'\x60]?([a-f0-9]{32})(?:\\?["'\x60]|[ \t\r,;)}\]]|$)'''
+confidence = "medium"
+keywords = [
+    "openai.azure.com",
+    "cognitiveservices.azure.com",
+    "services.ai.azure.com",
+    "azureopenai",
+]
+validate = '''
+let instance = lower(components["azure-ai-services-instance"]?.secret ?? "");
+let service = lower(components["azure-ai-services-instance"]?.captures?.azure_service ?? "openai");
+if service == "cognitiveservices" {
+  {"result": "unknown", "reason": "Azure Cognitive Services validation requires a service-specific API route"}
+} else if instance matches "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" && service in ["openai", "services.ai"] {
+  let r = azure.listOpenAIModels(instance, service, finding["secret"]);
+  r.dns_error == true ? {
+    "result": "unknown", "reason": "DNS could not resolve the Azure endpoint"
+  } : r.status == 200 && type(r.json) == "map" && r.json?.object == "list" && type(r.json?.data) == "array" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "invalid", "reason": "API key rejected by this Azure instance"
+  } : validate.unknown(r)
+} else {
+  {"result": "needs_validation", "reason": "Validation requires an Azure OpenAI or AI Services instance"}
+}
+'''
+components = [
+    { id = "azure-ai-services-instance", within = "5L" },
+]
 
 # ──────────────────────────────────────────────────────────────────────────────
 # microsoft-teams-webhook
