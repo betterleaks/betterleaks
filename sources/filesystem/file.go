@@ -123,6 +123,13 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 	// inspection because their compression is not always reflected in the name.
 	if s.DetectArchive {
 		format, stream, err = archives.Identify(ctx, "", stream)
+		// Brotli has no magic number, so a content match is a guess that often
+		// mistakes other binary data for it. Decoding such data hides the
+		// original bytes from the scan. Require the .br extension as well.
+		if _, ok := format.(archives.Brotli); ok &&
+			(s.decompressed || !strings.EqualFold(filepath.Ext(archiveName), ".br")) {
+			format, err = nil, archives.NoMatch
+		}
 		// Plain package-manager state files can have gzip suffixes.
 		if errors.Is(err, archives.NoMatch) && !s.decompressed &&
 			!strings.EqualFold(filepath.Ext(archiveName), ".gz") {

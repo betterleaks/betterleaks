@@ -576,8 +576,9 @@ betterleaks url https://example.com/export.txt --max-target-megabytes 20
 
 The response is downloaded to a temporary file and scanned through the shared
 file and archive handling. Archives are identified by content, including downloads
-with no filename extension and redirects to download endpoints. The default
-request timeout is five minutes.
+with no filename extension and redirects to download endpoints. A bare Brotli
+stream has no signature, so it is decompressed only when the name ends in `.br`.
+The default request timeout is five minutes.
 `--max-target-megabytes` limits the downloaded response (zero is unlimited);
 oversized responses are skipped before scanning, including chunked responses.
 Archive recursion follows `--max-archive-depth`. Temporary downloads are removed
