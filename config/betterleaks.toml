@@ -3371,6 +3371,31 @@ description = "Discovered a Doppler API token, posing a risk to environment and 
 regex = '''dp\.pt\.(?i)[a-z0-9]{43}'''
 confidence = "high"
 keywords = ["dp.pt."]
+validate = '''
+let r = http.get("https://api.doppler.com/v3/me", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["principal", "slug"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_id": reduce(["workplace", "slug"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_name": reduce(["workplace", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "account": {
+      "id": type(input["account_id"]) == "string" ? input["account_id"] : type(input["account_id"]) in ["int", "float"] ? toJSON(input["account_id"]) : "",
+      "name": type(input["account_name"]) == "string" ? input["account_name"] : ""
+    }
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) <= 2.0
 '''
