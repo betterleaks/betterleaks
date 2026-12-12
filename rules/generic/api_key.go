@@ -54,7 +54,7 @@ func genericCredential() config.Rule {
 	operator := `(?:(?:=>|:{1,3}=|\|\||\?=|[=:])(?:` + recordLabel + `)?|,(?:` + jsonRecordValue + `)?|['"]` + jsonRecordSpace + `(?:value[ \t]*=|>))`
 	// Keep the identifier on one line. Whitespace may precede the operator,
 	// but a comment must not absorb the next line's field or assignment.
-	identifier := `(?:` + identifiers + `)[ \t'"\w.-]{0,20}[ \t'"]{0,20}` + jsonRecordSpace
+	identifier := `(?:` + identifiers + `)[ \t'"\w.-]{0,20}[ \t'"\\]{0,20}` + jsonRecordSpace
 	// Require the opening '<'. Rejecting closing tags in a filter is too late:
 	// a discarded match could have already consumed the next element's secret.
 	xmlIdentifier := `<[\w.:-]{0,64}(?:` + identifiers + `)[\w.:-]{0,20}` + xmlOpeningTagEnd
@@ -63,7 +63,7 @@ func genericCredential() config.Rule {
 		Confidence:  "low",
 		Description: "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
 		Regex: `(?i)(?:` + identifier + operator + `|` + xmlIdentifier + `)` + structuredValuePrefix + `(?:<!\[CDATA\[)?` +
-			`[\x60'"\s=]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
+			`[\x60'"\s=\\]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
 		Keywords: []string{
 			"access",
 			"api",
