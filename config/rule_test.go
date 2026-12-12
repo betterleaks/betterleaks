@@ -14,6 +14,19 @@ func TestRuleValidateRechecksCurrentData(t *testing.T) {
 	require.ErrorContains(t, rule.Validate(), "|id| is missing or empty")
 }
 
+func TestRuleValidateAssertsRuleIsNotNil(t *testing.T) {
+	var rule *Rule
+	require.ErrorContains(t, rule.Validate(), "rule is required")
+}
+
+func TestRuleValidateBuildsHelpfulErrorWhenMissingID(t *testing.T) {
+	rule := Rule{Description: "test-description", Regex: "test-regex", Path: "test-path"}
+	err := rule.Validate()
+	require.ErrorContains(t, err, "description: test-description")
+	require.ErrorContains(t, err, "regex: test-regex")
+	require.ErrorContains(t, err, "path: test-path")
+}
+
 func TestRuleValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -136,6 +149,7 @@ regex = "valid"
 
 func TestRuleTestSchema(t *testing.T) {
 	const rule = "[[rules]]\nid='key'\nregex='TOKEN'\n"
+	const otherRule = "\n[[rules]]\nid='otherRule'\nregex='OTHER'\n"
 	for _, tc := range []struct{ name, ruleFields, test, want string }{
 		{"negative", "", "name='negative'\ninput=''\nexpect=[]", ""},
 		{"positive", "", "name='positive'\ninput='TOKEN'\nexpect=[{secret='TOKEN'}]", ""},
@@ -147,12 +161,13 @@ func TestRuleTestSchema(t *testing.T) {
 		{"visible match", "", "name='mode'\nmode='match'\nexpect=[]", "skipReport leaf"},
 		{"hidden match", "skipReport=true\n", "name='mode'\nmode='match'\nexpect=[]", ""},
 		{"different rule", "", "name='owner'\nexpect=[{rule='other',secret='TOKEN'}]", "expected rule must be"},
+		{"known component", "components=[{id='otherRule'}]\n", "name='known component'\nexpect=[{secret='TOKEN',componentSets=[{otherRule='2'}]}]", ""},
 		{"unknown component", "", "name='component'\nexpect=[{secret='TOKEN',componentSets=[{other='VALUE'}]}]", "unknown expected component"},
 		{"unknown field", "", "name='typo'\nexpect=[]\ninpt='TOKEN'", "rules.tests.inpt"},
 		{"unknown expected field", "", "name='typo'\nexpect=[{secrt='TOKEN'}]", "rules.tests.expect.secrt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := ParseTOMLString(rule+tc.ruleFields+"[[rules.tests]]\n"+tc.test, "fixtures.toml")
+			cfg, err := ParseTOMLString(rule+tc.ruleFields+"[[rules.tests]]\n"+tc.test+otherRule, "fixtures.toml")
 			if tc.want != "" {
 				require.ErrorContains(t, err, tc.want)
 				return
