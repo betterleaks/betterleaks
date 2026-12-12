@@ -174,48 +174,48 @@ func (c *findingCollector) Add(finding report.Finding) error {
 }
 
 func (c *findingCollector) Count() int {
-	return c.scan.NumFindings
+	return c.scan.Summary.NumFindings
 }
 
 func (c *findingCollector) countFinding(finding report.Finding) {
-	c.scan.NumFindings++
+	c.scan.Summary.NumFindings++
 	switch finding.Confidence {
 	case "high":
-		c.scan.ConfidenceCounts.High++
+		c.scan.Summary.ConfidenceCounts.High++
 	case "medium":
-		c.scan.ConfidenceCounts.Medium++
+		c.scan.Summary.ConfidenceCounts.Medium++
 	case "low":
-		c.scan.ConfidenceCounts.Low++
+		c.scan.Summary.ConfidenceCounts.Low++
 	case "":
-		c.scan.ConfidenceCounts.None++
+		c.scan.Summary.ConfidenceCounts.None++
 	default:
-		c.scan.ConfidenceCounts.Other++
+		c.scan.Summary.ConfidenceCounts.Other++
 	}
 	switch finding.Analysis.Severity {
 	case report.SeverityHigh:
-		c.scan.SeverityCounts.High++
+		c.scan.Summary.SeverityCounts.High++
 	case report.SeverityMedium:
-		c.scan.SeverityCounts.Medium++
+		c.scan.Summary.SeverityCounts.Medium++
 	case report.SeverityNone:
-		c.scan.SeverityCounts.None++
+		c.scan.Summary.SeverityCounts.None++
 	default:
-		c.scan.SeverityCounts.Unknown++
+		c.scan.Summary.SeverityCounts.Unknown++
 	}
 	switch finding.Analysis.Status {
 	case report.ValidationStatusValid:
-		c.scan.StatusCounts.Valid++
+		c.scan.Summary.StatusCounts.Valid++
 	case report.ValidationStatusInvalid:
-		c.scan.StatusCounts.Invalid++
+		c.scan.Summary.StatusCounts.Invalid++
 	case report.ValidationStatusRevoked:
-		c.scan.StatusCounts.Revoked++
+		c.scan.Summary.StatusCounts.Revoked++
 	case report.ValidationStatusNeedsValidation:
-		c.scan.StatusCounts.NeedsValidation++
+		c.scan.Summary.StatusCounts.NeedsValidation++
 	case report.ValidationStatusError:
-		c.scan.StatusCounts.Error++
+		c.scan.Summary.StatusCounts.Error++
 	case report.ValidationStatusNone:
-		c.scan.StatusCounts.None++
+		c.scan.Summary.StatusCounts.None++
 	default:
-		c.scan.StatusCounts.Unknown++
+		c.scan.Summary.StatusCounts.Unknown++
 	}
 }
 

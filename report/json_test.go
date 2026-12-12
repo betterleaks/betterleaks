@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/sources"
@@ -210,4 +211,81 @@ func TestWriteJSON(t *testing.T) {
 	want, err := os.ReadFile("../testdata/expected/report/json_simple.json")
 	require.NoError(t, err)
 	assert.JSONEq(t, string(want), output.String())
+}
+
+func TestScanMetadataMatchesJSONSchema(t *testing.T) {
+	rawSchema, err := os.ReadFile("../docs/schemas/findings.schema.json")
+	require.NoError(t, err)
+	var schema struct {
+		Defs map[string]struct {
+			Required   []string       `json:"required"`
+			Properties map[string]any `json:"properties"`
+		} `json:"$defs"`
+		Examples []json.RawMessage `json:"examples"`
+	}
+	require.NoError(t, json.Unmarshal(rawSchema, &schema))
+	require.NotEmpty(t, schema.Examples)
+	for i, example := range schema.Examples {
+		var doc struct {
+			SchemaVersion string       `json:"schema_version"`
+			Scan          ScanMetadata `json:"scan"`
+			Findings      []Finding    `json:"findings"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(example))
+		dec.DisallowUnknownFields()
+		require.NoError(t, dec.Decode(&doc), "example %d must decode strictly into ScanMetadata", i)
+		assert.Equal(t, SchemaVersion, doc.SchemaVersion)
+	}
+
+	now := time.Date(2026, 9, 23, 17, 0, 0, 0, time.UTC)
+	full := ScanMetadata{
+		State:              ScanStateComplete,
+		Source:             ScanSource{Type: "git", Targets: []string{"."}},
+		Started:            now,
+		Finished:           now.Add(time.Second),
+		BetterleaksVersion: "v2.0.0",
+		ConfigHash:         "0000000000000000000000000000000000000000000000000000000000000000",
+		Summary: ScanSummary{
+			BytesScanned:  123,
+			SourceSummary: &sources.Summary{Counts: map[string]uint64{sources.SummaryCommits: 4}},
+		},
+	}
+	encoded, err := json.Marshal(full)
+	require.NoError(t, err)
+
+	var scanObj map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &scanObj))
+	for k := range scanObj {
+		assert.Contains(t, schema.Defs["scan"].Properties, k, "unexpected scan key %q", k)
+	}
+	for _, req := range schema.Defs["scan"].Required {
+		assert.Contains(t, scanObj, req, "missing required scan key %q", req)
+	}
+
+	summaryObj, ok := scanObj["summary"].(map[string]any)
+	require.True(t, ok)
+	for k := range summaryObj {
+		assert.Contains(t, schema.Defs["scanSummary"].Properties, k, "unexpected summary key %q", k)
+	}
+	for _, req := range schema.Defs["scanSummary"].Required {
+		assert.Contains(t, summaryObj, req, "missing required summary key %q", req)
+	}
+
+	sourceSummaryObj, ok := summaryObj["source_summary"].(map[string]any)
+	require.True(t, ok)
+	for k := range sourceSummaryObj {
+		assert.Contains(t, schema.Defs["sourceSummary"].Properties, k, "unexpected source_summary key %q", k)
+	}
+
+	// Without SourceSummary, source_summary must be omitted while required keys remain present.
+	full.Summary.SourceSummary = nil
+	encoded, err = json.Marshal(full)
+	require.NoError(t, err)
+	var withoutSource map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &withoutSource))
+	summaryObj = withoutSource["summary"].(map[string]any)
+	assert.NotContains(t, summaryObj, "source_summary")
+	for _, req := range schema.Defs["scanSummary"].Required {
+		assert.Contains(t, summaryObj, req, "missing required summary key %q", req)
+	}
 }

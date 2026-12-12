@@ -65,6 +65,10 @@ type File struct {
 	// increment the filesystem summary counter (not nested archive entries or
 	// File instances embedded inside other sources).
 	countOnScan *atomic.Uint64
+	// scanFailed links nested archive/decompressed File instances back to the
+	// top-level file's failure flag so unreadable content or corrupt archives do
+	// not increment countOnScan.
+	scanFailed *bool
 }
 
 type ownedYieldFunc = ownedsource.YieldFunc
@@ -92,10 +96,18 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 	if !s.prefiltered && s.Prefilter != nil && s.Prefilter(s.attributes(s.FullPath())) {
 		return nil
 	}
+	var localFailed bool
+	scanFailed := s.scanFailed
+	if scanFailed == nil && s.countOnScan != nil {
+		scanFailed = &localFailed
+	}
 	// Archive walkers may log errors. Preserve callback errors for every caller.
 	var yieldErr error
 	emit := yield
 	yield = func(fragment sources.Fragment, buf *[]byte, err error) error {
+		if err != nil && scanFailed != nil {
+			*scanFailed = true
+		}
 		if yieldErr != nil {
 			chunkpool.Put(buf)
 			return yieldErr
@@ -115,7 +127,7 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 		if err == nil {
 			err = ctx.Err()
 		}
-		if err == nil && scanned && s.countOnScan != nil {
+		if err == nil && scanned && s.countOnScan != nil && (scanFailed == nil || !*scanFailed) {
 			s.countOnScan.Add(1)
 		}
 	}()
@@ -174,12 +186,12 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 		}
 		if extractor, ok := format.(archives.Extractor); ok {
 			scanned = true
-			s.extractorFragmentsOwned(ctx, extractor, stream, owned, yield)
+			s.extractorFragmentsOwned(ctx, extractor, stream, owned, scanFailed, yield)
 			return nil
 		}
 		if decompressor, ok := format.(archives.Decompressor); ok {
 			scanned = true
-			s.decompressorFragmentsOwned(ctx, decompressor, stream, owned, yield)
+			s.decompressorFragmentsOwned(ctx, decompressor, stream, owned, scanFailed, yield)
 			return nil
 		}
 		logging.OrDiscard(s.Logger).Warn("skipping unknown archive type", "path", s.FullPath())
@@ -191,17 +203,17 @@ func (s *File) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) 
 
 	isArchiveContent := s.archiveDepth > 0
 	scanned = true
-	return s.fileFragments(ctx, stream, isArchiveContent, owned, yield)
+	return s.fileFragments(ctx, stream, isArchiveContent, owned, scanFailed, yield)
 }
 
 // extractorFragments recursively crawls archives and yields fragments
 func (s *File) extractorFragments(ctx context.Context, extractor archives.Extractor, reader io.Reader, yield sources.FragmentsFunc) {
-	s.extractorFragmentsOwned(ctx, extractor, reader, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
+	s.extractorFragmentsOwned(ctx, extractor, reader, false, s.scanFailed, func(fragment sources.Fragment, _ *[]byte, err error) error {
 		return yield(fragment, err)
 	})
 }
 
-func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.Extractor, reader io.Reader, owned bool, yield ownedYieldFunc) {
+func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.Extractor, reader io.Reader, owned bool, scanFailed *bool, yield ownedYieldFunc) {
 	// Malformed archives can make the extraction library panic (e.g. a tiny
 	// .rar whose block header encodes a bogus size). Recover here so a bad
 	// archive is skipped with a warning instead of killing the process. This
@@ -211,7 +223,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 	defer func() {
 		if r := recover(); r != nil {
 			logging.OrDiscard(s.Logger).Warn("skipping archive: panic during extraction", "path", s.FullPath(), "panic", fmt.Sprint(r))
-			s.archiveFailure(yield, fmt.Errorf("archive extraction panic: %v", r))
+			s.archiveFailure(yield, scanFailed, fmt.Errorf("archive extraction panic: %v", r))
 		}
 	}()
 
@@ -220,7 +232,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 	if compressed, ok := extractor.(archives.CompressedArchive); ok && s.StrictArchives {
 		inner, err := compressed.Compression.OpenReader(reader)
 		if err != nil {
-			s.archiveFailure(yield, err)
+			s.archiveFailure(yield, scanFailed, err)
 			return
 		}
 		var stopped error
@@ -235,13 +247,13 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 		}
 		defer func() {
 			if err := inner.Close(); err != nil && stopped == nil {
-				s.archiveFailure(yield, err)
+				s.archiveFailure(yield, scanFailed, err)
 			}
 		}()
 		defer func() {
 			if stopped == nil && ctx.Err() == nil {
 				if err := drainArchive(ctx, inner); err != nil {
-					s.archiveFailure(yield, err)
+					s.archiveFailure(yield, scanFailed, err)
 				}
 			}
 		}()
@@ -254,7 +266,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			tmpfile, err := os.CreateTemp("", "betterleaks-archive-")
 			if err != nil {
 				logging.OrDiscard(s.Logger).Warn("could not create archive tmp file", "error", err, "path", s.FullPath())
-				s.archiveFailure(yield, err)
+				s.archiveFailure(yield, scanFailed, err)
 				return
 			}
 			defer func() {
@@ -265,7 +277,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			_, err = io.Copy(tmpfile, reader)
 			if err != nil {
 				logging.OrDiscard(s.Logger).Warn("could not copy archive file", "error", err, "path", s.FullPath())
-				s.archiveFailure(yield, err)
+				s.archiveFailure(yield, scanFailed, err)
 				return
 			}
 
@@ -283,7 +295,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 		innerReader, err := d.Open()
 		if err != nil {
 			logging.OrDiscard(s.Logger).Warn("could not open archive inner file", "error", err, "path", s.FullPath())
-			return s.archiveFailure(yield, err)
+			return s.archiveFailure(yield, scanFailed, err)
 		}
 		defer innerReader.Close()
 
@@ -306,6 +318,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			DetectArchive:   s.DetectArchive,
 			StrictArchives:  s.StrictArchives,
 			archiveDepth:    s.archiveDepth + 1,
+			scanFailed:      scanFailed,
 		}
 
 		return file.fragments(ctx, owned, yield)
@@ -313,37 +326,37 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 
 	if err != nil {
 		logging.OrDiscard(s.Logger).Warn("error reading archive", "error", err, "path", s.FullPath())
-		s.archiveFailure(yield, err)
+		s.archiveFailure(yield, scanFailed, err)
 	}
 }
 
 // decompressorFragments inspects each decoded stream for further archives or
 // compression. A compression-only wrapper consumes one archive-depth level.
 func (s *File) decompressorFragments(ctx context.Context, decompressor archives.Decompressor, reader io.Reader, yield sources.FragmentsFunc) {
-	s.decompressorFragmentsOwned(ctx, decompressor, reader, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
+	s.decompressorFragmentsOwned(ctx, decompressor, reader, false, s.scanFailed, func(fragment sources.Fragment, _ *[]byte, err error) error {
 		return yield(fragment, err)
 	})
 }
 
-func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor archives.Decompressor, reader io.Reader, owned bool, yield ownedYieldFunc) {
+func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor archives.Decompressor, reader io.Reader, owned bool, scanFailed *bool, yield ownedYieldFunc) {
 	// Register recovery before cleanup so it runs last and can also catch a
 	// panic from closing a malformed decompressor reader.
 	defer func() {
 		if r := recover(); r != nil {
 			logging.OrDiscard(s.Logger).Warn("skipping compressed file: panic during decompression", "path", s.FullPath(), "panic", fmt.Sprint(r))
-			s.archiveFailure(yield, fmt.Errorf("archive decompression panic: %v", r))
+			s.archiveFailure(yield, scanFailed, fmt.Errorf("archive decompression panic: %v", r))
 		}
 	}()
 
 	innerReader, err := decompressor.OpenReader(reader)
 	if err != nil {
 		logging.OrDiscard(s.Logger).Warn("could not read compressed file", "error", err, "path", s.FullPath())
-		s.archiveFailure(yield, err)
+		s.archiveFailure(yield, scanFailed, err)
 		return
 	}
 	defer func() {
 		if err := innerReader.Close(); err != nil {
-			s.archiveFailure(yield, err)
+			s.archiveFailure(yield, scanFailed, err)
 		}
 	}()
 
@@ -353,14 +366,15 @@ func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor arch
 	inner.DetectArchive = true
 	inner.decompressed = true
 	inner.countOnScan = nil
+	inner.scanFailed = scanFailed
 	if err := inner.fragments(ctx, owned, yield); err != nil {
 		logging.OrDiscard(s.Logger).Warn("error reading compressed file", "error", err, "path", s.FullPath())
-		s.archiveFailure(yield, err)
+		s.archiveFailure(yield, scanFailed, err)
 		return
 	}
 	if s.StrictArchives && ctx.Err() == nil {
 		if err := drainArchive(ctx, innerReader); err != nil {
-			s.archiveFailure(yield, err)
+			s.archiveFailure(yield, scanFailed, err)
 		}
 	}
 }
@@ -385,7 +399,10 @@ func (r archiveDrainReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-func (s *File) archiveFailure(yield ownedYieldFunc, err error) error {
+func (s *File) archiveFailure(yield ownedYieldFunc, scanFailed *bool, err error) error {
+	if scanFailed != nil {
+		*scanFailed = true
+	}
 	if s.StrictArchives {
 		// Fragments' wrapper retains callback errors, including errors returned
 		// inside the archive library's callback or panic recovery.
@@ -397,7 +414,7 @@ func (s *File) archiveFailure(yield ownedYieldFunc, err error) error {
 
 // fileFragments adds filesystem policy and metadata to source-neutral reader
 // fragments.
-func (s *File) fileFragments(ctx context.Context, content io.Reader, isArchiveContent, owned bool, yield ownedYieldFunc) error {
+func (s *File) fileFragments(ctx context.Context, content io.Reader, isArchiveContent, owned bool, scanFailed *bool, yield ownedYieldFunc) error {
 	fullPath := s.FullPath()
 	fragmentPath := fullPath
 	if isWindows {
@@ -433,6 +450,9 @@ func (s *File) fileFragments(ctx context.Context, content io.Reader, isArchiveCo
 
 		if readErr != nil {
 			chunkpool.Put(buf)
+			if scanFailed != nil {
+				*scanFailed = true
+			}
 			if isArchiveContent {
 				logging.OrDiscard(s.Logger).Warn("could not read archive content", "error", readErr, "path", fullPath)
 				if s.StrictArchives {

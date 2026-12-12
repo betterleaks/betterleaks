@@ -3,6 +3,7 @@ package filesystem
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -687,4 +688,56 @@ func TestFilesSummaryCount(t *testing.T) {
 		func(sources.Fragment, error) error { return nil },
 	))
 	assert.True(t, fileRec.Snapshot().Empty())
+}
+
+type failingReader struct {
+	err error
+}
+
+func (r failingReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestFilesSummaryExcludesBrokenArchivesAndReadErrors(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.txt"), []byte("ok"), 0o600))
+
+	// Valid gzip archive should count as 1 file.
+	var validGzip bytes.Buffer
+	gw := gzip.NewWriter(&validGzip)
+	_, err := gw.Write([]byte("compressed content"))
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "good.txt.gz"), validGzip.Bytes(), 0o600))
+
+	// Corrupt zip and corrupt gzip headers should NOT count as scanned files.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.zip"), []byte("not a zip"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken-header.gz"), []byte("not a gzip"), 0o600))
+
+	// Valid gzip header with truncated/corrupt compressed body should NOT count either.
+	truncatedGzip := append([]byte(nil), validGzip.Bytes()[:len(validGzip.Bytes())-6]...)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "broken-body.gz"), truncatedGzip, 0o600))
+
+	var rec sources.SummaryRecorder
+	ctx := sources.WithSummaryRecorder(t.Context(), &rec)
+	src := &Files{Path: dir, MaxArchiveDepth: 4}
+	require.NoError(t, src.Fragments(ctx, func(sources.Fragment, error) error { return nil }))
+	assert.Equal(t, uint64(2), rec.Snapshot().Count(sources.SummaryFiles))
+
+	// Unreadable regular file that yields a non-fatal read error (caller returns nil) must not count.
+	var counter atomic.Uint64
+	var yieldedErr error
+	unreadable := &File{
+		Content:     failingReader{err: errors.New("disk read failed")},
+		Path:        "unreadable.txt",
+		countOnScan: &counter,
+	}
+	require.NoError(t, unreadable.Fragments(t.Context(), func(_ sources.Fragment, err error) error {
+		if err != nil {
+			yieldedErr = err
+		}
+		return nil
+	}))
+	require.Error(t, yieldedErr)
+	assert.Zero(t, counter.Load())
 }

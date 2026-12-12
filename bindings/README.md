@@ -176,6 +176,9 @@ Betterleaks report representation:
 }
 ```
 
+When a source reports unit counts (such as `commits` for Git scans), `summary`
+also includes `"source_summary": { "counts": { ... } }`.
+
 Return codes are declared in the header. On failure, an error buffer contains
 UTF-8 text, and no partial result is returned. Free every result and error buffer
 with `bl_buffer_free`, and every scanner with `bl_scanner_free`. Buffers are

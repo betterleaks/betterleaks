@@ -287,8 +287,17 @@ pub struct ScanResult {
 
 #[derive(Debug, Deserialize)]
 #[non_exhaustive]
+pub struct SourceSummary {
+    #[serde(default)]
+    pub counts: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[non_exhaustive]
 pub struct ScanSummary {
     pub bytes_inspected: u64,
+    #[serde(default)]
+    pub source_summary: Option<SourceSummary>,
     pub findings: u64,
 }
 

@@ -356,13 +356,13 @@ func (s summarySource) Fragments(ctx context.Context, yield sources.FragmentsFun
 func TestScanSummaryIncludesIsolatedSourceSummary(t *testing.T) {
 	scanner := mustNew(t, testConfig())
 
-	// Source without counters leaves ScanSummary.Source empty.
+	// Source without counters leaves ScanSummary.SourceSummary empty.
 	plain, err := scanner.Scan(t.Context(), fragmentSource{fragments: []sources.Fragment{{Raw: "secret-alpha"}}}, nil)
 	require.NoError(t, err)
-	assert.True(t, plain.Source.Empty())
-	assert.Nil(t, plain.Source.Counts)
+	assert.True(t, plain.SourceSummary.Empty())
+	assert.Nil(t, plain.SourceSummary.Counts)
 
-	// Nested Scan invoked from a Handler keeps its own isolated Source summary.
+	// Nested Scan invoked from a Handler keeps its own isolated SourceSummary.
 	outerSrc := summarySource{
 		fragments: []sources.Fragment{{Raw: "secret-alpha"}},
 		counts:    map[string]uint64{sources.SummaryCommits: 3},
@@ -377,10 +377,10 @@ func TestScanSummaryIncludesIsolatedSourceSummary(t *testing.T) {
 		return innerErr
 	})
 	require.NoError(t, err)
-	assert.Equal(t, uint64(3), outerSummary.Source.Count(sources.SummaryCommits))
-	assert.False(t, outerSummary.Source.Has(sources.SummaryFiles))
-	assert.Equal(t, uint64(7), innerSummary.Source.Count(sources.SummaryFiles))
-	assert.False(t, innerSummary.Source.Has(sources.SummaryCommits))
+	assert.Equal(t, uint64(3), outerSummary.SourceSummary.Count(sources.SummaryCommits))
+	assert.False(t, outerSummary.SourceSummary.Has(sources.SummaryFiles))
+	assert.Equal(t, uint64(7), innerSummary.SourceSummary.Count(sources.SummaryFiles))
+	assert.False(t, innerSummary.SourceSummary.Has(sources.SummaryCommits))
 }
 
 func TestScannerRequiresConstruction(t *testing.T) {

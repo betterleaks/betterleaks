@@ -590,7 +590,7 @@ func bytesConvert(bytes uint64) string {
 
 func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	total.BytesInspected += next.BytesInspected
-	total.Source.Merge(next.Source)
+	total.SourceSummary.Merge(next.SourceSummary)
 	total.DetectedFindings += next.DetectedFindings
 	total.EmittedFindings += next.EmittedFindings
 	if total.ValidationCounts == nil {
@@ -609,8 +609,11 @@ func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary
 	if err == nil {
 		findings.scan.State = report.ScanStateComplete
 	}
-	findings.scan.BytesScanned = summary.BytesInspected
-	findings.scan.SourceCounts = summary.Source.Clone().Counts
+	findings.scan.Summary.BytesScanned = summary.BytesInspected
+	if !summary.SourceSummary.Empty() {
+		cloned := summary.SourceSummary.Clone()
+		findings.scan.Summary.SourceSummary = &cloned
+	}
 	// Resolve cancellation before finalization so interrupted reports cannot be
 	// marked complete. Close still writes their metadata and JSON delimiters.
 	if outputErr := findings.Close(); outputErr != nil {
@@ -634,8 +637,8 @@ func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary
 		)
 	}
 
-	for _, key := range summary.Source.Keys() {
-		msg := fmt.Sprintf("%d %s scanned.", summary.Source.Count(key), key)
+	for _, key := range summary.SourceSummary.Keys() {
+		msg := fmt.Sprintf("%d %s scanned.", summary.SourceSummary.Count(key), key)
 		if err == nil {
 			runtime.Logger().Info(msg)
 		} else {

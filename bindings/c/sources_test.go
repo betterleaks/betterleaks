@@ -137,3 +137,49 @@ func TestCursorCountsWholeResponses(t *testing.T) {
 		t.Fatalf("over boundary: %d bytes, %v", n, err)
 	}
 }
+
+type summaryTestSource struct {
+	content string
+	counts  map[string]uint64
+}
+
+func (s summaryTestSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	rec := sources.SummaryRecorderFromContext(ctx)
+	for k, v := range s.counts {
+		rec.Add(k, v)
+	}
+	return yield(sources.Fragment{Raw: s.content}, nil)
+}
+
+func TestScanSummaryIncludesSourceSummary(t *testing.T) {
+	s := scannerForTest(t, testConfig, nil)
+
+	// Sources without counters omit source_summary.
+	raw, err := s.scanSource(&sources.Reader{Content: strings.NewReader(testToken)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain scanResponse
+	if err := json.Unmarshal(raw, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if plain.Summary.SourceSummary != nil {
+		t.Fatalf("expected nil source_summary, got %+v", plain.Summary.SourceSummary)
+	}
+
+	// Sources with counters populate summary.source_summary.counts.
+	raw, err = s.scanSource(summaryTestSource{
+		content: testToken,
+		counts:  map[string]uint64{sources.SummaryCommits: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withSummary scanResponse
+	if err := json.Unmarshal(raw, &withSummary); err != nil {
+		t.Fatal(err)
+	}
+	if withSummary.Summary.SourceSummary == nil || withSummary.Summary.SourceSummary.Count(sources.SummaryCommits) != 3 {
+		t.Fatalf("expected commits=3 in source_summary, got %+v", withSummary.Summary.SourceSummary)
+	}
+}

@@ -540,8 +540,8 @@ func TestPipelinePropagatesSourceSummary(t *testing.T) {
 			}
 			summary, err := runner.Scan(t.Context(), src, nil)
 			require.NoError(t, err)
-			assert.Equal(t, uint64(5), summary.Source.Count(sources.SummaryCommits))
-			assert.Equal(t, uint64(2), summary.Source.Count(sources.SummaryFiles))
+			assert.Equal(t, uint64(5), summary.SourceSummary.Count(sources.SummaryCommits))
+			assert.Equal(t, uint64(2), summary.SourceSummary.Count(sources.SummaryFiles))
 		})
 	}
 }

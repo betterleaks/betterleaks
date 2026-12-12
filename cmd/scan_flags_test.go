@@ -377,10 +377,10 @@ validate = '''
 					wantCount = 1
 					wantStatuses = report.StatusCounts{Valid: 1}
 				}
-				assert.Equal(t, wantCount, metadata.NumFindings)
-				assert.Equal(t, wantStatuses, metadata.StatusCounts)
-				assert.Equal(t, report.ConfidenceCounts{High: wantCount}, metadata.ConfidenceCounts)
-				assert.Equal(t, report.SeverityCounts{None: wantCount}, metadata.SeverityCounts)
+				assert.Equal(t, wantCount, metadata.Summary.NumFindings)
+				assert.Equal(t, wantStatuses, metadata.Summary.StatusCounts)
+				assert.Equal(t, report.ConfidenceCounts{High: wantCount}, metadata.Summary.ConfidenceCounts)
+				assert.Equal(t, report.SeverityCounts{None: wantCount}, metadata.Summary.SeverityCounts)
 			})
 		}
 	}

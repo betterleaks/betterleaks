@@ -386,8 +386,8 @@ func (s *Scanner) tokenCounterInstance() *tokenizer.Counter {
 type ScanSummary struct {
 	// BytesInspected counts fragment bytes after source and path exclusions.
 	BytesInspected uint64
-	// Source holds source-reported unit counts (such as commits or files).
-	Source sources.Summary
+	// SourceSummary holds source-reported summary data (such as commits or files).
+	SourceSummary sources.Summary
 	// Findings is the number of findings that passed local detection filters.
 	Findings int
 }
@@ -474,7 +474,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			resultSlots.Release()
 		}
 		state.summary.BytesInspected = state.bytes.Load()
-		state.summary.Source = state.sourceSummary.Snapshot()
+		state.summary.SourceSummary = state.sourceSummary.Snapshot()
 		summary = state.summary
 	}()
 

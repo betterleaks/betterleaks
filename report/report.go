@@ -1,7 +1,11 @@
 // Package report defines findings, credential results, and their output formats.
 package report
 
-import "time"
+import (
+	"time"
+
+	"github.com/betterleaks/betterleaks/v2/sources"
+)
 
 // ScanState reports whether scanning finished normally, independently of whether
 // credentials were found. Recoverable warnings do not make a scan incomplete.
@@ -17,19 +21,24 @@ const (
 // but excludes runtime options. Finished is the time report finalization begins, including
 // when the scan ends with an error.
 type ScanMetadata struct {
-	State              ScanState  `json:"state"`
-	Source             ScanSource `json:"source"`
-	Started            time.Time  `json:"started"`
-	Finished           time.Time  `json:"finished"`
-	BetterleaksVersion string     `json:"betterleaks_version"`
-	ConfigHash         string     `json:"config_hash"`
+	State              ScanState   `json:"state"`
+	Source             ScanSource  `json:"source"`
+	Started            time.Time   `json:"started"`
+	Finished           time.Time   `json:"finished"`
+	BetterleaksVersion string      `json:"betterleaks_version"`
+	ConfigHash         string      `json:"config_hash"`
+	Summary            ScanSummary `json:"summary"`
+}
+
+// ScanSummary describes completed scan coverage and reported finding totals.
+type ScanSummary struct {
 	// BytesScanned counts inspected fragment bytes across all targets, after
 	// exclusions and source archive expansion. It is not the input's disk size.
 	BytesScanned uint64 `json:"bytes_scanned"`
-	// SourceCounts records source-specific scanned unit counts (for example,
+	// SourceSummary records source-specific summary data (for example,
 	// "commits" for Git scans or "files" for filesystem scans), omitted when
 	// the source reports none.
-	SourceCounts map[string]uint64 `json:"source_counts,omitempty"`
+	SourceSummary *sources.Summary `json:"source_summary,omitempty"`
 	// NumFindings counts reported top-level findings after all output filters.
 	// Each breakdown sums to NumFindings; component sets are not counted again.
 	NumFindings      int              `json:"num_findings"`

@@ -2,12 +2,16 @@
 export interface Span { start: number; end: number }
 export function scanSpans(text: string, attributes?: Record<string, string>): Promise<Span[]>;
 
+export interface SourceSummary {
+  counts?: Record<string, number>;
+}
+
 export interface ScanResult {
   schema_version: 1;
   engine_version: string;
   config_hash: string;
   findings: Finding[];
-  summary: { bytes_inspected: number; findings: number; warnings?: number };
+  summary: { bytes_inspected: number; findings: number; warnings?: number; source_summary?: SourceSummary };
 }
 
 export interface Match {

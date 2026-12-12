@@ -287,11 +287,14 @@ CLI JSON reports contain `schema_version`, `findings`, and `scan`:
     "finished": "2026-09-23T17:00:01Z",
     "betterleaks_version": "v2.0.0-rc.1",
     "config_hash": "...",
-    "bytes_scanned": 1234,
-    "num_findings": 0,
-    "confidence_counts": {"high": 0, "medium": 0, "low": 0, "none": 0, "other": 0},
-    "severity_counts": {"high": 0, "medium": 0, "unknown": 0, "none": 0},
-    "status_counts": {"valid": 0, "invalid": 0, "revoked": 0, "needs_validation": 0, "unknown": 0, "error": 0, "none": 0}
+    "summary": {
+      "bytes_scanned": 1234,
+      "source_summary": {"counts": {"files": 12}},
+      "num_findings": 0,
+      "confidence_counts": {"high": 0, "medium": 0, "low": 0, "none": 0, "other": 0},
+      "severity_counts": {"high": 0, "medium": 0, "unknown": 0, "none": 0},
+      "status_counts": {"valid": 0, "invalid": 0, "revoked": 0, "needs_validation": 0, "unknown": 0, "error": 0, "none": 0}
+    }
   }
 }
 ```
@@ -314,10 +317,11 @@ confidence values count as `other`. Incomplete scans count findings emitted so
 far. A provider validation result of `error` does not itself make a scan incomplete.
 
 `started` and `finished` are UTC timestamps for invocation start and report
-finalization. `bytes_scanned` totals inspected fragment bytes across all targets,
+finalization. `summary` records completed scan coverage and finding totals:
+`bytes_scanned` totals inspected fragment bytes across all targets,
 after exclusions and source archive expansion; it is not the input's disk size.
-`source_counts` is omitted when a source reports no unit counts, and otherwise
-records source-specific totals such as `commits` for Git scans or `files` for
+`source_summary` is omitted when a source reports no summary data, and otherwise
+records source-specific `counts` such as `commits` for Git scans or `files` for
 filesystem scans.
 `config_hash` identifies the resolved config after `--isolate-rule`
 and `--disable-rule`. All targets use the same configuration, loaded once per

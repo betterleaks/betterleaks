@@ -785,7 +785,7 @@ func TestScanReportMultipleTargets(t *testing.T) {
 			}
 			assert.Equal(t, wantHash, metadata.ConfigHash)
 			assert.Equal(t, report.ScanSource{Type: "filesystem", Targets: targets}, metadata.Source)
-			assert.Equal(t, uint64(3*(len("TOKEN_A")+len("invalid TOML ["))), metadata.BytesScanned)
+			assert.Equal(t, uint64(3*(len("TOKEN_A")+len("invalid TOML ["))), metadata.Summary.BytesScanned)
 			assert.False(t, metadata.Started.Before(before))
 			assert.False(t, metadata.Finished.Before(metadata.Started))
 			assert.False(t, metadata.Finished.After(time.Now()))
@@ -878,8 +878,8 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 				assert.Equal(t, wantSource, metadata.Source)
 				assert.Equal(t, cfg.Hash(), metadata.ConfigHash)
-				assert.Equal(t, wantBytes, metadata.BytesScanned)
-				assert.Equal(t, wantCount, metadata.NumFindings)
+				assert.Equal(t, wantBytes, metadata.Summary.BytesScanned)
+				assert.Equal(t, wantCount, metadata.Summary.NumFindings)
 				require.Len(t, findings, wantCount)
 				if wantCount > 0 {
 					assert.Equal(t, "TOKEN", findings[0].Match.Value)
@@ -908,7 +908,7 @@ func TestStdinReadFailureFinalizesIncompleteReport(t *testing.T) {
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 			assert.Equal(t, 1, exitCode)
 			assert.Empty(t, findings)
-			assert.Zero(t, metadata.BytesScanned)
+			assert.Zero(t, metadata.Summary.BytesScanned)
 			assert.Contains(t, logs.String(), "input failed")
 		})
 	}
@@ -969,7 +969,7 @@ func TestStdinCancellationFinalizesIncompleteReport(t *testing.T) {
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 			assert.Equal(t, 1, exitCode)
 			assert.Empty(t, findings)
-			assert.Zero(t, metadata.BytesScanned)
+			assert.Zero(t, metadata.Summary.BytesScanned)
 		})
 	}
 }
@@ -991,6 +991,8 @@ func TestCorruptArchiveWarningKeepsScanComplete(t *testing.T) {
 	assert.Zero(t, exitCode)
 	require.Len(t, findings, 1)
 	assert.Contains(t, logs.String(), "could not read compressed file")
+	require.NotNil(t, metadata.Summary.SourceSummary)
+	assert.Equal(t, map[string]uint64{"files": 1}, metadata.Summary.SourceSummary.Counts)
 }
 
 func TestFilesystemLogsFilesScanned(t *testing.T) {
@@ -1011,7 +1013,8 @@ func TestFilesystemLogsFilesScanned(t *testing.T) {
 		metadata, findings := decodeScanJSON(t, stdout.Bytes())
 		require.Len(t, findings, 2)
 		assert.Contains(t, logs.String(), "3 files scanned.")
-		assert.Equal(t, map[string]uint64{"files": 3}, metadata.SourceCounts)
+		require.NotNil(t, metadata.Summary.SourceSummary)
+		assert.Equal(t, map[string]uint64{"files": 3}, metadata.Summary.SourceSummary.Counts)
 	})
 
 	t.Run("empty directory reports zero files scanned", func(t *testing.T) {
@@ -1023,10 +1026,11 @@ func TestFilesystemLogsFilesScanned(t *testing.T) {
 		metadata, findings := decodeScanJSON(t, stdout.Bytes())
 		require.Empty(t, findings)
 		assert.Contains(t, logs.String(), "0 files scanned.")
-		assert.Equal(t, map[string]uint64{"files": 0}, metadata.SourceCounts)
+		require.NotNil(t, metadata.Summary.SourceSummary)
+		assert.Equal(t, map[string]uint64{"files": 0}, metadata.Summary.SourceSummary.Counts)
 	})
 
-	t.Run("stdin emits no source counts", func(t *testing.T) {
+	t.Run("stdin emits no source summary", func(t *testing.T) {
 		root, stdout := newTestCLI(t)
 		var logs bytes.Buffer
 		root.runtime.stderr = &logs
@@ -1037,6 +1041,6 @@ func TestFilesystemLogsFilesScanned(t *testing.T) {
 		require.Len(t, findings, 1)
 		assert.NotContains(t, logs.String(), "files scanned")
 		assert.NotContains(t, logs.String(), "commits scanned")
-		assert.Nil(t, metadata.SourceCounts)
+		assert.Nil(t, metadata.Summary.SourceSummary)
 	})
 }

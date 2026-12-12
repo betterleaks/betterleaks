@@ -72,13 +72,13 @@ func decodeScanJSONL(t *testing.T, data []byte) (report.ScanMetadata, []report.F
 
 func assertScanCounts(t *testing.T, metadata report.ScanMetadata, findings []report.Finding) {
 	t.Helper()
-	assert.Equal(t, len(findings), metadata.NumFindings)
-	c := metadata.ConfidenceCounts
-	assert.Equal(t, metadata.NumFindings, c.High+c.Medium+c.Low+c.None+c.Other)
-	s := metadata.SeverityCounts
-	assert.Equal(t, metadata.NumFindings, s.High+s.Medium+s.Unknown+s.None)
-	v := metadata.StatusCounts
-	assert.Equal(t, metadata.NumFindings, v.Valid+v.Invalid+v.Revoked+v.NeedsValidation+v.Unknown+v.Error+v.None)
+	assert.Equal(t, len(findings), metadata.Summary.NumFindings)
+	c := metadata.Summary.ConfidenceCounts
+	assert.Equal(t, metadata.Summary.NumFindings, c.High+c.Medium+c.Low+c.None+c.Other)
+	s := metadata.Summary.SeverityCounts
+	assert.Equal(t, metadata.Summary.NumFindings, s.High+s.Medium+s.Unknown+s.None)
+	v := metadata.Summary.StatusCounts
+	assert.Equal(t, metadata.Summary.NumFindings, v.Valid+v.Invalid+v.Revoked+v.NeedsValidation+v.Unknown+v.Error+v.None)
 }
 
 func TestFindingCollectorBreakdowns(t *testing.T) {
@@ -116,10 +116,10 @@ func TestFindingCollectorBreakdowns(t *testing.T) {
 			} else {
 				metadata, _ = decodeScanJSON(t, output.Bytes())
 			}
-			assert.Equal(t, 7, metadata.NumFindings)
-			assert.Equal(t, report.ConfidenceCounts{High: 2, Medium: 1, Low: 1, None: 2, Other: 1}, metadata.ConfidenceCounts)
-			assert.Equal(t, report.SeverityCounts{High: 1, Medium: 1, Unknown: 1, None: 4}, metadata.SeverityCounts)
-			assert.Equal(t, report.StatusCounts{Valid: 1, Invalid: 1, Revoked: 1, NeedsValidation: 1, Unknown: 1, Error: 1, None: 1}, metadata.StatusCounts)
+			assert.Equal(t, 7, metadata.Summary.NumFindings)
+			assert.Equal(t, report.ConfidenceCounts{High: 2, Medium: 1, Low: 1, None: 2, Other: 1}, metadata.Summary.ConfidenceCounts)
+			assert.Equal(t, report.SeverityCounts{High: 1, Medium: 1, Unknown: 1, None: 4}, metadata.Summary.SeverityCounts)
+			assert.Equal(t, report.StatusCounts{Valid: 1, Invalid: 1, Revoked: 1, NeedsValidation: 1, Unknown: 1, Error: 1, None: 1}, metadata.Summary.StatusCounts)
 		})
 	}
 }
@@ -163,7 +163,7 @@ func TestFindingCollectorCountsHealthyOutputAfterWriteFailure(t *testing.T) {
 				assert.NotContains(t, string(contents), `"scan"`)
 			}
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-			assert.Equal(t, 2, metadata.NumFindings)
+			assert.Equal(t, 2, metadata.Summary.NumFindings)
 			require.Len(t, findings, 2)
 		})
 	}
@@ -268,7 +268,7 @@ func TestCLIReportOutput(t *testing.T) {
 			}
 			assert.Equal(t, report.ScanStateComplete, metadata.State)
 			assert.Equal(t, report.ScanSource{Type: "stdin"}, metadata.Source)
-			assert.Equal(t, uint64(len(input)), metadata.BytesScanned)
+			assert.Equal(t, uint64(len(input)), metadata.Summary.BytesScanned)
 			var values []string
 			for _, finding := range findings {
 				assert.Equal(t, "token", finding.RuleID)
@@ -468,7 +468,7 @@ func TestFindingSummaryCancellation(t *testing.T) {
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 				assert.Equal(t, 1, exitCode)
-				assert.Equal(t, summary.BytesInspected, metadata.BytesScanned)
+				assert.Equal(t, summary.BytesInspected, metadata.Summary.BytesScanned)
 				assert.Equal(t, collector.Count(), len(findings), "incomplete scans retain emitted findings")
 			})
 		}

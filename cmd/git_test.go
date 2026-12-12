@@ -127,10 +127,11 @@ func TestGitLogsCommitsScanned(t *testing.T) {
 			require.Len(t, findings, tc.wantFinding)
 			if tc.hasCount {
 				require.Contains(t, stderr.String(), tc.wantLog)
-				require.Equal(t, map[string]uint64{"commits": tc.wantCount}, metadata.SourceCounts)
+				require.NotNil(t, metadata.Summary.SourceSummary)
+				require.Equal(t, map[string]uint64{"commits": tc.wantCount}, metadata.Summary.SourceSummary.Counts)
 			} else {
 				require.NotContains(t, stderr.String(), "commits scanned")
-				require.Nil(t, metadata.SourceCounts)
+				require.Nil(t, metadata.Summary.SourceSummary)
 			}
 		})
 	}

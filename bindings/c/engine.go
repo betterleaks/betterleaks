@@ -210,9 +210,10 @@ func newScanner(data []byte) (*nativeScanner, error) {
 }
 
 type scanSummary struct {
-	Warnings       uint64 `json:"warnings,omitempty"`
-	BytesInspected uint64 `json:"bytes_inspected"`
-	Findings       int    `json:"findings"`
+	Warnings       uint64           `json:"warnings,omitempty"`
+	BytesInspected uint64           `json:"bytes_inspected"`
+	SourceSummary  *sources.Summary `json:"source_summary,omitempty"`
+	Findings       int              `json:"findings"`
 }
 
 type scanResponse struct {
@@ -329,5 +330,15 @@ func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler 
 		}
 		return scanSummary{}, &apiError{statusScan, err}
 	}
-	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.EmittedFindings, Warnings: 0}, nil
+	var sourceSummary *sources.Summary
+	if !summary.SourceSummary.Empty() {
+		cloned := summary.SourceSummary.Clone()
+		sourceSummary = &cloned
+	}
+	return scanSummary{
+		BytesInspected: summary.BytesInspected,
+		SourceSummary:  sourceSummary,
+		Findings:       summary.EmittedFindings,
+		Warnings:       0,
+	}, nil
 }
