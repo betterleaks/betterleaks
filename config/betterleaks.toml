@@ -217,9 +217,15 @@ keywords = ["age-secret-key-1"]
 [[rules]]
 id = "aikido-ci-token"
 description = "Detected an Aikido CI token, which may allow unauthorized CI scan integration activity in Aikido."
-regex = '''\b(AIK_CI_[A-Za-z0-9]{20,44})\b'''
+regex = '''\b(AIK_CI_(?:[A-Za-z0-9]{20,44}|[A-Za-z0-9]{64}))\b'''
 confidence = "high"
 keywords = ["aik_ci_"]
+validate = '''
+let r = http.get("https://app.aikido.dev/api/integrations/continuous_integration/scan/repository?" + "scan_id=99999999", {"X-AIK-API-SECRET": finding["secret"]});
+(r.status in [404] && (string(r.json?.reason_phrase ?? "") contains "Scan not found")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.0
 '''
