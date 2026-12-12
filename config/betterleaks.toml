@@ -3261,6 +3261,36 @@ description = "Discovered a DigitalOcean Personal Access Token, posing a threat 
 regex = '''\b(dop_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["dop_v1_"]
+validate = '''
+let r = http.get("https://api.digitalocean.com/v2/account", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["account", "uuid"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["account", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["account", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_id": reduce(["account", "team", "uuid"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_name": reduce(["account", "team", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [403] && (r.json?.id == "Forbidden")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : "",
+    "account": {
+      "id": type(input["account_id"]) == "string" ? input["account_id"] : type(input["account_id"]) in ["int", "float"] ? toJSON(input["account_id"]) : "",
+      "name": type(input["account_name"]) == "string" ? input["account_name"] : ""
+    }
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
