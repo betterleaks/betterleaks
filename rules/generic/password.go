@@ -10,8 +10,13 @@ var _ = rulebuilder.Add(genericPassword())
 func genericPassword() config.Rule {
 	quotedPassword := `"((?:\\.|[^"\\\r\n]){5,250})"`
 	const terraformDeclaration = `^[ \t]*variable[ \t]+"password"[ \t]*\{`
-	const terraformLines = `(?:[ \t]*\r?\n){1,16}[ \t]*`
-	terraformPasswordRegex := `(?m-i:` + terraformDeclaration + terraformLines + `(?:type[ \t]*=[ \t]*string` + terraformLines + `)?default[ \t]*=[ \t]*` + quotedPassword + `[ \t]*(?:#|//|\r?$))`
+	const terraformComment = `(?:#|//)[^\r\n]*|/\*(?:[^*\r\n]|\*+[^*/\r\n])*\*/`
+	const terraformString = `"(?:\\[^\r\n]|[^"\\\r\n])*"`
+	const terraformAttribute = `(?:type[ \t]*=[ \t]*(?:"string"|string|any)|description[ \t]*=[ \t]*` + terraformString + `|(?:sensitive|nullable|ephemeral)[ \t]*=[ \t]*(?:true|false))`
+	const terraformPreambleLine = `[ \t]*(?:` + terraformAttribute + `[ \t]*(?:` + terraformComment + `[ \t]*)?|` + terraformComment + `[ \t]*)?\r?\n`
+	const terraformValidationLine = `[ \t]*(?:` + terraformString + `|[^{}"\r\n])*\r?\n`
+	const terraformValidationBlock = `[ \t]*validation[ \t]*\{[ \t]*(?:` + terraformComment + `[ \t]*)?\r?\n(?:` + terraformValidationLine + `){0,6}[ \t]*\}[ \t]*(?:` + terraformComment + `[ \t]*)?\r?\n`
+	terraformPasswordRegex := `(?m-i:` + terraformDeclaration + `(?:[ \t]*|[ \t]*(?:` + terraformComment + `[ \t]*)?\r?\n(?:` + terraformPreambleLine + `){0,16}(?:` + terraformValidationBlock + `(?:` + terraformPreambleLine + `){0,6})?[ \t]*)default[ \t]*=[ \t]*` + quotedPassword + `[ \t]*(?:\}[ \t]*)?(?:#|//|/\*|\r?$))`
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
 	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
