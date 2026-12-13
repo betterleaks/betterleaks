@@ -112,6 +112,18 @@ func TestIgnoreFileDiscovery(t *testing.T) {
 		assert.Empty(t, scannerWithIgnoredFingerprints(t, cfg, hashes).ScanString("secret-file"))
 	})
 
+	t.Run("single file falls back to cwd", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "input.txt"), []byte("secret-nested"), 0o600))
+		writeIgnore(t, dir, "secret-nested")
+		t.Chdir(dir)
+		cfg := ignoreTestConfig()
+		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", filepath.Join("sub", "input.txt"))
+		require.NoError(t, err)
+		assert.Empty(t, scannerWithIgnoredFingerprints(t, cfg, hashes).ScanString("secret-nested"))
+	})
+
 	t.Run("cwd", func(t *testing.T) {
 		dir := t.TempDir()
 		writeIgnore(t, dir, "secret-cwd")

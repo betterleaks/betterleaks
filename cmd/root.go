@@ -514,6 +514,11 @@ func readIgnoreFile(runtime *commandRuntime, explicitPath, source string) ([]fin
 				path = filepath.Join(source, ".betterleaksignore")
 			} else {
 				path = filepath.Join(filepath.Dir(source), ".betterleaksignore")
+				// Files passed one by one (e.g. by pre-commit) fall back to the
+				// working directory's policy when none sits beside them.
+				if _, err := os.Stat(path); os.IsNotExist(err) {
+					path = filepath.Join(".", ".betterleaksignore")
+				}
 			}
 		}
 	}

@@ -511,8 +511,9 @@ printf 'secret bytes' | shasum -a 256
 
 An explicit `--ignore-file PATH` applies to every target. Otherwise `filesystem`
 and local `git` scans use `<target>/.betterleaksignore` (or the parent directory
-for one file). Git URL scans, `stdin`, GitHub, GitLab, Hugging Face, and S3 use
-`./.betterleaksignore`. Local Git scans read the policy from the supplied path,
+for one file, falling back to `./.betterleaksignore`). Git URL scans, `stdin`,
+GitHub, GitLab, Hugging Face, and S3 use `./.betterleaksignore`.
+Local Git scans read the policy from the supplied path,
 including a bare repository or a work-tree subdirectory; they do not search
 parent directories for a policy. Git scans never load a historical or remotely
 fetched policy file. The active policy file is excluded from scanning.
