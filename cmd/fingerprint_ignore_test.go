@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	blfingerprint "github.com/betterleaks/betterleaks/v2/fingerprint"
+	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/prefilter"
@@ -202,6 +204,13 @@ func TestIgnoreFileCLIAndEnv(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dirB, "b.txt"), []byte("secret-alpha secret-beta\n"), 0o600))
 		ignoreAlpha := writeIgnore(t, t.TempDir(), "secret-alpha")
 		ignoreBeta := writeIgnore(t, t.TempDir(), "secret-beta")
+		wantLogLine := func(src string) string {
+			var buf bytes.Buffer
+			logging.NewConsole(&buf, logging.ConsoleOptions{Level: slog.LevelDebug, NoColor: true}).Debug("using ignore file", "source", src)
+			_, line, ok := strings.Cut(strings.TrimSpace(buf.String()), "DBG ")
+			require.True(t, ok)
+			return line
+		}
 
 		// --ignore-file applies across all targets and logs once at debug level.
 		t.Setenv(ignoreFileEnv, "")
@@ -216,7 +225,7 @@ func TestIgnoreFileCLIAndEnv(t *testing.T) {
 			assert.Equal(t, "secret-beta", f.Match.Value)
 		}
 		assert.Equal(t, 1, strings.Count(logs.String(), "using ignore file"))
-		assert.Contains(t, logs.String(), "source="+ignoreAlpha)
+		assert.Contains(t, logs.String(), wantLogLine(ignoreAlpha))
 		assert.NotContains(t, logs.String(), "env:"+ignoreFileEnv)
 
 		// BETTERLEAKS_IGNORE_FILE loads ignore file and logs env source at debug level.
@@ -229,8 +238,7 @@ func TestIgnoreFileCLIAndEnv(t *testing.T) {
 		_, findings = decodeScanJSON(t, stdout.Bytes())
 		require.Len(t, findings, 1)
 		assert.Equal(t, "secret-beta", findings[0].Match.Value)
-		assert.Contains(t, logs.String(), "using ignore file")
-		assert.Contains(t, logs.String(), "source=env:"+ignoreFileEnv+":"+ignoreAlpha)
+		assert.Contains(t, logs.String(), wantLogLine("env:"+ignoreFileEnv+":"+ignoreAlpha))
 
 		// --ignore-file flag overrides BETTERLEAKS_IGNORE_FILE.
 		root, stdout = newTestCLI(t)
@@ -241,7 +249,7 @@ func TestIgnoreFileCLIAndEnv(t *testing.T) {
 		_, findings = decodeScanJSON(t, stdout.Bytes())
 		require.Len(t, findings, 1)
 		assert.Equal(t, "secret-alpha", findings[0].Match.Value)
-		assert.Contains(t, logs.String(), "source="+ignoreBeta)
+		assert.Contains(t, logs.String(), wantLogLine(ignoreBeta))
 		assert.NotContains(t, logs.String(), "env:"+ignoreFileEnv)
 
 		// Explicit empty --ignore-file="" disables inherited BETTERLEAKS_IGNORE_FILE.
