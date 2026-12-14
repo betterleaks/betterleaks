@@ -19,10 +19,11 @@ func (r *Redactor) Redact(ctx context.Context, dst io.Writer, src io.Reader) err
 }
 
 // RedactSource writes the redacted fragments of a single ordered source in
-// submission order. Detection runs independently on each fragment. Numbered
-// replacements share one sequence across all fragments in this call. Do not attach a
-// dropping Prefilter to src if excluded inputs should pass through unchanged;
-// Redactor applies cfg.PrefilterExpr as a pass-through.
+// submission order. Detection and repeat masking run independently on each
+// fragment. Numbered replacements share one sequence across all fragments in
+// this call. Do not attach a dropping Prefilter to src if excluded inputs
+// should pass through unchanged; Redactor applies cfg.PrefilterExpr as a
+// pass-through.
 //
 // Concurrency is bounded by [WithWorkers]. A failure cancels in-flight work
 // and can leave an already sanitized prefix in dst. The caller owns the

@@ -153,8 +153,10 @@ libraries from the same target catalog used by the native builder.
 `max_decode_depth` defaulting to five. Instead of `redact` and `max_findings`,
 it accepts `replacement` (default `[REDACTED]`, optional `{n}` numbering) and
 `minimum_confidence`. `bl_redactor_redact` accepts the same text and attributes
-as a scan and returns UTF-8 text. Redaction returns `BL_LIMIT_EXCEEDED` above
-100,000 regex matches across rules and decoding passes or 64 MiB of output.
+as a scan and returns UTF-8 text. Every literal repetition of a detected value
+within the same message is also masked. Redaction returns `BL_LIMIT_EXCEEDED`
+above 100,000 matches across rules, decoding passes, and repeated occurrences,
+or 64 MiB of output.
 Free the returned buffer
 even on errors and release the handle with `bl_redactor_free`.
 
