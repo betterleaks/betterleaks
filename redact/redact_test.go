@@ -37,7 +37,7 @@ func TestCaptureSpans(t *testing.T) {
 		t.Run(engine.Version(), func(t *testing.T) {
 			r, err := redact.New(redact.WithConfig(cfg), redact.WithRegexEngine(engine))
 			require.NoError(t, err)
-			input := "\xffkey key=key key=example key=public abcdef\nBEGIN🦖\x00\nend!\noptional key=value gitleaks:allow SCOPED"
+			input := "\xffkey key=secret key=example key=public abcdef\nBEGIN🦖\x00\nend!\noptional key=value gitleaks:allow SCOPED"
 			want := "\xffkey key=[REDACTED] key=example key=public a[REDACTED]\n[REDACTED]\noptional key=[REDACTED] gitleaks:allow "
 			got, err := r.String(input)
 			require.NoError(t, err)
@@ -118,7 +118,9 @@ func TestDecodedCaptureSpans(t *testing.T) {
 		{"encoded value only", "key=" + hex.EncodeToString([]byte(value)), "key=***"},
 		{"partly encoded value", "key=SENS%49TIVE-CREDENTIAL!", "key=***!"},
 		{"unicode", `key=SENS\u0049TIVE-CREDENTIAL!`, "key=***!"},
-		{"decoded label, plain capture", "k%2565y=" + value + " " + value, "k%2565y=*** " + value},
+		{"decoded label, plain capture", "k%2565y=" + value + " other", "k%2565y=*** other"},
+		{"decoded label, plain capture repeats", "k%2565y=" + value + " " + value, "k%2565y=*** ***"},
+		{"encoded value repeats plain and encoded", "key=SENS%49TIVE-CREDENTIAL!\nBearer SENS%49TIVE-CREDENTIAL\nBearer " + value, "key=***!\nBearer ***\nBearer ***"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := r.String(tc.input)
@@ -223,16 +225,19 @@ func TestRequiredComponents(t *testing.T) {
 	}
 
 	// Windowed proximity and numbered placeholders must also work across mixed
-	// plaintext and encoded components, using original fragment offsets.
+	// plaintext and encoded components, using original fragment offsets. An
+	// out-of-window unmatched key stays intact, while an identical repeat of a
+	// matched key is redacted with the same number.
 	winCfg := &config.Config{Rules: []config.Rule{
 		{ID: "key", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part", Within: "2L"}}},
 		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
 	}}
 	rn, err := redact.New(redact.WithConfig(winCfg), redact.WithReplacement("[{n}]"))
 	require.NoError(t, err)
-	got, err := rn.String(key + "\npart=34\n\n\nkey=12\n" + part + "\n\n\n" + key + "\n\n\npart=99")
+	otherKey := b64("payload key=56")
+	got, err := rn.String(key + "\npart=34\n\n\nkey=12\n" + part + "\n\n\n" + otherKey + "\n\n\npart=99\n\n\n" + key)
 	require.NoError(t, err)
-	require.Equal(t, "[1]\npart=[2]\n\n\nkey=[1]\n[2]\n\n\n"+key+"\n\n\npart=99", got)
+	require.Equal(t, "[1]\npart=[2]\n\n\nkey=[1]\n[2]\n\n\n"+otherKey+"\n\n\npart=99\n\n\n[1]", got)
 
 	// Component rules with context-only or non-exhaustive keywords must still
 	// redact when their match appears in a decoded segment beside an unchanged primary.
@@ -352,6 +357,190 @@ func TestFilterError(t *testing.T) {
 		require.NotContains(t, err.Error(), "sensitive")
 		require.Empty(t, got)
 	}
+}
+
+func TestRepeatedSecretValues(t *testing.T) {
+	t.Run("default rules", func(t *testing.T) {
+		r, err := redact.New(redact.WithMinimumConfidence(scan.ConfidenceHigh))
+		require.NoError(t, err)
+		rn, err := redact.New(redact.WithMinimumConfidence(scan.ConfidenceHigh), redact.WithReplacement("[REDACTED_{n}]"))
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			name, input, want, wantNumbered string
+		}{
+			{
+				name:         "curl -u secret repeated before match",
+				input:        "PASS=admin:Hunter2Secret99 && curl -u admin:Hunter2Secret99 https://example.com",
+				want:         "PASS=[REDACTED] && curl -u [REDACTED] https://example.com",
+				wantNumbered: "PASS=[REDACTED_1] && curl -u [REDACTED_1] https://example.com",
+			},
+			{
+				name:         "unquoted curl -H bearer repeated before match",
+				input:        "TOKEN=cfcabd11c7ed9a41b1a3e063c32d5114 && curl -H Authorization: Bearer cfcabd11c7ed9a41b1a3e063c32d5114 https://example.com",
+				want:         "TOKEN=[REDACTED] && curl -H Authorization: Bearer [REDACTED] https://example.com",
+				wantNumbered: "TOKEN=[REDACTED_1] && curl -H Authorization: Bearer [REDACTED_1] https://example.com",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := r.String(tc.input)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+
+				gotBytes, err := r.Bytes([]byte(tc.input))
+				require.NoError(t, err)
+				require.Equal(t, tc.want, string(gotBytes))
+
+				gotNum, err := rn.String(tc.input)
+				require.NoError(t, err)
+				require.Equal(t, tc.wantNumbered, gotNum)
+			})
+		}
+	})
+
+	t.Run("overlaps decoded and numbering", func(t *testing.T) {
+		b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "kv", Regex: `key=([A-Za-z0-9_:-]+)`, FilterExpr: `finding.secret == "PUBLIC"`},
+			{ID: "alt", Regex: `a=([A-Za-z0-9_]+)`},
+			{ID: "partial", Regex: `x=(ABCD)`},
+			{ID: "low", Regex: `low=([A-Za-z0-9_]+)`, Confidence: scan.ConfidenceLow},
+		}}
+		r, err := redact.New(redact.WithConfig(cfg), redact.WithMinimumConfidence(scan.ConfidenceMedium), redact.WithReplacement("<{n}>"))
+		require.NoError(t, err)
+
+		encSingle := b64("payload key=ENCSECRET")
+		encBoth := b64("payload key=FIRST key=SECOND")
+		for _, tc := range []struct{ name, input, want string }{
+			{
+				name:  "before and after",
+				input: "Bearer tok12345; key=tok12345; echo prefixtok12345suffix tok12345tok12345",
+				want:  "Bearer <1>; key=<1>; echo prefix<1>suffix <1><1>",
+			},
+			{
+				name:  "filtered and low confidence values do not propagate",
+				input: "key=PUBLIC PUBLIC low=LOWVAL LOWVAL key=REAL REAL",
+				want:  "key=PUBLIC PUBLIC low=LOWVAL LOWVAL key=<1> <1>",
+			},
+			{
+				name:  "longest value wins on prefix and suffix overlap",
+				input: "key=SECRET a=SECRET_LONG a=LONG use SECRET_LONG and SECRET and LONG",
+				want:  "key=<1> a=<2> a=<3> use <2> and <1> and <3>",
+			},
+			{
+				name:  "straddling repeat merges with detected span",
+				input: "key=BCDE x=ABCDE",
+				want:  "key=<1> x=<2>",
+			},
+			{
+				name:  "self overlapping repeat matches non overlapping left to right",
+				input: "key=ABA ABABA",
+				want:  "key=<1> <1>BA",
+			},
+			{
+				name:  "distinct overlapping repeats merge",
+				input: "key=ABCD key=CDEF ABCDEF",
+				want:  "key=<1> key=<2> <3>",
+			},
+			{
+				name:  "decoded secret repeats in plaintext and encoded form",
+				input: encSingle + " Bearer ENCSECRET and " + encSingle,
+				want:  "<1> Bearer <1> and <1>",
+			},
+			{
+				name:  "percent encoded value repeats plain and encoded",
+				input: "key=FI%52ST\nBearer FI%52ST\nBearer FIRST",
+				want:  "key=<1>\nBearer <1>\nBearer <1>",
+			},
+			{
+				name:  "multi secret encoded blob repeats plaintext values",
+				input: encBoth + " FIRST SECOND " + encBoth,
+				want:  "<1> <2> <3> <1>",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := r.String(tc.input)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			})
+		}
+
+		// Replacement text matching a detected secret must not recurse or corrupt output.
+		literalCfg := &config.Config{Rules: []config.Rule{{ID: "r", Regex: `key=(\[REDACTED\])`}}}
+		rl, err := redact.New(redact.WithConfig(literalCfg))
+		require.NoError(t, err)
+		got, err := rl.String("key=[REDACTED] [REDACTED]")
+		require.NoError(t, err)
+		require.Equal(t, "key=[REDACTED] [REDACTED]", got)
+	})
+
+	t.Run("many distinct secrets exercise multi-pattern matcher", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{{ID: "kv", Regex: `key=([A-Za-z0-9_]+)`}}}
+		r, err := redact.New(redact.WithConfig(cfg), redact.WithReplacement("<{n}>"))
+		require.NoError(t, err)
+		var input, want strings.Builder
+		for i := range 20 {
+			secret := fmt.Sprintf("shared_prefix_0123456789_%02d", i)
+			if i%3 == 0 {
+				secret += "_extra"
+			}
+			fmt.Fprintf(&input, "key=%s ", secret)
+			fmt.Fprintf(&want, "key=<%d> ", i+1)
+		}
+		// Pad past 4 KiB to trigger the Aho-Corasick path.
+		pad := strings.Repeat("ordinary log line without secrets\n", 150)
+		input.WriteString(pad)
+		want.WriteString(pad)
+		for i := 19; i >= 0; i-- {
+			secret := fmt.Sprintf("shared_prefix_0123456789_%02d", i)
+			if i%3 == 0 {
+				secret += "_extra"
+			}
+			fmt.Fprintf(&input, "Bearer %s\n", secret)
+			fmt.Fprintf(&want, "Bearer <%d>\n", i+1)
+		}
+		got, err := r.String(input.String())
+		require.NoError(t, err)
+		require.Equal(t, want.String(), got)
+	})
+
+	t.Run("max span matches bounds repeated occurrences", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{{ID: "kv", Regex: `key=([a-z]+)`}}}
+		r, err := redact.New(redact.WithConfig(cfg), redact.WithMaxSpanMatches(3))
+		require.NoError(t, err)
+
+		got, err := r.String("key=abc abc abc")
+		require.NoError(t, err)
+		require.Equal(t, "key=[REDACTED] [REDACTED] [REDACTED]", got)
+
+		got, err = r.String("key=abc abc abc abc")
+		require.ErrorIs(t, err, scan.ErrSpanMatchLimit)
+		require.Empty(t, got)
+	})
+
+	t.Run("streaming repeat masking is per fragment", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{{ID: "kv", Regex: `key=([A-Za-z0-9]+)`}}}
+		r, err := redact.New(redact.WithConfig(cfg), redact.WithWorkers(2))
+		require.NoError(t, err)
+		var dst strings.Builder
+		src := sliceSource{
+			{Raw: "key=SECRET123 Bearer SECRET123\n"},
+			{Raw: "Bearer SECRET123\n"},
+		}
+		require.NoError(t, r.RedactSource(t.Context(), &dst, src))
+		require.Equal(t, "key=[REDACTED] Bearer [REDACTED]\nBearer SECRET123\n", dst.String())
+	})
+}
+
+type sliceSource []sources.Fragment
+
+func (s sliceSource) Fragments(_ context.Context, yield sources.FragmentsFunc) error {
+	for _, f := range s {
+		if err := yield(f, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func BenchmarkString(b *testing.B) {

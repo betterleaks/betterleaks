@@ -150,6 +150,14 @@ if (process.platform === "win32") {
   assert.equal((await running).findings.length, 10);
   assert.equal(createRedactor, require(packageName).createRedactor);
   assert.equal(await redactText(token + " # betterleaks:allow"), "GITHUB_TOKEN=[REDACTED] # betterleaks:allow");
+  assert.equal(
+    await redactText("PASS=admin:Hunter2Secret99 && curl -u admin:Hunter2Secret99 https://example.com"),
+    "PASS=[REDACTED] && curl -u [REDACTED] https://example.com",
+  );
+  assert.equal(
+    await redactText("TOKEN=cfcabd11c7ed9a41b1a3e063c32d5114 && curl -H Authorization: Bearer cfcabd11c7ed9a41b1a3e063c32d5114 https://example.com"),
+    "TOKEN=[REDACTED] && curl -H Authorization: Bearer [REDACTED] https://example.com",
+  );
   const redactor = await createRedactor({ configToml: inlineConfig, replacement: "<{n}>" });
   const pending = redactor.redactText("ñ\0INLINE_ABCDEF INLINE_QWERTY INLINE_ABCDEF");
   redactor.close();

@@ -2185,6 +2185,13 @@ producer | betterleaks redact \
   Numbering spans the entire CLI run. In Go, pass the template to
   `redact.WithReplacement`. Each message or stream call starts at 1 and keeps
   one lookup entry per distinct replacement for the duration of that call.
+- Once a secret value is detected in a message or fragment, any other literal
+  occurrence of that value in the same message or fragment is also masked, even
+  without surrounding rule context (for example, `PASS=admin:Hunter2Secret99 &&
+  curl -u admin:Hunter2Secret99` masks both occurrences). Streaming modes
+  (`betterleaks redact`, `--line-buffered`, and `RedactSource`) apply repeat
+  masking per fragment; use `--whole` to propagate repeats across the entire
+  input.
 - Like `betterleaks stdin`, redaction decodes up to five layers by default.
   If a secret is found inside an encoded segment, the whole segment
   is replaced once, even when it contains several secrets. For example,
