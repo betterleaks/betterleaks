@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
+	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
@@ -66,6 +67,11 @@ func (s *Scanner) collectSpans(ctx context.Context, fragment sources.Fragment, w
 	}
 	if err := ctx.Err(); err != nil {
 		return spanCollector{}, err
+	}
+	if collector.bounded {
+		if remaining := limits.SpanBudgetFrom(ctx); remaining != nil {
+			*remaining = collector.remaining
+		}
 	}
 	return collector, nil
 }
