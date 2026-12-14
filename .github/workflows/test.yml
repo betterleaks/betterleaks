@@ -51,4 +51,7 @@ jobs:
 
       - name: Test
         run: |
-          gotestsum --raw-command -- go test -json ./... --race
+          gotestsum --jsonfile "${{ runner.temp }}/go-tests.jsonl" -- -race ./...
+
+      - name: Report slowest tests
+        run: gotestsum tool slowest --jsonfile "${{ runner.temp }}/go-tests.jsonl" --num 15
