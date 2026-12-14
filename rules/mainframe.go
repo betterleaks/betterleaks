@@ -87,11 +87,19 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:    `(?im)^(?:(?:[^*\n]{0,6}|[^*\n]{6}[^*/\n])\s*\b|[^*\n]{6}[Dd])(?:0?[1-9]|[1-4][0-9]|77)\s+[A-Z0-9-]*(?:PASSWORD|PASSWD|PASSWRD|PSWD|PWD|SECRET|APIKEY|API-KEY|ACCESS-KEY|(?:API|ACCESS|AUTH|BEARER|OAUTH|REFRESH)-?TOKEN)[A-Z0-9-]*\b[^.]*?\bVALUES?\s+(?:IS\s+|ARE\s+)?(?:NX|UX|[XNGZU])?(?:'([^'\n]{1,})(?:'|$)|"([^"\n]{1,})(?:"|$))`,
 	Path:     `(?i)\.(?:cbl|cob|cobol|cpy|copy|sqb|pco|ccp)$`,
 	Keywords: []string{"password", "passwd", "passwrd", "pswd", "pwd", "secret", "apikey", "api-key", "access-key", "token"},
+	// A hex literal under four bytes is a flag, filtered by its length. A longer one whose
+	// bytes are all the same, such as 40 or 00 spaces or C1 or AB repeated, is a fill: the
+	// first clause recognizes the hex literal, and the second checks finding["secret"] (the
+	// bare hex) is an even run of one repeated byte. A backreference would say this in one
+	// regex, but the filter engine parses with Go syntax, which has none.
 	FilterExpr: "matchesAny(finding[\"secret\"], [`" +
 		`(?i)^(?:x+|\*+|\s+|y|n|yes|no|true|false|on|off|[01]|pass(?:word)?|secret|dummy|changeme|password:?|enter.*|invalid.*|wrong.*|.*\S\s+\S.*)$` +
 		"`]) || matchesAny(finding[\"match\"], [`" +
-		`(?i)VALUES?\s+(?:IS\s+|ARE\s+)?(?:NX|UX|X)['"](?:[0-9A-F]{1,7}|0+|(?:40)+|(?:20)+|F+|(?:F0)+)['"]` +
-		"`])",
+		`(?i)VALUES?\s+(?:IS\s+|ARE\s+)?(?:NX|UX|X)['"][0-9A-F]{1,7}['"]` +
+		"`]) || (matchesAny(finding[\"match\"], [`" +
+		`(?i)VALUES?\s+(?:IS\s+|ARE\s+)?(?:NX|UX|X)['"][0-9A-F]+['"]` +
+		"`]) && (let s = finding[\"secret\"]; len(s) % 2 == 0 && len(s) >= 2 && " +
+		"all(filter(0..len(s)-1, # % 2 == 0), s[#:#+2] == s[0:2])))",
 	Tests: []config.RuleTest{
 		cobolTest("password", "login.cbl", `       01 WS-DB-PASSWORD      PIC X(16) VALUE 'Tr0ub4dor3xQz9'.`, "Tr0ub4dor3xQz9"),
 		cobolTest("API token in quotes", "api.cob", `       01 WS-API-TOKEN        PIC X(20) VALUE "ghx8Kq2LmPz7Rt4Vw9Ys".`, "ghx8Kq2LmPz7Rt4Vw9Ys"),
@@ -121,6 +129,11 @@ var _ = rulebuilder.Add(config.Rule{
 		cobolTest("zero fill", "p.cbl", `       01 WS-SECRET-NULLS     PIC X(8)  VALUE X'0000000000000000'.`),
 		cobolTest("one-byte flag", "r.cbl", `       01 WS-PASSWORD-FLAG    PIC X     VALUE X'01'.`),
 		cobolTest("two bytes", "s.cbl", `       01 WS-PASSWORD-CHARS   PIC X(2)  VALUE X'C1C2'.`),
+		cobolTest("repeated byte fill", "t.cbl", `       01 WS-DB-PASSWORD      PIC X(4)  VALUE X'ABABABAB'.`),
+		cobolTest("EBCDIC A fill", "u.cbl", `       01 WS-API-KEY          PIC X(4)  VALUE X'C1C1C1C1'.`),
+		cobolTest("EBCDIC zero fill", "v.cbl", `       01 WS-SECRET-ZEROS    PIC X(4)  VALUE X'F0F0F0F0'.`),
+		cobolTest("repeated multibyte pattern, not a fill", "w.cbl", `           05  WS-API-KEY     PIC X(4)  VALUE X'AB12AB12'.`, "AB12AB12"),
+		cobolTest("odd-length hex, not a fill", "x.cbl", `           05  WS-API-KEY     PIC X(5)  VALUE X'C1C1C1C1C'.`, "C1C1C1C1C"),
 		cobolTest("continued message", "q.cbl", "       01 WS-PASSWORD-HELP    PIC X(80) VALUE 'Your password must be eig\n      -    'ht characters long and contain a digit'."),
 	},
 })
