@@ -23,6 +23,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Refuse to build, publish or sign anything unless the tagged commit is in
+      # the history of the official main branch.
+      - name: Verify the tagged commit is in main history
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$REPO" == "betterleaks/betterleaks" ]]
+          git rev-parse --verify --quiet refs/remotes/origin/main^{commit} > /dev/null
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME ($(git rev-parse HEAD)) is not reachable from main; refusing to release."
+            exit 1
+          fi
+
       # v6.3.0 (https://github.com/actions/setup-go/releases/tag/v6.3.0)
       - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
         with:
