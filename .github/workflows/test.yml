@@ -2,17 +2,20 @@ name: Test
 
 on:
   push:
-    branches:
-      - "*"
+    branches: [main, 'v*.x']
   pull_request:
-    branches:
-      - "*"
+  schedule:
+    - cron: '23 4 * * *'
+
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     strategy:
       matrix:
-        platform: [ ubuntu-latest, windows-latest ]
+        platform: ${{ fromJSON(github.event_name == 'schedule' && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.platform }}
     steps:
       # v6.0.2 (https://github.com/actions/checkout/releases/tag/v6.0.2)
@@ -32,17 +35,17 @@ jobs:
           version: "~> v2"
           args: check
 
-      - name: Build
-        run: go build ./...
-
       - name: Check default config is generated from rules
+        if: runner.os == 'Linux'
         run: go generate ./rules && git diff --exit-code config/betterleaks.toml
 
-      - name: Validate default config with RE2
-        run: go run . config check config/betterleaks.toml
-
-      - name: Validate default config with stdlib regex
-        run: go run . --regex-engine stdlib config check config/betterleaks.toml
+      - name: Build CLI and validate default config with both engines
+        shell: bash
+        run: |
+          cli=./betterleaks$(go env GOEXE)
+          go build -o "$cli" .
+          "$cli" config check config/betterleaks.toml
+          "$cli" --regex-engine stdlib config check config/betterleaks.toml
 
       - name: Set up gotestsum
         # https://github.com/gotestyourself/gotestsum/releases
@@ -50,8 +53,12 @@ jobs:
           go install gotest.tools/gotestsum@v1.13.0
 
       - name: Test
+        env:
+          # Exercise platform-specific races on Windows every night, even on a cache hit.
+          TEST_FLAGS: ${{ github.event_name == 'schedule' && '-race -count=1' || runner.os == 'Linux' && '-race' || '' }}
+        shell: bash
         run: |
-          gotestsum --jsonfile "${{ runner.temp }}/go-tests.jsonl" -- -race ./...
+          gotestsum --jsonfile "$RUNNER_TEMP/go-tests.jsonl" -- $TEST_FLAGS ./...
 
       - name: Report slowest tests
         run: gotestsum tool slowest --jsonfile "${{ runner.temp }}/go-tests.jsonl" --num 15
