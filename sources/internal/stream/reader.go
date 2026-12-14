@@ -95,6 +95,7 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 	nextLine := 1
 	nextColumnOffset := 0
 	firstRead := true
+	carried := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -104,7 +105,9 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 			buf = chunkpool.Get()
 		}
 		buffer := *buf
-		n, readErr := reader.Read(buffer)
+		n, readErr := reader.Read(buffer[carried:])
+		n += carried
+		carried = 0
 		if n == 0 {
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return yield("", nil, nextLine, 0, readErr)
@@ -127,8 +130,13 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 		chunk := buffer[:n]
 
 		var boundaryErr error
+		var rest []byte
 		if readErr == nil {
 			chunk, boundaryErr = readUntilSafeBoundary(reader, chunk, n, maxPeekSize)
+			if boundaryErr == nil {
+				rest = partialLine(chunk, n, len(buffer))
+				chunk = chunk[:len(chunk)-len(rest)]
+			}
 		}
 
 		chunkLine := nextLine
@@ -149,8 +157,14 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 			raw = unsafe.String(unsafe.SliceData(chunk), len(chunk))
 			owned = buf
 			buf = nil
+			if len(rest) > 0 {
+				// rest lives in the buffer being handed off; move it first.
+				buf = chunkpool.Get()
+				carried = copy(*buf, rest)
+			}
 		} else {
 			raw = string(chunk)
+			carried = copy(buffer, rest)
 		}
 		if err := yield(raw, owned, chunkLine, chunkColOffset, nil); err != nil {
 			return err
@@ -179,12 +193,15 @@ func read(ctx context.Context, content io.Reader, buffer []byte, yield func(stri
 	nextLine := 1
 	nextColumnOffset := 0
 	firstRead := true
+	carried := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		n, readErr := reader.Read(buffer)
+		n, readErr := reader.Read(buffer[carried:])
+		n += carried
+		carried = 0
 		if n == 0 {
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return yield("", nextLine, 0, readErr)
@@ -209,11 +226,17 @@ func read(ctx context.Context, content io.Reader, buffer []byte, yield func(stri
 		chunk := buffer[:n]
 
 		var boundaryErr error
+		var rest []byte
 		if readErr == nil {
 			chunk, boundaryErr = readUntilSafeBoundary(reader, chunk, n, maxPeekSize)
+			if boundaryErr == nil {
+				rest = partialLine(chunk, n, len(buffer))
+				chunk = chunk[:len(chunk)-len(rest)]
+			}
 		}
 
 		raw := string(chunk)
+		carried = copy(buffer, rest)
 		if err := yield(raw, nextLine, nextColumnOffset, nil); err != nil {
 			return err
 		}
