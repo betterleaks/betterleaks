@@ -3409,11 +3409,20 @@ regex = '''\b(dckr_pat_[A-Za-z0-9_-]{27})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["dckr_pat_"]
 validate = '''
-let identifier = components["dockerhub-personal-access-token-login-identifier"]?.secret ?? components["dockerhub-personal-access-token-identifier"]?.secret ?? "";
-identifier == "" ? {"result": "needs_validation", "reason": "validation needs the Docker Hub username set beside the token"} : (
-let r = http.post("https://hub.docker.com/v2/auth/token", {"Content-Type": "application/json", "Accept": "application/json"}, "{\"identifier\": \"" + identifier + "\", \"secret\": \"" + finding["secret"] + "\"}");
-(r.status in [200]) ? {"result": "valid"} :
-(r.status in [401]) ? {"result": "invalid", "reason": "Docker Hub rejected the token for username " + identifier} :
+let login = components["dockerhub-personal-access-token-login-identifier"]?.secret ?? "";
+let assigned = components["dockerhub-personal-access-token-identifier"]?.secret ?? "";
+let primaryUser = login != "" ? login : assigned;
+let fallbackUser = login != "" && assigned != "" && lower(assigned) != lower(login) ? assigned : "";
+primaryUser == "" ? {"result": "needs_validation", "reason": "validation needs the Docker Hub username set beside the token"} : (
+let r = http.post("https://hub.docker.com/v2/auth/token", {"Content-Type": "application/json", "Accept": "application/json"}, "{\"identifier\": \"" + primaryUser + "\", \"secret\": \"" + finding["secret"] + "\"}");
+r.status == 200 ? {"result": "valid"} :
+r.status == 401 && fallbackUser != "" ? (
+  let r2 = http.post("https://hub.docker.com/v2/auth/token", {"Content-Type": "application/json", "Accept": "application/json"}, "{\"identifier\": \"" + fallbackUser + "\", \"secret\": \"" + finding["secret"] + "\"}");
+  r2.status == 200 ? {"result": "valid"} :
+  r2.status == 401 ? {"result": "invalid", "reason": "Docker Hub rejected the token for usernames " + primaryUser + " and " + fallbackUser} :
+  validate.unknown(r2)
+) :
+r.status == 401 ? {"result": "invalid", "reason": "Docker Hub rejected the token for username " + primaryUser} :
 validate.unknown(r)
 )
 '''
@@ -3421,7 +3430,7 @@ filter = '''
 entropy(finding["secret"]) < 3.5
 '''
 components = [
-    { id = "dockerhub-personal-access-token-login-identifier", optional = true, within = "3L" },
+    { id = "dockerhub-personal-access-token-login-identifier", optional = true, within = "-7L,3L" },
     { id = "dockerhub-personal-access-token-identifier", optional = true, within = "3L" },
 ]
 
@@ -3442,7 +3451,7 @@ skipReport = true
 [[rules]]
 id = "dockerhub-personal-access-token-login-identifier"
 description = "Docker Hub username passed to docker login, used as a component of Docker Hub token validation."
-regex = '''(?i)\bdocker[ \t]+login\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--username)(?:=|[ \t]+)["']?([a-z0-9]{4,30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\bdocker[ \t]+login\b(?:[^\n;&|\\]|\\[^nr\r\n])*?(?:\\\r?\n(?:[^\n;&|\\]|\\[^nr\r\n])*?){0,3}(?:[ \t]|\\\r?\n)(?:-u|--username)(?:=|[ \t]+)\\?["']?([a-z0-9]{4,30})(?:\\?['"\x60]|[\s;)&|]|\\[nr]|$)'''
 confidence = "medium"
 keywords = ["docker"]
 skipReport = true
