@@ -383,6 +383,18 @@ func TestRepeatedSecretValues(t *testing.T) {
 				want:         `TOKEN=[REDACTED] && curl -H "Authorization: Bearer [REDACTED]" https://example.com && echo Bearer [REDACTED]`,
 				wantNumbered: `TOKEN=[REDACTED_1] && curl -H "Authorization: Bearer [REDACTED_1]" https://example.com && echo Bearer [REDACTED_1]`,
 			},
+			{
+				name:         "unquoted curl -H bearer repeated before match",
+				input:        "TOKEN=" + bearerTok + " && curl -H Authorization: Bearer " + bearerTok + " https://example.com",
+				want:         "TOKEN=[REDACTED] && curl -H Authorization: Bearer [REDACTED] https://example.com",
+				wantNumbered: "TOKEN=[REDACTED_1] && curl -H Authorization: Bearer [REDACTED_1] https://example.com",
+			},
+			{
+				name:         "quoted header after unquoted scheme header",
+				input:        `curl -H Authorization:Negotiate -H "X-Api-Key: ` + bearerTok + `" https://example.com ` + bearerTok,
+				want:         `curl -H Authorization:Negotiate -H "X-Api-Key: [REDACTED]" https://example.com [REDACTED]`,
+				wantNumbered: `curl -H Authorization:Negotiate -H "X-Api-Key: [REDACTED_1]" https://example.com [REDACTED_1]`,
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				got, err := r.String(tc.input)
