@@ -17,4 +17,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("Too short body", "ollama key = 8bcdd9b4e28e4e1b8bf14a2eb8701220"),
 		rulebuilder.NoMatch("Missing dot separator", "ollama key = 8bcdd9b4e28e4e1b8bf14a2eb8701220QH5p5TU2BDwzHu5_RCtvJXsj"),
 	},
+	ValidateExpr: `let r = http.get("https://ollama.com/api/balance", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
 })
