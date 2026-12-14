@@ -53,12 +53,12 @@ var _ = rulebuilder.Add(config.Rule{
 	ValidateExpr: cadenceValidateExpr,
 	RevokeExpr:   cadenceRevokeExpr,
 	Tests: []config.RuleTest{
-		rulebuilder.Match("bare token", "cad_r_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHoE_LwAThq", "cad_r_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHoE_LwAThq"),
-		rulebuilder.Match("two letter kind", `CADENCE_TOKEN="cad_cs_X1qM9BqFxY3t8PKDN4aFflBqGRfScPXCpU1trlx8o5QDpZxP_epBl8b"`, "cad_cs_X1qM9BqFxY3t8PKDN4aFflBqGRfScPXCpU1trlx8o5QDpZxP_epBl8b"),
+		rulebuilder.Match("bare token", "cad_r_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPrgHuX_2lgA8s", "cad_r_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPrgHuX_2lgA8s"),
+		rulebuilder.Match("two letter kind", `CADENCE_TOKEN="cad_cs_IrT8MI1HNqaMLxwRX1SoEwfgA6Wu1lkdRcJCSFipBSKfzZgy_18zPNg"`, "cad_cs_IrT8MI1HNqaMLxwRX1SoEwfgA6Wu1lkdRcJCSFipBSKfzZgy_18zPNg"),
 		rulebuilder.NoMatch("placeholder", "cad_r_<random>_<checksum>"),
-		rulebuilder.NoMatch("three letter kind", "cad_abc_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHoE_LwAThq"),
-		rulebuilder.NoMatch("uppercase kind", "cad_R_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHoE_LwAThq"),
-		rulebuilder.NoMatch("short random part", "cad_r_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHo_LwAThq"),
-		rulebuilder.NoMatch("long checksum", "cad_r_Hl8AIen6RBIWm6qyyEkVTcFQDCoeW60ZcSpRdNdmiL0rCHoE_LwAThqX"),
+		rulebuilder.NoMatch("three letter kind", "cad_abc_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPrgHuX_2lgA8s"),
+		rulebuilder.NoMatch("uppercase kind", "cad_R_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPrgHuX_2lgA8s"),
+		rulebuilder.NoMatch("short random part", "cad_r_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPr_2lgA8s"),
+		rulebuilder.NoMatch("long checksum", "cad_r_UKVSYXBB1zHWkGEcT5LrgOWnXgaNyWEBm24qN8nrZGPrgHuX_2lgA8sX"),
 	},
 })
