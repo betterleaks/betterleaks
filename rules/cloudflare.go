@@ -159,7 +159,7 @@ var _ = rulebuilder.Add(config.Rule{
 		`(?i)[a-f0-9]{37}`,
 		rulebuilder.WithAssignmentAliases("cf api key", "x auth key", "cloudflare:api key"),
 	),
-	Keywords:   []string{"cloudflare", "cf_api_key", "x-auth-key"},
+	Keywords:   []string{"cloudflare", "cf_api_key", "cf-api-key", "x-auth-key"},
 	FilterExpr: `entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("legacy CF_ env var", "CF_API_KEY=d3d1443e0adc9c24564c6c5676d679d47e2ca", "d3d1443e0adc9c24564c6c5676d679d47e2ca"),
@@ -307,7 +307,7 @@ var _ = rulebuilder.Add(config.Rule{
 		cloudflareIdentifiers,
 		`(?i)[a-z0-9._%+-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}`,
 		rulebuilder.WithFields("email", "api email", "auth email"),
-		rulebuilder.WithAssignmentAliases("cf api email", "cf email", "x auth email"),
+		rulebuilder.WithAssignmentAliases("cf api email", "cf email", "cf auth email", "x auth email"),
 	),
 	Keywords:   []string{"cloudflare", "cf_api_email", "cf_email", "cf_auth_email", "x-auth-email"},
 	SkipReport: true,
@@ -370,7 +370,8 @@ validate.unknown(r)
 })
 
 // R2 access key IDs are 32 hex characters with no prefix, so they are only
-// matched when named for R2 or Cloudflare, or as an S3 SDK field in a file that
+// matched when named for R2 or Cloudflare, or as an S3 SDK field (boto3's
+// aws_access_key_id, or accessKeyId in the JavaScript SDK's S3Client) in a file that
 // mentions R2 (an AWS access key ID of this shape is not an AWS key).
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "cloudflare-r2-access-key-id",
@@ -380,7 +381,7 @@ var _ = rulebuilder.Add(config.Rule{
 		[]string{"r2", "cloudflare"},
 		`(?i)[a-f0-9]{32}`,
 		rulebuilder.WithFields("access key id", "access key"),
-		rulebuilder.WithAssignmentAliases("aws access key id"),
+		rulebuilder.WithAssignmentAliases("aws access key id", "accessKeyId"),
 	),
 	Keywords:   r2Keywords,
 	FilterExpr: `entropy(finding["secret"]) < 3.0`,
@@ -415,6 +416,18 @@ var _ = rulebuilder.Add(config.Rule{
 			}},
 		},
 		{
+			Name:  "AWS SDK for JavaScript S3Client",
+			Input: "const s3 = new S3Client({\n  region: \"auto\",\n  endpoint: \"https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com\",\n  credentials: {\n    accessKeyId: \"0650dd45bb052bf2b39dcb189f96c0fd\",\n    secretAccessKey: \"6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113\",\n  },\n});",
+			Expect: []config.ExpectedFinding{{
+				Secret: "0650dd45bb052bf2b39dcb189f96c0fd",
+				ComponentSets: []map[string]string{{
+					"cloudflare-r2-secret-access-key": "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113",
+					"cloudflare-r2-endpoint":          "52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com",
+				}},
+			}},
+		},
+
+		{
 			Name:  "rclone remote",
 			Input: "[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = eccb940462dddfe1c7dcd4d14f904dc2\nsecret_access_key = 4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8\nendpoint = https://52c62a33673be67db1c44e6ea3e2cd4e.eu.r2.cloudflarestorage.com\n",
 			Expect: []config.ExpectedFinding{{
@@ -436,6 +449,7 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("Cloudflare-prefixed env var", "CLOUDFLARE_R2_ACCESS_KEY_ID=0650dd45bb052bf2b39dcb189f96c0fd", "0650dd45bb052bf2b39dcb189f96c0fd"),
 		rulebuilder.Match("Cloudflare access key", `cloudflare_access_key_id = "0650dd45bb052bf2b39dcb189f96c0fd"`, "0650dd45bb052bf2b39dcb189f96c0fd"),
 		rulebuilder.NoMatch("AWS field without R2 context", `aws_access_key_id = "0650dd45bb052bf2b39dcb189f96c0fd"`),
+		rulebuilder.NoMatch("S3Client field without R2 context", `credentials: { accessKeyId: "0650dd45bb052bf2b39dcb189f96c0fd" }`),
 		rulebuilder.NoMatch("too long", "R2_ACCESS_KEY_ID=0650dd45bb052bf2b39dcb189f96c0fd0"),
 		rulebuilder.NoMatch("non-hex", "R2_ACCESS_KEY_ID=z650dd45bb052bf2b39dcb189f96c0fd"),
 		rulebuilder.NoMatch("secret is not an access key ID", "R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"),
@@ -452,7 +466,7 @@ var _ = rulebuilder.Add(config.Rule{
 		[]string{"r2", "cloudflare"},
 		`(?i)[a-f0-9]{64}`,
 		rulebuilder.WithFields("secret access key", "secret key", "secret"),
-		rulebuilder.WithAssignmentAliases("aws secret access key"),
+		rulebuilder.WithAssignmentAliases("aws secret access key", "secretAccessKey"),
 	),
 	Keywords:   r2Keywords,
 	SkipReport: true,
@@ -464,6 +478,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatchComponent("AWS secret", "R2_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG+bPxRfiCYzEXAMPLEKEY"),
 		rulebuilder.NoMatchComponent("too short", "R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e2411"),
 		rulebuilder.NoMatchComponent("AWS field without R2 context", `aws_secret_access_key = "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"`),
+		rulebuilder.MatchComponent("S3Client field in R2 config", `endpoint: "https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com", credentials: { secretAccessKey: "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113" }`, "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"),
+		rulebuilder.NoMatchComponent("S3Client field without R2 context", `credentials: { secretAccessKey: "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113" }`),
 	},
 })
 
