@@ -17,6 +17,25 @@ var _ = rulebuilder.Add(config.Rule{
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `new-relicToken = "NRAK-5fbbd6p84oe7ut4qrttebiwar77"`, "NRAK-5fbbd6p84oe7ut4qrttebiwar77"),
 	},
+	ValidateExpr: `let r = http.post("https://api.newrelic.com/graphql", {"Api-Key": finding["secret"], "Content-Type": "application/json"}, "{\"query\":\"{ actor { user { id name email } } }\"}");
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["data", "actor", "user", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["data", "actor", "user", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["data", "actor", "user", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
+	AnalyzeExpr: `let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}`,
 })
 
 var _ = rulebuilder.Add(config.Rule{
