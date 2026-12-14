@@ -85,6 +85,56 @@ let can_write = can_crud || matchesAny(permissions, ["(?: Revoke| Send)$", "^Cac
 
 var cloudflareIdentifiers = []string{"cloudflare"}
 
+// R2 S3 credentials are signed with SigV4 against the account's endpoint.
+// ListBuckets needs an account-scoped (Admin) token; a bucket-scoped token
+// authenticates but is denied, which still proves the key pair is live.
+// https://developers.cloudflare.com/r2/api/tokens/
+// https://developers.cloudflare.com/r2/api/s3/api/
+const cloudflareR2ValidateExpr = `let secret = components["cloudflare-r2-secret-access-key"]?.secret ?? "";
+let account = components["cloudflare-r2-endpoint"]?.secret ?? (components["cloudflare-account-id.1"]?.secret ?? "");
+secret == "" ? {
+  "result": "needs_validation",
+  "reason": "R2 validation needs the secret access key set beside the access key ID"
+} : account == "" ? {
+  "result": "needs_validation",
+  "reason": "R2 validation needs the Cloudflare account ID or R2 endpoint set beside the access key ID"
+} : (
+  let r = cloudflare.validateR2(finding["secret"], secret, account);
+  r.status == 200 ? {
+    "result": "valid",
+    "analysis": {"account_id": r.account_id, "can_list_buckets": true, "buckets": r.buckets ?? []}
+  } : r.status == 403 && r.error_code == "AccessDenied" ? {
+    "result": "valid",
+    "analysis": {"account_id": r.account_id, "can_list_buckets": false, "buckets": []}
+  } : r.status in [401, 403] && r.error_code in ["InvalidAccessKeyId", "SignatureDoesNotMatch", "Unauthorized"] ? {
+    "result": "invalid",
+    "metadata": {"error_code": r.error_code, "error_message": r.error_message}
+  } : r.status == 400 && r.error_code == "invalid_r2_account" ? {
+    "result": "needs_validation",
+    "reason": "R2 validation needs a Cloudflare account ID or *.r2.cloudflarestorage.com endpoint"
+  } : r.status == 0 && (r.error_message ?? "") != "" ? {
+    "result": "unknown",
+    "reason": r.error_message
+  } : validate.unknown(r)
+)`
+
+// Analysis reuses the ListBuckets response and makes no further requests.
+const cloudflareR2AnalyzeExpr = `let input = validation.analysis ?? {};
+let can_list = input["can_list_buckets"] ?? false;
+{
+  "identity": {"account": {"id": input["account_id"] ?? ""}},
+  "capabilities": can_list ? ["read"] : [],
+  "metadata": {
+    "buckets": input["buckets"] ?? [],
+    "notes": can_list ? [] : ["R2 credentials authenticated but cannot list buckets; they are likely scoped to specific buckets"]
+  }
+}`
+
+// r2Keywords cover R2_* variables, r2: and [r2] sections, and Cloudflare-named
+// settings and endpoints. The config generator does not escape quotes, so a
+// JSON "r2" key is only covered when another keyword appears.
+var r2Keywords = []string{"r2_", "r2-", "r2:", "r2.", "r2]", "cloudflare"}
+
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "cloudflare-account-id.1",
 	Confidence:  "high",
@@ -316,5 +366,119 @@ validate.unknown(r)
 		},
 		rulebuilder.Match("shape 1 alone", `token = "cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF"`, `cfk_AP1rxm80fMhYWJorKfsIh8OwoivfHRLBE9hvxdyROrxBg1RF`),
 		rulebuilder.NoMatch("near miss 1", `token = "cfk_reNhTZoLPQs7j3JtPs6Qj19sPUWgIRB85ylbOYnBrzjVFBD"`),
+	},
+})
+
+// R2 access key IDs are 32 hex characters with no prefix, so they are only
+// matched when named for R2 or Cloudflare, or as an S3 SDK field in a file that
+// mentions R2 (an AWS access key ID of this shape is not an AWS key).
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "cloudflare-r2-access-key-id",
+	Confidence:  "high",
+	Description: "Detected a Cloudflare R2 access key ID, which with its secret grants S3-compatible access to R2 object storage.",
+	Regex: rulebuilder.ProviderAssignment(
+		[]string{"r2", "cloudflare"},
+		`(?i)[a-f0-9]{32}`,
+		rulebuilder.WithFields("access key id", "access key"),
+		rulebuilder.WithAssignmentAliases("aws access key id"),
+	),
+	Keywords:   r2Keywords,
+	FilterExpr: `entropy(finding["secret"]) < 3.0`,
+	Components: []config.Component{
+		{RuleID: "cloudflare-r2-secret-access-key", Optional: true, Within: "5L"},
+		{RuleID: "cloudflare-r2-endpoint", Optional: true, Within: "5L"},
+		{RuleID: "cloudflare-account-id.1", Optional: true, Within: "5L"},
+	},
+	ValidateExpr: cloudflareR2ValidateExpr,
+	AnalyzeExpr:  cloudflareR2AnalyzeExpr,
+	Tests: []config.RuleTest{
+		{
+			Name:  "env vars",
+			Input: "R2_ACCOUNT_ID=52c62a33673be67db1c44e6ea3e2cd4e\nR2_ACCESS_KEY_ID=0650dd45bb052bf2b39dcb189f96c0fd\nR2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113\n",
+			Expect: []config.ExpectedFinding{{
+				Secret: "0650dd45bb052bf2b39dcb189f96c0fd",
+				ComponentSets: []map[string]string{{
+					"cloudflare-r2-secret-access-key": "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113",
+					"cloudflare-account-id.1":         "52c62a33673be67db1c44e6ea3e2cd4e",
+				}},
+			}},
+		},
+		{
+			Name:  "boto3 client",
+			Input: "s3 = boto3.client(\n    \"s3\",\n    endpoint_url=\"https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com\",\n    aws_access_key_id=\"0650dd45bb052bf2b39dcb189f96c0fd\",\n    aws_secret_access_key=\"6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113\",\n    region_name=\"auto\",\n)",
+			Expect: []config.ExpectedFinding{{
+				Secret: "0650dd45bb052bf2b39dcb189f96c0fd",
+				ComponentSets: []map[string]string{{
+					"cloudflare-r2-secret-access-key": "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113",
+					"cloudflare-r2-endpoint":          "52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com",
+				}},
+			}},
+		},
+		{
+			Name:  "rclone remote",
+			Input: "[r2]\ntype = s3\nprovider = Cloudflare\naccess_key_id = eccb940462dddfe1c7dcd4d14f904dc2\nsecret_access_key = 4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8\nendpoint = https://52c62a33673be67db1c44e6ea3e2cd4e.eu.r2.cloudflarestorage.com\n",
+			Expect: []config.ExpectedFinding{{
+				Secret: "eccb940462dddfe1c7dcd4d14f904dc2",
+				ComponentSets: []map[string]string{{
+					"cloudflare-r2-secret-access-key": "4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8",
+					"cloudflare-r2-endpoint":          "52c62a33673be67db1c44e6ea3e2cd4e.eu.r2.cloudflarestorage.com",
+				}},
+			}},
+		},
+		{
+			Name:  "YAML block",
+			Input: "r2:\n  access_key_id: eccb940462dddfe1c7dcd4d14f904dc2\n  secret_access_key: 4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8\n",
+			Expect: []config.ExpectedFinding{{
+				Secret:        "eccb940462dddfe1c7dcd4d14f904dc2",
+				ComponentSets: []map[string]string{{"cloudflare-r2-secret-access-key": "4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8"}},
+			}},
+		},
+		rulebuilder.Match("Cloudflare-prefixed env var", "CLOUDFLARE_R2_ACCESS_KEY_ID=0650dd45bb052bf2b39dcb189f96c0fd", "0650dd45bb052bf2b39dcb189f96c0fd"),
+		rulebuilder.Match("Cloudflare access key", `cloudflare_access_key_id = "0650dd45bb052bf2b39dcb189f96c0fd"`, "0650dd45bb052bf2b39dcb189f96c0fd"),
+		rulebuilder.NoMatch("AWS field without R2 context", `aws_access_key_id = "0650dd45bb052bf2b39dcb189f96c0fd"`),
+		rulebuilder.NoMatch("too long", "R2_ACCESS_KEY_ID=0650dd45bb052bf2b39dcb189f96c0fd0"),
+		rulebuilder.NoMatch("non-hex", "R2_ACCESS_KEY_ID=z650dd45bb052bf2b39dcb189f96c0fd"),
+		rulebuilder.NoMatch("secret is not an access key ID", "R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"),
+		rulebuilder.NoMatch("account ID", "CLOUDFLARE_ACCOUNT_ID=52c62a33673be67db1c44e6ea3e2cd4e"),
+		rulebuilder.NoMatch("low entropy", "R2_ACCESS_KEY_ID=00000000000000000000000000000000"),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "cloudflare-r2-secret-access-key",
+	Confidence:  "high",
+	Description: "Detected a Cloudflare R2 secret access key, used as a component of the cloudflare-r2-access-key-id rule.",
+	Regex: rulebuilder.ProviderAssignment(
+		[]string{"r2", "cloudflare"},
+		`(?i)[a-f0-9]{64}`,
+		rulebuilder.WithFields("secret access key", "secret key", "secret"),
+		rulebuilder.WithAssignmentAliases("aws secret access key"),
+	),
+	Keywords:   r2Keywords,
+	SkipReport: true,
+	FilterExpr: `entropy(finding["secret"]) < 3.0`,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("env var", "R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113", "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"),
+		rulebuilder.MatchComponent("Cloudflare-prefixed env var", "CLOUDFLARE_R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113", "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"),
+		rulebuilder.MatchComponent("YAML block", "r2:\n  secret_access_key: 4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8\n", "4d4082925ed5b98ef074e247de2084f7dd0f44754428ec320d9a7cb304c9e7f8"),
+		rulebuilder.NoMatchComponent("AWS secret", "R2_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG+bPxRfiCYzEXAMPLEKEY"),
+		rulebuilder.NoMatchComponent("too short", "R2_SECRET_ACCESS_KEY=6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e2411"),
+		rulebuilder.NoMatchComponent("AWS field without R2 context", `aws_secret_access_key = "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"`),
+	},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "cloudflare-r2-endpoint",
+	Confidence:  "high",
+	Description: "Cloudflare R2 S3 endpoint, used as a component of the cloudflare-r2-access-key-id rule to identify the account.",
+	Regex:       `(?i)\b([a-f0-9]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com)(?:[^a-z0-9.-]|$)`,
+	Keywords:    []string{"cloudflarestorage"},
+	SkipReport:  true,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("endpoint URL", `endpoint_url="https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com"`, "52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com"),
+		rulebuilder.MatchComponent("EU jurisdiction", "endpoint = https://52c62a33673be67db1c44e6ea3e2cd4e.eu.r2.cloudflarestorage.com", "52c62a33673be67db1c44e6ea3e2cd4e.eu.r2.cloudflarestorage.com"),
+		rulebuilder.MatchComponent("path-style bucket", "https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com/assets/logo.png", "52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com"),
+		rulebuilder.NoMatchComponent("lookalike host", "https://52c62a33673be67db1c44e6ea3e2cd4e.r2.cloudflarestorage.com.evil.example"),
+		rulebuilder.NoMatchComponent("short account ID", "https://52c62a33673be67db1c44e6ea3e2cd4.r2.cloudflarestorage.com"),
 	},
 })
