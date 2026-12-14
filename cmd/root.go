@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -98,12 +99,13 @@ type CLI struct {
 
 type commandRuntime struct {
 	context.Context
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
-	logger *slog.Logger
-	engine regexp.Engine
-	exit   func(int)
+	stdin             io.Reader
+	stdout            io.Writer
+	stderr            io.Writer
+	logger            *slog.Logger
+	engine            regexp.Engine
+	exit              func(int)
+	ignoreFileFlagSet bool
 }
 
 func (r *commandRuntime) regexEngine() regexp.Engine {
@@ -176,6 +178,7 @@ func initLog(globals *GlobalFlags, ctx *kong.Context, runtime *commandRuntime) e
 		runtime.Logger().Warn("unknown log level", "level", unknownLevel)
 	}
 
+	runtime.ignoreFileFlagSet = flagWasSet(ctx, "ignore-file")
 	engineName := globals.RegexEngine
 	if !flagWasSet(ctx, "regex-engine") && flagWasSet(ctx, "regexp-engine") {
 		engineName = globals.RegexpEngine
@@ -476,6 +479,8 @@ func parseValidationStatuses(value string) ([]report.ValidationStatus, error) {
 	return statuses, nil
 }
 
+const ignoreFileEnv = "BETTERLEAKS_IGNORE_FILE"
+
 type scanFilters struct {
 	shouldSkip   sources.PrefilterFunc
 	fingerprints []fingerprint.Hash
@@ -486,8 +491,16 @@ func loadScanFilters(runtime *commandRuntime, cfg *config.Config, ignorePath, so
 	if err != nil {
 		return scanFilters{}, fmt.Errorf("unable to load ignore file: %w", err)
 	}
+	skip, err := compileScanPrefilter(runtime, cfg, excluded)
+	if err != nil {
+		return scanFilters{}, err
+	}
+	return scanFilters{shouldSkip: skip, fingerprints: hashes}, nil
+}
+
+func compileScanPrefilter(runtime *commandRuntime, cfg *config.Config, excluded []string) (sources.PrefilterFunc, error) {
 	if cfg.Path != "" {
-		excluded = append(excluded, cfg.Path)
+		excluded = append(slices.Clone(excluded), cfg.Path)
 	}
 	skip, err := prefilter.Compile(cfg.PrefilterExpr, prefilter.Options{
 		ExcludedPaths: excluded,
@@ -495,70 +508,72 @@ func loadScanFilters(runtime *commandRuntime, cfg *config.Config, ignorePath, so
 		Logger:        runtime.Logger(),
 	})
 	if err != nil {
-		return scanFilters{}, fmt.Errorf("unable to compile source prefilter: %w", err)
+		return nil, fmt.Errorf("unable to compile source prefilter: %w", err)
 	}
-	return scanFilters{shouldSkip: skip, fingerprints: hashes}, nil
+	return skip, nil
 }
 
-func readIgnoreFile(runtime *commandRuntime, explicitPath, source string) ([]fingerprint.Hash, []string, error) {
-	path := explicitPath
-	explicit := path != ""
-	if !explicit {
-		path = filepath.Join(".", ".betterleaksignore")
-		if source != "" {
-			info, err := os.Stat(source)
-			if err != nil {
-				return nil, nil, err
-			}
-			if info.IsDir() {
-				path = filepath.Join(source, ".betterleaksignore")
-			} else {
-				path = filepath.Join(filepath.Dir(source), ".betterleaksignore")
+func composeExcludedPaths(base sources.PrefilterFunc, excluded []string) sources.PrefilterFunc {
+	if len(excluded) == 0 {
+		return base
+	}
+	skipExcluded, _ := prefilter.Compile("", prefilter.Options{ExcludedPaths: excluded})
+	if base == nil {
+		return skipExcluded
+	}
+	return func(attributes map[string]string) bool {
+		return skipExcluded(attributes) || base(attributes)
+	}
+}
+
+func ignoreFileExclusions(ignorePath, source string) []string {
+	if ignorePath == "" || source == "" {
+		return nil
+	}
+	excluded := []string{ignorePath}
+	ignoreAbs, ignoreErr := filepath.Abs(ignorePath)
+	if ignoreErr == nil {
+		excluded = append(excluded, ignoreAbs)
+	}
+	if info, err := os.Stat(source); err == nil && info.IsDir() {
+		sourceAbs, sourceErr := filepath.Abs(source)
+		if sourceErr == nil && ignoreErr == nil {
+			if relative, err := filepath.Rel(sourceAbs, ignoreAbs); err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+				excluded = append(excluded, relative)
 			}
 		}
 	}
+	return excluded
+}
 
-	file, err := os.Open(path)
-	if err != nil {
-		if !explicit && os.IsNotExist(err) {
-			return nil, nil, nil
-		}
-		if explicit {
-			return nil, nil, fmt.Errorf("open %q: %w", path, err)
-		}
-		_, _ = fmt.Fprintf(runtime.stderr, "warning: %s: %v\n", path, err)
+func readIgnoreFile(runtime *commandRuntime, ignorePath, source string) ([]fingerprint.Hash, []string, error) {
+	if ignorePath == "" {
 		return nil, nil, nil
+	}
+
+	file, err := os.Open(ignorePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open %q: %w", ignorePath, err)
 	}
 	defer file.Close()
 
 	hashes, diagnostics, readErr := fingerprint.Load(file)
 	for _, diagnostic := range diagnostics {
-		_, _ = fmt.Fprintf(runtime.stderr, "warning: %s:%d: %s; entry ignored\n", path, diagnostic.Line, diagnostic.Reason)
+		if runtime != nil && runtime.stderr != nil {
+			_, _ = fmt.Fprintf(runtime.stderr, "warning: %s:%d: %s; entry ignored\n", ignorePath, diagnostic.Line, diagnostic.Reason)
+		}
 	}
 	if readErr != nil {
-		if explicit {
-			return nil, nil, fmt.Errorf("read %q: %w", path, readErr)
-		}
-		_, _ = fmt.Fprintf(runtime.stderr, "warning: %s: %v\n", path, readErr)
+		return nil, nil, fmt.Errorf("read %q: %w", ignorePath, readErr)
 	}
 
-	var excluded []string
-	if source != "" {
-		excluded = append(excluded, path)
-		ignorePath, ignoreErr := filepath.Abs(path)
-		if ignoreErr == nil {
-			excluded = append(excluded, ignorePath)
-		}
-		if info, err := os.Stat(source); err == nil && info.IsDir() {
-			sourcePath, sourceErr := filepath.Abs(source)
-			if sourceErr == nil && ignoreErr == nil {
-				if relative, err := filepath.Rel(sourcePath, ignorePath); err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-					excluded = append(excluded, relative)
-				}
-			}
-		}
+	logSource := ignorePath
+	if (runtime == nil || !runtime.ignoreFileFlagSet) && os.Getenv(ignoreFileEnv) == ignorePath {
+		logSource = "env:" + ignoreFileEnv + ":" + ignorePath
 	}
-	return hashes, excluded, nil
+	runtime.Logger().Debug("using ignore file", "source", logSource)
+
+	return hashes, ignoreFileExclusions(ignorePath, source), nil
 }
 
 func bytesConvert(bytes uint64) string {

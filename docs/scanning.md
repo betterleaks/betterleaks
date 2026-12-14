@@ -509,14 +509,22 @@ printf 'secret bytes' | sha256sum
 printf 'secret bytes' | shasum -a 256
 ```
 
-An explicit `--ignore-file PATH` applies to every target. Otherwise `filesystem`
-and local `git` scans use `<target>/.betterleaksignore` (or the parent directory
-for one file). Git URL scans, `stdin`, GitHub, GitLab, Hugging Face, and S3 use
-`./.betterleaksignore`. Local Git scans read the policy from the supplied path,
-including a bare repository or a work-tree subdirectory; they do not search
-parent directories for a policy. Git scans never load a historical or remotely
-fetched policy file. The active policy file is excluded from scanning.
-A missing default is fine; a missing or unreadable explicit file is an error.
+Ignore files are never loaded automatically from scan targets or the working
+directory, matching `--config`. Select one explicitly with `--ignore-file PATH`
+or `BETTERLEAKS_IGNORE_FILE` (the flag takes precedence, and `--ignore-file=""`
+disables an inherited environment variable). The selected ignore file applies to
+every target in the invocation, and a missing or unreadable file is an error.
+Git scans never load a historical or remotely fetched policy file. The active
+ignore file is excluded from scanning.
+
+In `.pre-commit-config.yaml`, pass `--ignore-file` explicitly (the same way
+custom `--config` files are passed):
+
+```yaml
+hooks:
+  - id: betterleaks
+    args: ["--ignore-file", ".betterleaksignore"]
+```
 
 Fingerprints are identifiers, not confidential storage. Weak secrets can be
 guessed offline from their SHA-256 values. Protect reviews of

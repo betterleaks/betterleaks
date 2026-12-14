@@ -98,7 +98,7 @@ git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-p
 | `--git-workers` | Removed; the Git source chooses its own read concurrency. `--jobs` / `-j` controls detection. |
 | `--enable-rule` | `--isolate-rule` |
 | `--ignore-gitleaks-allow` | `--no-allow-signatures` |
-| `--gitleaks-ignore-path` / `-i` | `--ignore-file PATH`, naming the file itself. See the ignore-format change below. |
+| `--gitleaks-ignore-path` / `-i` | `--ignore-file PATH` (or `BETTERLEAKS_IGNORE_FILE`), naming the file itself. Ignore files are no longer auto-loaded. |
 | `--report-path` / `-r` | `--output` / `-o` |
 | `--report-format=json` | `--output report.json`, or `--output -` for stdout. |
 | `--report-format=jsonl` on `validate` | `--jsonl` |
@@ -307,8 +307,11 @@ They suppress that primary secret and exclude matching component values across
 rules, paths, commits, and sources. If a required component has no
 remaining matches, the primary is suppressed. Ignored optional components are
 treated as absent, so the primary survives without them.
-Legacy location fingerprints and `.gitleaksignore` discovery are
-not supported; regenerate entries from the original secret values:
+Legacy location fingerprints and automatic ignore-file discovery are not
+supported: neither `.betterleaksignore` nor `.gitleaksignore` is loaded
+automatically from a target or the working directory. Pass `--ignore-file PATH`
+or set `BETTERLEAKS_IGNORE_FILE`, and regenerate entries from the original
+secret values:
 
 ```sh
 printf '%s' "$SECRET" | betterleaks fingerprint

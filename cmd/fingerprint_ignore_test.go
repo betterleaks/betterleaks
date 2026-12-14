@@ -91,14 +91,16 @@ func scannerWithIgnoredFingerprints(t *testing.T, cfg *config.Config, hashes []b
 	return scanner
 }
 
-func TestIgnoreFileDiscovery(t *testing.T) {
+func TestIgnoreFileIsNotAutoLoaded(t *testing.T) {
+	t.Setenv(ignoreFileEnv, "")
+
 	t.Run("target root", func(t *testing.T) {
 		dir := t.TempDir()
 		writeIgnore(t, dir, "secret-root")
-		cfg := ignoreTestConfig()
-		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
+		hashes, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
 		require.NoError(t, err)
-		assert.Empty(t, scannerWithIgnoredFingerprints(t, cfg, hashes).ScanString("secret-root"))
+		assert.Empty(t, hashes)
+		assert.Empty(t, excluded)
 	})
 
 	t.Run("single file parent", func(t *testing.T) {
@@ -106,30 +108,197 @@ func TestIgnoreFileDiscovery(t *testing.T) {
 		file := filepath.Join(dir, "input.txt")
 		require.NoError(t, os.WriteFile(file, []byte("secret-file"), 0o600))
 		writeIgnore(t, dir, "secret-file")
-		cfg := ignoreTestConfig()
-		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", file)
+		hashes, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", file)
 		require.NoError(t, err)
-		assert.Empty(t, scannerWithIgnoredFingerprints(t, cfg, hashes).ScanString("secret-file"))
+		assert.Empty(t, hashes)
+		assert.Empty(t, excluded)
 	})
 
 	t.Run("cwd", func(t *testing.T) {
 		dir := t.TempDir()
 		writeIgnore(t, dir, "secret-cwd")
 		t.Chdir(dir)
-		cfg := ignoreTestConfig()
-		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", "")
-		require.NoError(t, err)
-		assert.Empty(t, scannerWithIgnoredFingerprints(t, cfg, hashes).ScanString("secret-cwd"))
-	})
-
-	t.Run("absent default", func(t *testing.T) {
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitleaksignore"), []byte("ignored"), 0o600))
-		cfg := ignoreTestConfig()
-		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
+		hashes, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", "")
 		require.NoError(t, err)
 		assert.Empty(t, hashes)
-		assert.Empty(t, cfg.FilterExpr)
+		assert.Empty(t, excluded)
+	})
+
+	t.Run("gitleaksignore", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitleaksignore"), []byte("ignored"), 0o600))
+		hashes, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
+		require.NoError(t, err)
+		assert.Empty(t, hashes)
+		assert.Empty(t, excluded)
+	})
+}
+
+func TestIgnoreFileCLIAndEnv(t *testing.T) {
+	configPath := writeTestConfig(t, "[[rules]]\nid='secret'\nregex='secret-[a-z]+'\n")
+
+	t.Run("implicit ignore files are never auto-loaded", func(t *testing.T) {
+		t.Setenv(ignoreFileEnv, "")
+		dir := t.TempDir()
+		sub := filepath.Join(dir, "sub")
+		require.NoError(t, os.Mkdir(sub, 0o700))
+		writeIgnore(t, dir, "secret-alpha")
+		writeIgnore(t, sub, "secret-alpha")
+		file := filepath.Join(sub, "input.txt")
+		require.NoError(t, os.WriteFile(file, []byte("secret-alpha\n"), 0o600))
+		t.Chdir(dir)
+
+		for _, tc := range []struct {
+			name  string
+			args  []string
+			stdin string
+		}{
+			{"fs dir", []string{"fs", dir}, ""},
+			{"fs file", []string{"fs", file}, ""},
+			{"stdin", []string{"stdin"}, "secret-alpha\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root, stdout := newTestCLI(t)
+				var logs bytes.Buffer
+				root.runtime.stderr = &logs
+				if tc.stdin != "" {
+					root.SetIn(strings.NewReader(tc.stdin))
+				}
+				args := append(tc.args, "--config", configPath, "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-")
+				root.SetArgs(args)
+				require.NoError(t, root.Execute())
+				_, findings := decodeScanJSON(t, stdout.Bytes())
+				require.Len(t, findings, 1)
+				assert.Equal(t, "secret-alpha", findings[0].Match.Value)
+				assert.NotContains(t, logs.String(), "using ignore file")
+			})
+		}
+
+		// Local git repository with .betterleaksignore at repo root does not auto-load it.
+		repo := t.TempDir()
+		gitCmdT(t, repo, "init", "-q", "-b", "main")
+		gitCmdT(t, repo, "config", "user.name", "Ignore Test")
+		gitCmdT(t, repo, "config", "user.email", "ignore@example.test")
+		writeIgnore(t, repo, "secret-alpha")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "leak.txt"), []byte("secret-alpha\n"), 0o600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "initial")
+
+		root, stdout := newTestCLI(t)
+		var logs bytes.Buffer
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"git", repo, "--config", configPath, "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		assert.Equal(t, "secret-alpha", findings[0].Match.Value)
+		assert.NotContains(t, logs.String(), "using ignore file")
+	})
+
+	t.Run("flag and env precedence and debug logging", func(t *testing.T) {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dirA, "a.txt"), []byte("secret-alpha secret-beta\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dirB, "b.txt"), []byte("secret-alpha secret-beta\n"), 0o600))
+		ignoreAlpha := writeIgnore(t, t.TempDir(), "secret-alpha")
+		ignoreBeta := writeIgnore(t, t.TempDir(), "secret-beta")
+
+		// --ignore-file applies across all targets and logs once at debug level.
+		t.Setenv(ignoreFileEnv, "")
+		root, stdout := newTestCLI(t)
+		var logs bytes.Buffer
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"fs", dirA, dirB, "--config", configPath, "--ignore-file", ignoreAlpha, "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 2)
+		for _, f := range findings {
+			assert.Equal(t, "secret-beta", f.Match.Value)
+		}
+		assert.Equal(t, 1, strings.Count(logs.String(), "using ignore file"))
+		assert.Contains(t, logs.String(), "source="+ignoreAlpha)
+		assert.NotContains(t, logs.String(), "env:"+ignoreFileEnv)
+
+		// BETTERLEAKS_IGNORE_FILE loads ignore file and logs env source at debug level.
+		t.Setenv(ignoreFileEnv, ignoreAlpha)
+		root, stdout = newTestCLI(t)
+		logs.Reset()
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"fs", dirA, "--config", configPath, "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings = decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		assert.Equal(t, "secret-beta", findings[0].Match.Value)
+		assert.Contains(t, logs.String(), "using ignore file")
+		assert.Contains(t, logs.String(), "source=env:"+ignoreFileEnv+":"+ignoreAlpha)
+
+		// --ignore-file flag overrides BETTERLEAKS_IGNORE_FILE.
+		root, stdout = newTestCLI(t)
+		logs.Reset()
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"fs", dirA, "--config", configPath, "--ignore-file", ignoreBeta, "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings = decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		assert.Equal(t, "secret-alpha", findings[0].Match.Value)
+		assert.Contains(t, logs.String(), "source="+ignoreBeta)
+		assert.NotContains(t, logs.String(), "env:"+ignoreFileEnv)
+
+		// Explicit empty --ignore-file="" disables inherited BETTERLEAKS_IGNORE_FILE.
+		root, stdout = newTestCLI(t)
+		logs.Reset()
+		root.runtime.stderr = &logs
+		root.SetArgs([]string{"fs", dirA, "--config", configPath, "--ignore-file=", "--log-level=debug", "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings = decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 2)
+		assert.NotContains(t, logs.String(), "using ignore file")
+	})
+
+	t.Run("missing env ignore file fails and finalizes incomplete report", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("secret-alpha\n"), 0o600))
+		t.Setenv(ignoreFileEnv, filepath.Join(t.TempDir(), "missing"))
+		root, stdout := newTestCLI(t)
+		var exitCode int
+		root.runtime.exit = func(code int) { exitCode = code }
+		root.SetArgs([]string{"fs", dir, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		assert.Equal(t, 1, exitCode)
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		assert.Equal(t, "incomplete", string(metadata.State))
+		assert.Empty(t, findings)
+	})
+
+	t.Run("active ignore file exclusion does not bleed into sibling target", func(t *testing.T) {
+		t.Setenv(ignoreFileEnv, "")
+		dir1 := t.TempDir()
+		dir2 := t.TempDir()
+		ignore1 := filepath.Join(dir1, ".betterleaksignore")
+		// Include a secret inside a comment in both files; only dir1's active ignore file should be excluded.
+		ignoreContent := "# secret-comment\n" + blfingerprint.Format(blfingerprint.Sum([]byte("secret-ignored"))) + "\n"
+		require.NoError(t, os.WriteFile(ignore1, []byte(ignoreContent), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir2, ".betterleaksignore"), []byte(ignoreContent), 0o600))
+
+		root, stdout := newTestCLI(t)
+		root.SetArgs([]string{"fs", dir1, dir2, "--config", configPath, "--ignore-file", ignore1, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		assert.Equal(t, filepath.ToSlash(filepath.Join(dir2, ".betterleaksignore")), findings[0].Location.Path)
+		assert.Equal(t, "secret-comment", findings[0].Match.Value)
+	})
+
+	t.Run("non-scan commands ignore BETTERLEAKS_IGNORE_FILE", func(t *testing.T) {
+		t.Setenv(ignoreFileEnv, filepath.Join(t.TempDir(), "missing"))
+		for _, args := range [][]string{
+			{"config", "check"}, {"fingerprint"}, {"version"},
+			{"validate", "--rule", "token"}, {"analyze", "--rule", "token"},
+			{"revoke", "--rule", "token"},
+		} {
+			_, err := parseCLIForTest(t, args...)
+			require.NoError(t, err, "%v", args)
+		}
 	})
 }
 
@@ -153,11 +322,11 @@ func TestExplicitIgnoreOverridesEveryTarget(t *testing.T) {
 
 func TestIgnoreFileComposesWithGlobalFilter(t *testing.T) {
 	dir := t.TempDir()
-	writeIgnore(t, dir, "secret-fingerprint")
+	path := writeIgnore(t, dir, "secret-fingerprint")
 	cfg := ignoreTestConfig()
 	cfg.FilterExpr = "finding[\"secret\"] == \"secret-config\""
 
-	hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
+	hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, path, dir)
 	require.NoError(t, err)
 	scanner := scannerWithIgnoredFingerprints(t, cfg, hashes)
 
@@ -168,14 +337,14 @@ func TestIgnoreFileComposesWithGlobalFilter(t *testing.T) {
 
 func TestIgnorePoliciesDoNotLeakBetweenDetectors(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
-	writeIgnore(t, first, "secret-first")
-	writeIgnore(t, second, "secret-second")
+	firstIgnore := writeIgnore(t, first, "secret-first")
+	secondIgnore := writeIgnore(t, second, "secret-second")
 	cfg := ignoreTestConfig()
-	for _, target := range []struct{ path, ignored, visible string }{
-		{first, "secret-first", "secret-second"},
-		{second, "secret-second", "secret-first"},
+	for _, target := range []struct{ path, ignorePath, ignored, visible string }{
+		{first, firstIgnore, "secret-first", "secret-second"},
+		{second, secondIgnore, "secret-second", "secret-first"},
 	} {
-		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", target.path)
+		hashes, _, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, target.ignorePath, target.path)
 		require.NoError(t, err)
 		scanner := scannerWithIgnoredFingerprints(t, cfg, hashes)
 		assert.Empty(t, scanner.ScanString(target.ignored))
@@ -218,7 +387,7 @@ func TestSourceAndFindingFilters(t *testing.T) {
 	cfg := ignoreTestConfig()
 	cfg.Path = filepath.Join(dir, "rules.toml")
 	cfg.PrefilterExpr = `startsWithAny(attributes.path, ["archived/"])`
-	filters, err := loadScanFilters(&commandRuntime{stderr: io.Discard}, cfg, "", dir)
+	filters, err := loadScanFilters(&commandRuntime{stderr: io.Discard}, cfg, path, dir)
 	require.NoError(t, err)
 
 	for _, excluded := range []string{path, ".betterleaksignore", cfg.Path, "archived/test.env"} {
@@ -238,7 +407,7 @@ func TestSourceAndFindingFilters(t *testing.T) {
 func TestActiveIgnoreFileIsExcluded(t *testing.T) {
 	dir := t.TempDir()
 	path := writeIgnore(t, dir, "secret-value")
-	_, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, "", dir)
+	_, excluded, err := readIgnoreFile(&commandRuntime{stderr: io.Discard}, path, dir)
 	require.NoError(t, err)
 	skip, err := prefilter.Compile("", prefilter.Options{ExcludedPaths: excluded})
 	require.NoError(t, err)

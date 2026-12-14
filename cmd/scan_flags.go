@@ -17,7 +17,7 @@ type ScanFlags struct {
 	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth."`
 	DisableRule       []string `group:"scanning" name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
 	IsolateRule       []string `group:"scanning" name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
-	IgnoreFile        string   `group:"scanning" name:"ignore-file" placeholder:"PATH" help:"Read value fingerprints from PATH."`
+	IgnoreFile        string   `group:"scanning" name:"ignore-file" env:"BETTERLEAKS_IGNORE_FILE" placeholder:"PATH" help:"Read value fingerprints from PATH (never auto-loaded)."`
 	AllowSignatures   []string `group:"scanning" name:"allow-signature" sep:"none" help:"Allow marker matched literally on finding lines (repeatable; replaces default markers)."`
 	NoAllowSignatures bool     `group:"scanning" name:"no-allow-signatures" help:"Disable all allow markers."`
 
