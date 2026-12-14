@@ -16,7 +16,7 @@ require (
 	github.com/google/go-containerregistry v0.22.1
 	github.com/google/go-github/v72 v72.0.0
 	github.com/hashicorp/go-version v1.7.0
-	github.com/klauspost/compress v1.19.2
+	github.com/klauspost/compress v1.20.2
 	github.com/mattn/go-isatty v0.0.20
 	github.com/mholt/archives v0.1.6-0.20260429171216-ef71b7a32fae
 	github.com/pelletier/go-toml/v2 v2.3.1
