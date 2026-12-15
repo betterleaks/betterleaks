@@ -142,11 +142,13 @@ jobs:
           PYCODE
           fi
       - name: Install and test all applicable wheels together
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
         run: |
           mkdir bundle-tests
           tar -xzf wheelhouse/betterleaks-[0-9]*.tar.gz --strip-components=1 -C bundle-tests
           python -m pip install pytest==8.3.5
-          python -m pip install --only-binary=:all: --no-index --find-links wheelhouse "betterleaks==${{ needs.source.outputs.version }}"
+          python -m pip install --only-binary=:all: --no-index --find-links wheelhouse "betterleaks==$VERSION"
           python -m pip check
           python -m pytest -o pythonpath= bundle-tests/tests
       - name: Check editable builds
@@ -219,9 +221,11 @@ jobs:
       - uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38
         with:
           python-version: '3.11'
-      - run: |
+      - env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
           python -m pip install packaging==25.0
-          python bindings/python/scripts/verify-release.py incoming validated "${{ needs.source.outputs.version }}"
+          python bindings/python/scripts/verify-release.py incoming validated "$VERSION"
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
