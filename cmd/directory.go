@@ -84,12 +84,13 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 		for _, source := range sourcesList {
 			shouldSkip := composeExcludedPaths(baseSkip, ignoreFileExclusions(options.IgnoreFile, source))
 			s := &filesystem.Files{
-				Logger:          runtime.Logger(),
-				Prefilter:       findings.FilePrefilterFunc(shouldSkip),
-				FollowSymlinks:  options.FollowSymlinks,
-				MaxFileSize:     options.MaxTargetMegabytes * 1_000_000,
-				Path:            source,
-				MaxArchiveDepth: options.MaxArchiveDepth,
+				Logger:                runtime.Logger(),
+				Prefilter:             findings.FilePrefilterFunc(shouldSkip),
+				FollowSymlinks:        options.FollowSymlinks,
+				MaxFileSize:           options.MaxTargetMegabytes * 1_000_000,
+				Path:                  source,
+				MaxArchiveDepth:       options.MaxArchiveDepth,
+				BuiltinArchiveFormats: true,
 			}
 
 			findings.startScan(runtime)

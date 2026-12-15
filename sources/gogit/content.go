@@ -2,7 +2,6 @@ package gogit
 
 import (
 	"context"
-	"errors"
 	"hash/maphash"
 	"strings"
 	"unicode/utf8"
@@ -11,7 +10,6 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/mholt/archives"
 )
 
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, yield sources.FragmentsFunc) error {
@@ -525,17 +523,17 @@ func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string
 	if w.source.MaxArchiveDepth <= 0 {
 		return nil
 	}
-	format, _, err := archives.Identify(ctx, path, nil)
-	if errors.Is(err, archives.NoMatch) {
+	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
 		return nil
 	}
-	if err != nil {
-		return err
+	source := filesystem.File{
+		Logger:                w.source.Logger,
+		Content:               contextReader{ctx, strings.NewReader(raw)},
+		Path:                  path,
+		Attributes:            attrs,
+		Prefilter:             w.source.Prefilter,
+		MaxArchiveDepth:       w.source.MaxArchiveDepth,
+		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
-	if format == nil {
-		return nil
-	}
-	// Match filesystem scans: damaged archives warn without failing history traversal.
-	source := filesystem.File{Logger: w.source.Logger, Content: contextReader{ctx, strings.NewReader(raw)}, Path: path, Attributes: attrs, Prefilter: w.source.Prefilter, MaxArchiveDepth: w.source.MaxArchiveDepth, StrictArchives: false, Symlink: "", DetectArchive: false}
-	return source.Fragments(ctx, yield)
+	return source.ArchiveFragments(ctx, yield)
 }

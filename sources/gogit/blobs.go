@@ -65,7 +65,7 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 			return err
 		}
 		// A blob has no intrinsic filename. Archive detection uses magic bytes.
-		file := &filesystem.File{Path: "", Symlink: "", DetectArchive: true, StrictArchives: false, Content: reader, Attributes: attrs, MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger}
+		file := &filesystem.File{Path: "", Symlink: "", DetectArchive: true, StrictArchives: false, BuiltinArchiveFormats: s.BuiltinArchiveFormats, Content: reader, Attributes: attrs, MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger}
 		err = file.Fragments(ctx, yield)
 		closeErr := reader.Close()
 		return errors.Join(err, closeErr)

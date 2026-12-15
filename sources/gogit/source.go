@@ -91,7 +91,10 @@ type Source struct {
 	// MaxArchiveDepth controls nested archive expansion; zero disables it.
 	// The CLI uses 8 by default.
 	MaxArchiveDepth int
-	Logger          *slog.Logger
+	// BuiltinArchiveFormats enables faster probing for the formats bundled with
+	// Betterleaks. Leave it false when using additional archives.RegisterFormat matchers.
+	BuiltinArchiveFormats bool
+	Logger                *slog.Logger
 	// Platform and RemoteURL control finding links. By default they are resolved
 	// from the local repository's fetch remote without invoking Git. NoPlatform
 	// disables links; RemoteURL overrides the configured remote.
