@@ -8,7 +8,7 @@
 - id: betterleaks-docker
   name: Detect hardcoded secrets
   description: Detect hardcoded secrets using Betterleaks
-  entry: --entrypoint=bash ghcr.io/betterleaks/betterleaks:v2.0.0 -o pipefail -c 'git -c safe.directory=/src diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --redact "$@"' --
+  entry: --entrypoint=bash ghcr.io/betterleaks/betterleaks:v2.0.1 -o pipefail -c 'git -c safe.directory=/src diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --redact "$@"' --
   language: docker_image
   pass_filenames: false
 
