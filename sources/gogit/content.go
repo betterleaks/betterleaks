@@ -13,11 +13,11 @@ import (
 )
 
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, yield sources.FragmentsFunc) error {
-	emit := func(raw string, line int) error {
+	emit := func(raw string, line int, componentContext string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return yield(sources.Fragment{Raw: raw, StartLine: line, Attributes: attrs}, nil)
+		return yield(sources.Fragment{Raw: raw, StartLine: line, ComponentContext: componentContext, Attributes: attrs}, nil)
 	}
 	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
 	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
@@ -26,12 +26,12 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 	cacheable := c.From.Name != "" && !kindChanged && c.From.TreeEntry.Mode != filemode.Submodule && c.To.TreeEntry.Mode != filemode.Submodule
 	key := patchKey{c.From.TreeEntry.Hash, c.To.TreeEntry.Hash}
 	if cacheable {
-		if additions, ok := w.patches.get(key); ok {
+		if additions, patchCtx, ok := w.patches.get(key); ok {
 			for _, a := range additions {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := emit(a.raw, a.line); err != nil {
+				if err := emit(a.raw, a.line, patchCtx); err != nil {
 					return err
 				}
 			}
@@ -46,7 +46,7 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 		return w.archive(ctx, c.To.Name, dst, attrs, yield)
 	}
 	if c.From.Name == "" || kindChanged {
-		return emit(dst, 1)
+		return emit(dst, 1, "")
 	}
 	src, binary, err := w.content(ctx, c.From)
 	if err != nil {
@@ -54,15 +54,22 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 	}
 	if binary {
 		// Nothing in a binary predecessor matches a text line.
-		return emit(dst, 1)
+		return emit(dst, 1, "")
+	}
+	emitDiff := func(raw string, line int) error {
+		compCtx := ""
+		if line != 1 || len(raw) != len(dst) {
+			compCtx = dst
+		}
+		return emit(raw, line, compCtx)
 	}
 	if !cacheable {
-		return w.differ.additions(ctx, src, dst, emit)
+		return w.differ.additions(ctx, src, dst, emitDiff)
 	}
 	var additions []textAddition
 	size := patchOverhead
 	err = w.differ.additions(ctx, src, dst, func(raw string, line int) error {
-		if err := emit(raw, line); err != nil {
+		if err := emitDiff(raw, line); err != nil {
 			return err
 		}
 		if size <= maxCachedPatch {
@@ -76,7 +83,11 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 		return nil
 	})
 	if err == nil && size <= maxCachedPatch {
-		w.patches.put(key, additions)
+		patchCtx := ""
+		if len(additions) > 0 && (len(additions) > 1 || additions[0].line != 1 || len(additions[0].raw) != len(dst)) {
+			patchCtx = dst
+		}
+		w.patches.put(key, additions, patchCtx)
 	}
 	return err
 }

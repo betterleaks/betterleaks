@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/report"
+	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/stretchr/testify/require"
 )
 
@@ -496,4 +497,117 @@ func TestStdinGitDiff(t *testing.T) {
 	require.Equal(t, "SECRET_NEW", findings[0].Match.Value)
 	require.Equal(t, "file", findings[0].Location.Path)
 	require.Equal(t, 2, findings[0].Location.StartLine)
+}
+
+func TestGitMultipartRuleAcrossHunksAndUnchangedLines(t *testing.T) {
+	cfg := writeTestConfig(t, `
+[[rules]]
+id = "artifactory-jfrog-url"
+regex = '''https://[a-z0-9-]+\.jfrog\.io/artifactory/[a-z0-9-]+'''
+skipReport = true
+
+[[rules]]
+id = "artifactory-reference-token"
+regex = '''\b(cmVmd[A-Za-z0-9]{59})\b'''
+keywords = ["cmVmd"]
+components = [
+	{ id = "artifactory-jfrog-url" },
+]
+
+[[rules]]
+id = "nearby-secret"
+regex = '''NEAR_SECRET_([A-Z0-9]{12})'''
+keywords = ["NEAR_SECRET_"]
+components = [
+	{ id = "artifactory-jfrog-url", within = "3L" },
+]
+`)
+
+	token := "cmVmd5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7"
+	var filler strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&filler, "  <!-- filler line %d -->\n", i)
+	}
+
+	// Case 1: Component and primary are added in separate hunks of the same commit.
+	t.Run("separate hunks in same commit", func(t *testing.T) {
+		repo := t.TempDir()
+		gitCmdT(t, repo, "init", "-q")
+		gitCmdT(t, repo, "config", "user.name", "Test User")
+		gitCmdT(t, repo, "config", "user.email", "test@example.test")
+		v1 := "<settings>\n  <url>https://example.jfrog.io/artifactory/libs-release</url>\n" + filler.String() + "  <password>PLACEHOLDER</password>\n</settings>\n"
+		v2 := "<settings>\n  <url>https://example.jfrog.io/artifactory/libs-release-local</url>\n" + filler.String() + "  <password>" + token + "</password>\n</settings>\n"
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "settings.xml"), []byte(v1), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v1")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "settings.xml"), []byte(v2), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v2")
+
+		root, stdout := newTestCLI(t)
+		root.SetArgs([]string{"git", repo, "--config", cfg, "--no-banner", "--output=-", "--exit-code=0"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		require.Equal(t, "artifactory-reference-token", findings[0].RuleID)
+		require.Equal(t, token, findings[0].Match.Value)
+		require.Len(t, findings[0].ComponentSets, 1)
+		require.Equal(t, "https://example.jfrog.io/artifactory/libs-release-local", findings[0].ComponentSets[0].Components[0].Match.Value)
+	})
+
+	// Case 2: Component exists on an unchanged line from an earlier commit; later
+	// commit only adds the secret; third commit edits an unrelated line and must
+	// not re-report the unchanged secret.
+	t.Run("unchanged component and no re-report on unrelated edit", func(t *testing.T) {
+		repo := t.TempDir()
+		gitCmdT(t, repo, "init", "-q")
+		gitCmdT(t, repo, "config", "user.name", "Test User")
+		gitCmdT(t, repo, "config", "user.email", "test@example.test")
+		v1 := "<settings>\n  <url>https://example.jfrog.io/artifactory/libs-release</url>\n" + filler.String() + "  <password>PLACEHOLDER</password>\n  <note>a</note>\n</settings>\n"
+		v2 := "<settings>\n  <url>https://example.jfrog.io/artifactory/libs-release</url>\n" + filler.String() + "  <password>" + token + "</password>\n  <note>a</note>\n</settings>\n"
+		v3 := "<settings>\n  <url>https://example.jfrog.io/artifactory/libs-release</url>\n" + filler.String() + "  <password>" + token + "</password>\n  <note>b</note>\n</settings>\n"
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "settings.xml"), []byte(v1), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v1")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "settings.xml"), []byte(v2), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v2")
+		v2SHA := strings.TrimSpace(gitCmdT(t, repo, "rev-parse", "HEAD"))
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "settings.xml"), []byte(v3), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v3")
+
+		root, stdout := newTestCLI(t)
+		root.SetArgs([]string{"git", repo, "--config", cfg, "--no-banner", "--output=-", "--exit-code=0"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1, "secret should be reported once on the commit that added it")
+		require.Equal(t, "artifactory-reference-token", findings[0].RuleID)
+		require.Equal(t, v2SHA, findings[0].Attr(sources.AttrGitSHA))
+		require.Equal(t, "v2", findings[0].Attr(sources.AttrGitMessage))
+	})
+
+	// Case 3: Proximity window (within = "3L") is enforced against the full file.
+	t.Run("proximity window respected against unchanged lines", func(t *testing.T) {
+		repo := t.TempDir()
+		gitCmdT(t, repo, "init", "-q")
+		gitCmdT(t, repo, "config", "user.name", "Test User")
+		gitCmdT(t, repo, "config", "user.email", "test@example.test")
+		v1 := "https://example.jfrog.io/artifactory/libs-release\nline2\nPLACEHOLDER_NEAR\nline4\nline5\nline6\nline7\nPLACEHOLDER_FAR\n"
+		v2 := "https://example.jfrog.io/artifactory/libs-release\nline2\nNEAR_SECRET_AAAAAAAAAAAA\nline4\nline5\nline6\nline7\nNEAR_SECRET_BBBBBBBBBBBB\n"
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "cfg.txt"), []byte(v1), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v1")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "cfg.txt"), []byte(v2), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", "v2")
+
+		root, stdout := newTestCLI(t)
+		root.SetArgs([]string{"git", repo, "--config", cfg, "--no-banner", "--output=-", "--exit-code=0"})
+		require.NoError(t, root.Execute())
+		_, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Len(t, findings, 1)
+		require.Equal(t, "AAAAAAAAAAAA", findings[0].Match.Value)
+		require.Equal(t, 3, findings[0].Location.StartLine)
+	})
 }

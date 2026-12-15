@@ -1251,10 +1251,12 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			if len(segments) == 0 {
 				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
 					unchangedChecked = true
-					var err error
-					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
-					if err != nil {
-						return nil, err
+					if fragment.ComponentContext == "" {
+						var err error
+						keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
+						if err != nil {
+							return nil, err
+						}
 					}
 				}
 				if !keepUnchanged {
@@ -1529,26 +1531,87 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 	return false, nil
 }
 
+// collectComponentMatches runs each component rule of r. When the fragment
+// carries ComponentContext (for example, the full post-change blob of a Git
+// diff hunk), components are resolved against that wider text (including its
+// own decode passes up to s.maxDecodeDepth) while primary matching remains
+// scoped to fragment.Raw.
+func (s *Scanner) collectComponentMatches(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, state *detectionState) ([][]ruleMatch, string, []int, int, int, error) {
+	allComponentFindings := make([][]ruleMatch, len(r.components))
+	if fragment.ComponentContext == "" {
+		componentState := detectionState{component: true, values: state.values, lineOffsets: state.lineOffsets}
+		for i, component := range r.components {
+			rule := &s.rulesBySpecificity[component.ruleIndex]
+			var err error
+			allComponentFindings[i], err = s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, nil, &componentState)
+			if err != nil {
+				return nil, "", nil, 0, 0, err
+			}
+		}
+		return allComponentFindings, fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, nil
+	}
+
+	compFragment := sources.Fragment{
+		Raw:        fragment.ComponentContext,
+		StartLine:  1,
+		Attributes: fragment.Attributes,
+	}
+	// Omit state.values here: ScanSpans tracks byte offsets within fragment.Raw,
+	// whereas compFragment indexes ComponentContext.
+	compState := detectionState{component: true}
+	compRaw := compFragment.Raw
+	var compEncoded []*codec.EncodedSegment
+	for depth := 0; ; depth++ {
+		for i, component := range r.components {
+			rule := &s.rulesBySpecificity[component.ruleIndex]
+			found, err := s.detectFragmentWithRuleTimed(ruleTimings, compFragment, compRaw, rule, compEncoded, nil, &compState)
+			if err != nil {
+				return nil, "", nil, 0, 0, err
+			}
+			if depth == 0 {
+				allComponentFindings[i] = found
+			} else {
+				for _, m := range found {
+					if m.decoded {
+						allComponentFindings[i] = append(allComponentFindings[i], m)
+					}
+				}
+			}
+		}
+		if depth >= s.maxDecodeDepth {
+			break
+		}
+		compRaw, compEncoded, _ = codec.DecodeInto(compRaw, compEncoded, nil)
+		if len(compEncoded) == 0 {
+			break
+		}
+	}
+	proxLineOffsets := compState.lineOffsets
+	if proxLineOffsets == nil {
+		for _, found := range allComponentFindings {
+			if len(found) > 0 {
+				proxLineOffsets = appendLineOffsets(nil, compFragment.Raw)
+				break
+			}
+		}
+	}
+	return allComponentFindings, compFragment.Raw, proxLineOffsets, 1, 0, nil
+}
+
 // processComponents attaches nearby component matches and enforces required components.
 func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, primaryFindings []ruleMatch, state *detectionState) ([]ruleMatch, error) {
 	if len(primaryFindings) == 0 {
 		return primaryFindings, nil
 	}
 
-	allComponentFindings := make([][]ruleMatch, len(r.components))
-	componentState := detectionState{component: true, values: state.values, lineOffsets: state.lineOffsets}
-	for i, component := range r.components {
-		rule := &s.rulesBySpecificity[component.ruleIndex]
-		var err error
-		allComponentFindings[i], err = s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, nil, &componentState)
-		if err != nil {
-			return nil, err
-		}
+	allComponentFindings, proxRaw, proxLineOffsets, proxStartLine, proxColOffset, err := s.collectComponentMatches(ruleTimings, fragment, currentRaw, r, encodedSegments, state)
+	if err != nil {
+		return nil, err
 	}
 
 	if state.values != nil {
 		wideHasNew := false
-		if len(encodedSegments) > 0 {
+		if len(encodedSegments) > 0 && fragment.ComponentContext == "" {
 			for i, component := range r.components {
 				if component.window.IsZero() {
 					for _, found := range allComponentFindings[i] {
@@ -1581,7 +1644,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				}
 				matched := false
 				for j, found := range comps {
-					if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primary.Finding, found.Finding, component.window) {
+					if withinProximity(proxRaw, proxLineOffsets, proxStartLine, proxColOffset, primary.Finding, found.Finding, component.window) {
 						matched = true
 						if found.decoded {
 							hasNew = true
@@ -1599,21 +1662,23 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				continue
 			}
 			state.values.add(primary.value)
-			for i, component := range r.components {
-				if component.window.IsZero() && !emittedAll[i] {
-					emittedAll[i] = true
-					for _, found := range allComponentFindings[i] {
-						state.values.add(found.value)
+			if fragment.ComponentContext == "" {
+				for i, component := range r.components {
+					if component.window.IsZero() && !emittedAll[i] {
+						emittedAll[i] = true
+						for _, found := range allComponentFindings[i] {
+							state.values.add(found.value)
+						}
 					}
 				}
-			}
-			for _, ref := range pending {
-				if emitted[ref.comp] == nil {
-					emitted[ref.comp] = make([]bool, len(allComponentFindings[ref.comp]))
-				}
-				if !emitted[ref.comp][ref.idx] {
-					emitted[ref.comp][ref.idx] = true
-					state.values.add(allComponentFindings[ref.comp][ref.idx].value)
+				for _, ref := range pending {
+					if emitted[ref.comp] == nil {
+						emitted[ref.comp] = make([]bool, len(allComponentFindings[ref.comp]))
+					}
+					if !emitted[ref.comp][ref.idx] {
+						emitted[ref.comp][ref.idx] = true
+						state.values.add(allComponentFindings[ref.comp][ref.idx].value)
+					}
 				}
 			}
 		}
@@ -1630,7 +1695,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 			before := len(componentFindings)
 			ignoredMatch := false
 			for _, found := range allComponentFindings[i] {
-				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding.Finding, found.Finding, component.window) {
+				if withinProximity(proxRaw, proxLineOffsets, proxStartLine, proxColOffset, primaryFinding.Finding, found.Finding, component.window) {
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						ignoredMatch = true
