@@ -80,6 +80,8 @@ export async function publishPackages(directory, tag, mode, { fetch = globalThis
   // Check every package before changing the registry. Keep platform packages ahead of their dependents.
   const pending = [];
   for (const pkg of packages) {
+    // macOS npm packages are temporarily skipped pending github/advisory-database#12684.
+    if (pkg.name.includes("-darwin-")) continue;
     const response = await fetch(`${registry}/${encodeURIComponent(pkg.name)}`);
     if (response.status !== 404) {
       if (!response.ok) throw new Error(`Registry lookup for ${pkg.name} returned ${response.status}`);
