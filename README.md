@@ -46,7 +46,6 @@ REVOKED
 ```bash
 # Package managers (choose one)
 brew install --cask betterleaks/tap/betterleaks
-npm install -g betterleaks
 pip install betterleaks-cli
 mise use betterleaks@latest
 
@@ -129,9 +128,10 @@ func main() {
 
 See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
 
-Experimental [C, Rust, and Node.js bindings](bindings/README.md) target macOS and
-glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper and do not need
-Go installed when using a matching prebuilt archive.
+Experimental [Python](bindings/python/README.md) and [C/Rust bindings](bindings/README.md)
+target macOS and glibc Linux on x86-64 and ARM64 ([Node.js](bindings/node/README.md)
+currently supports glibc Linux). Rust consumers use a safe wrapper and do not need Go
+installed when using a matching prebuilt archive.
 
 ### Configuration
 
