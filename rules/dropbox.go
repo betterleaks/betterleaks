@@ -30,7 +30,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex: rulebuilder.ProviderAssignment(
 		[]string{"dropbox"},
 		`(?i)[a-z0-9]{15}`,
-		rulebuilder.WithFields("app secret", "client secret", "consumer secret", "api secret", "secret"),
+		rulebuilder.WithFields("app secret", "client secret", "consumer secret", "api secret", "secret", "token"),
 		// Overlaps with databricks, but used sometimes. Consider adding in later.
 		//rulebuilder.WithAssignmentAliases("dbx client secret"),
 	),
