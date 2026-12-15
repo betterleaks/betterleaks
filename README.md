@@ -6,9 +6,10 @@
 
 <p align="center">
   <a href="https://discord.gg/VMXn6hj3bT"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Join our Discord" /></a>
-  <a href="https://x.com/lookatcomputer"><img src="https://img.shields.io/badge/%40lookatcomputer-000000?logo=x&amp;logoColor=white" alt="@lookatcomputer on X" /></a>
   <a href="https://github.com/betterleaks/betterleaks/actions/workflows/test.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/betterleaks/betterleaks/test.yml?branch=main&amp;label=build" alt="Build status on main" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" /></a>
+  <br />
+  <a href="https://x.com/lookatcomputer"><img src="https://img.shields.io/badge/%40lookatcomputer-000000?logo=x&amp;logoColor=white" alt="@lookatcomputer on X" /></a>
 </p>
 
 Betterleaks is a better secrets scanner. Development supported by
