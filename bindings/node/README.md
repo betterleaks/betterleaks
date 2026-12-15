@@ -8,7 +8,7 @@ Find leaked credentials in text, files, and Git history. The `betterleaks` npm p
 npm install betterleaks
 ```
 
-Use `npm install betterleaks@next` for the release candidate, including before the first stable v2 release.
+Use `npm install betterleaks@next` for release candidates.
 
 npm installs the prebuilt binary for your platform through an exact-version optional dependency. Keep optional dependencies enabled. Installation works with `--ignore-scripts` and requires no compiler or Go installation.
 

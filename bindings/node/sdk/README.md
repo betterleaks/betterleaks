@@ -13,7 +13,7 @@ npm init -y
 npm install @betterleaks/sdk
 ```
 
-Use `npm install @betterleaks/sdk@next` for the release candidate, including before the first stable v2 release.
+Use `npm install @betterleaks/sdk@next` for release candidates.
 
 Save the following as `scan.mjs`.
 
