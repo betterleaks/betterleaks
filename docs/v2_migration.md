@@ -17,25 +17,30 @@ The most important changes are:
 - **Update SDK imports and construction.** The module is now
   `github.com/betterleaks/betterleaks/v2`; `scan.Scanner` replaces `detect.Detector`.
 
-## Trying the release candidate
+## Installing v2
 
-Release candidates are tagged `v2.0.0-rc.N`; the
-[releases page](https://github.com/betterleaks/betterleaks/releases) lists the
-newest one along with release archives. Until v2.0.0 is released, Go's `@latest`
-selects the newest candidate. Container images use the exact candidate tag:
+Stable v2 releases are available on the
+[releases page](https://github.com/betterleaks/betterleaks/releases) and through
+package managers, Docker, and Go:
 
 ```sh
+# Package managers (choose one)
+brew install --cask betterleaks/tap/betterleaks
+pip install betterleaks-cli
+mise use betterleaks@latest
+
+# Container
+docker pull ghcr.io/betterleaks/betterleaks:v2
+
+# Go
 go install github.com/betterleaks/betterleaks/v2@latest
 betterleaks version
-
-# Or use a candidate container; substitute the newest rc tag
-docker pull ghcr.io/betterleaks/betterleaks:v2.0.0-rc.13
 ```
 
-Candidates do not update the Docker `latest` or `v2` tags, the Homebrew
-cask, or GitHub's latest release. Stable v2 releases update these channels;
-v1 maintenance releases continue to use Docker `:v1` and the
-`betterleaks/tap/betterleaks@1` cask (command: `betterleaks-v1`).
+Stable v2 releases update Docker `:v2` / `:latest`, the `betterleaks/tap/betterleaks`
+Homebrew cask, and GitHub's latest release. Release candidates (`v2.X.Y-rc.N`) only
+publish exact tags and do not update stable channels. v1 maintenance releases continue
+to use Docker `:v1` and the `betterleaks/tap/betterleaks@1` cask (command: `betterleaks-v1`).
 
 Start with your existing configuration and a local, detection-only scan:
 

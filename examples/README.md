@@ -5,22 +5,22 @@ Run these commands from the repository root. Start with a [Python or Node.js exa
 
 ## Python and Node.js
 
-Choose one language and install its v2 SDK on macOS or glibc Linux (x86-64 or
-ARM64). The commands below allow prerelease builds. Each script stands alone.
+Choose one language and install its v2 SDK (Python supports macOS and glibc Linux;
+Node.js currently supports glibc Linux on x86-64 and ARM64). Each script stands alone.
 If a release lacks an API used here, check out the matching release tag or use
 a local SDK build.
 
 **[Python SDK](../bindings/python/sdk/README.md)**
 
 ```sh
-python -m pip install --pre betterleaks-sdk
+python -m pip install betterleaks-sdk
 python examples/python/scan.py
 ```
 
 **[Node.js SDK](../bindings/node/sdk/README.md)**
 
 ```sh
-npm install --prefix examples/node --no-save --package-lock=false @betterleaks/sdk@next
+npm install --prefix examples/node --no-save --package-lock=false @betterleaks/sdk
 node examples/node/scan.mjs
 ```
 
