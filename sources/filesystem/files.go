@@ -36,6 +36,9 @@ type Files struct {
 	MaxFileSize     int
 	Path            string
 	MaxArchiveDepth int
+	// BuiltinArchiveFormats enables faster probing for the formats bundled with
+	// Betterleaks. Leave it false when using additional archives.RegisterFormat matchers.
+	BuiltinArchiveFormats bool
 }
 
 // walkFiles calls yield concurrently from directory walkers; yield must be safe
@@ -153,6 +156,12 @@ func (s *Files) walkFiles(ctx context.Context, yield func(filePath) error) error
 
 // Fragments yields fragments from files discovered under the path
 func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	return s.fragments(ctx, false, func(fragment sources.Fragment, _ *[]byte, err error) error {
+		return yield(fragment, err)
+	})
+}
+
+func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) error {
 	g, groupCtx := errgroup.WithContext(ctx)
 	// Extra readers retain buffers and decompressor workspaces while detection catches up.
 	workers := max(runtime.GOMAXPROCS(0), 1)
@@ -163,7 +172,7 @@ func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) erro
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				if err := s.readFile(groupCtx, name, yield); err != nil {
+				if err := s.readFile(groupCtx, name, owned, yield); err != nil {
 					return err
 				}
 			}
@@ -185,7 +194,7 @@ func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) erro
 	return errors.Join(producerErr, workerErr, ctx.Err())
 }
 
-func (s *Files) readFile(ctx context.Context, name filePath, yield sources.FragmentsFunc) error {
+func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield ownedYieldFunc) error {
 	f, err := os.Open(name.path)
 	if err != nil {
 		if os.IsPermission(err) {
@@ -197,14 +206,15 @@ func (s *Files) readFile(ctx context.Context, name filePath, yield sources.Fragm
 	defer f.Close()
 
 	file := File{
-		Logger:          s.Logger,
-		Content:         f,
-		Path:            name.path,
-		Symlink:         name.symlink,
-		Prefilter:       s.Prefilter,
-		MaxArchiveDepth: s.MaxArchiveDepth,
-		prefiltered:     true,
+		Logger:                s.Logger,
+		Content:               f,
+		Path:                  name.path,
+		Symlink:               name.symlink,
+		Prefilter:             s.Prefilter,
+		MaxArchiveDepth:       s.MaxArchiveDepth,
+		BuiltinArchiveFormats: s.BuiltinArchiveFormats,
+		prefiltered:           true,
 	}
 
-	return file.Fragments(ctx, yield)
+	return file.fragments(ctx, owned, yield, false, true)
 }

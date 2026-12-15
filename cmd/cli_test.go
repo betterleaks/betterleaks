@@ -3,6 +3,7 @@ package cmd
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
@@ -194,34 +195,39 @@ func TestPreCommitHookCommands(t *testing.T) {
 
 	for _, entry := range entries {
 		t.Run(entry, func(t *testing.T) {
-			// Exercise the CLI arguments shipped by every hook, including the
-			// Docker entry. Image execution belongs to the release smoke check.
-			if strings.HasPrefix(entry, "ghcr.io/") {
-				t.Skip("pinned released Docker image uses the legacy CLI; not the working tree binary")
-			}
-			require.Contains(t, entry, "bash -o pipefail -c '")
-			producer, scannerArgs, ok := strings.Cut(entry, "| betterleaks ")
+			shell, pipeline, ok := strings.Cut(entry, " -o pipefail -c '")
 			require.True(t, ok)
-			_, producer, ok = strings.Cut(producer, "-c '")
+			wantProducer := []string{"git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}
+			if shell != "bash" {
+				require.Regexp(t, `^--entrypoint=bash ghcr\.io/betterleaks/betterleaks:v2\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$`, shell)
+				wantProducer = append([]string{"git", "-c", "safe.directory=/src"}, wantProducer[1:]...)
+			}
+			producer, scannerArgs, ok := strings.Cut(pipeline, " | betterleaks ")
 			require.True(t, ok)
 			producerArgs := strings.Fields(producer)
-			require.Equal(t, []string{"git", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/"}, producerArgs)
-			// A CRLF checkout leaves a carriage return after the shell quote.
+			require.Equal(t, wantProducer, producerArgs)
+			// A CRLF checkout leaves a carriage return after the trailing dummy $0.
 			scannerArgs = strings.TrimSuffix(scannerArgs, "\r")
 			for name, ending := range map[string]string{"LF": "", "CRLF": "\r"} {
 				t.Run(name, func(t *testing.T) {
-					args := strings.Fields(strings.TrimSuffix(strings.TrimSpace(scannerArgs+ending), "'"))
-					require.Equal(t, []string{"stdin", "--git-diff", "--redact"}, args)
+					scannerScript, dummyArg0, ok := strings.Cut(strings.TrimSpace(scannerArgs+ending), "' ")
+					require.True(t, ok)
+					require.Equal(t, "--", dummyArg0)
+					args := strings.Fields(scannerScript)
+					require.Equal(t, []string{"stdin", "--git-diff", "--redact", `"$@"`}, args)
+					args = args[:len(args)-1]
 					require.NotContains(t, args, "--validate")
 					require.NotContains(t, args, "--analyze")
 					for _, secret := range []bool{false, true} {
 						t.Run(fmt.Sprintf("secret=%t", secret), func(t *testing.T) {
-							content := "ordinary content\n"
+							// Make the working copy disagree with the staged content.
+							staged, unstaged := "ordinary content\n", "SECRET_PRIVATE\n"
 							if secret {
-								content = "SECRET_PRIVATE\n"
+								staged, unstaged = unstaged, staged
 							}
-							require.NoError(t, os.WriteFile("dir/input.txt", []byte(content), 0o600))
+							require.NoError(t, os.WriteFile("dir/input.txt", []byte(staged), 0o600))
 							git("add", "dir/input.txt")
+							require.NoError(t, os.WriteFile("dir/input.txt", []byte(unstaged), 0o600))
 							root, output := newTestCLI(t)
 							code := 0
 							root.runtime.exit = func(n int) { code = n; panic(n) }
@@ -281,6 +287,49 @@ func TestRedactedTraceOutput(t *testing.T) {
 				require.NotContains(t, output.String(), secret)
 			}
 		})
+	}
+}
+
+func TestRedactedOutputMasksNeighborSecrets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.toml")
+	config := "[[rules]]\nid='alpha'\nregex='ALPHA_[A-Z]+'\n" +
+		"[[rules]]\nid='beta'\nregex='BETA_[A-Z]+'\n" +
+		"[[rules]]\nid='block'\nregex='''begin\\s+ALPHA_[A-Z]+\\s+(BLOCK_[A-Z]+)'''\n"
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	secrets := []string{"ALPHA_PRIVATE", "BETA_PRIVATE", "BLOCK_PRIVATE"}
+	for _, test := range []struct{ name, input, context string }{
+		// Each finding's text contains another finding's value.
+		{name: "same line", input: "ALPHA_PRIVATE BETA_PRIVATE\n"},
+		{name: "context", input: "ALPHA_PRIVATE\nBETA_PRIVATE\n", context: "2L"},
+		{name: "multiline match", input: "begin ALPHA_PRIVATE\nBLOCK_PRIVATE\n"},
+	} {
+		for _, format := range [][]string{nil, {"--jsonl", "--output=-"}} {
+			for _, redact := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%v/redact=%v", test.name, format, redact), func(t *testing.T) {
+					args := append([]string{"stdin", "--config", path, "--no-banner", "--no-color", "--exit-code=0"}, format...)
+					if test.context != "" {
+						args = append(args, "--match-context="+test.context)
+					}
+					if redact {
+						args = append(args, "--redact")
+					}
+					root, output := newTestCLI(t)
+					root.SetIn(strings.NewReader(test.input))
+					root.SetArgs(args)
+					require.NoError(t, root.Execute())
+					for _, secret := range secrets {
+						if !strings.Contains(test.input, secret) {
+							continue
+						}
+						if redact {
+							require.NotContains(t, output.String(), secret)
+						} else {
+							require.Contains(t, output.String(), secret)
+						}
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -445,7 +494,7 @@ func TestRemoteGitFlagsAndTokens(t *testing.T) {
 		_, err := parseCLIForTest(t, "git", "https://example.com/repo", flag)
 		require.ErrorContains(t, err, "unknown flag")
 	}
-	// Unsupported transports and missing paths fail before any ignore-file lookup.
+	// Unsupported transports and missing paths fail before scanning starts.
 	for _, target := range []string{"git@github.com:owner/repo.git", "ssh://git@github.com/owner/repo.git", "git://github.com/owner/repo.git"} {
 		_, err := parseCLIForTest(t, "git", target)
 		require.ErrorContains(t, err, "SSH and git:// URLs are not supported; use an HTTPS URL such as https://github.com/owner/repo")
@@ -683,7 +732,7 @@ validate = '''let r = http.get(%q); {"result": "valid"}'''
 			root.SetArgs(args)
 			require.NoError(t, root.Execute())
 			assert.False(t, bannerPrinted)
-			assert.NotContains(t, stderr.String(), banner)
+			assert.NotContains(t, stderr.String(), plainLogo)
 			assert.Zero(t, requests.Load(), "default scans must not make provider requests")
 			raw, err := os.ReadFile(outputPath)
 			require.NoError(t, err)
@@ -943,4 +992,55 @@ func TestCorruptArchiveWarningKeepsScanComplete(t *testing.T) {
 	assert.Zero(t, exitCode)
 	require.Len(t, findings, 1)
 	assert.Contains(t, logs.String(), "could not read compressed file")
+}
+
+func TestFilesystemScansPackagedGem(t *testing.T) {
+	const token = "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5" // betterleaks:allow
+	var data bytes.Buffer
+	gz := gzip.NewWriter(&data)
+	_, err := gz.Write(containerCLITar(t, map[string][]byte{"lib/example.rb": []byte(token)}))
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+
+	path := filepath.Join(t.TempDir(), "example.gem")
+	require.NoError(t, os.WriteFile(path, containerCLITar(t, map[string][]byte{"data.tar.gz": data.Bytes()}), 0o600))
+	root, stdout := newTestCLI(t)
+	root.SetArgs([]string{"fs", path, "--isolate-rule=github-pat", "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, root.Execute())
+	metadata, findings := decodeScanJSON(t, stdout.Bytes())
+	require.Equal(t, report.ScanStateComplete, metadata.State)
+	require.Len(t, findings, 1)
+	require.Equal(t, token, findings[0].Match.Value)
+	require.Equal(t, filepath.ToSlash(path)+"!data.tar.gz!lib/example.rb", findings[0].Location.Path)
+}
+
+func TestGitMisnamedArchiveKeepsScanComplete(t *testing.T) {
+	var data bytes.Buffer
+	zw := zip.NewWriter(&data)
+	entry, err := zw.Create("sample.txt")
+	require.NoError(t, err)
+	_, err = io.WriteString(entry, "TOKEN_INSIDE\n")
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "bundle.gz"), data.Bytes(), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "damaged.gz"), []byte{0x1f, 0x8b, 0x08, 0x00}, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "binary.dat"), []byte("\x00TOKEN_BINARY"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "other.txt"), []byte("TOKEN_OUTSIDE\n"), 0o600))
+	gitCmdT(t, repo, "add", ".")
+	gitCmdT(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixtures")
+
+	root, stdout := newTestCLI(t)
+	configPath := writeTestConfig(t, "[[rules]]\nid='token'\nregex='TOKEN_[A-Z]+'\n")
+	root.SetArgs([]string{"git", repo, "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, root.Execute())
+	metadata, findings := decodeScanJSON(t, stdout.Bytes())
+	require.Equal(t, report.ScanStateComplete, metadata.State)
+	var paths []string
+	for _, f := range findings {
+		paths = append(paths, f.Location.Path)
+	}
+	require.ElementsMatch(t, []string{"bundle.gz!sample.txt", "other.txt"}, paths)
 }

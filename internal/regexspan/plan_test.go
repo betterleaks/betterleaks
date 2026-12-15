@@ -120,10 +120,30 @@ func checkWindows(t testing.TB, pattern, text string, keywords []string) {
 	})
 	var got [][]int
 	for _, span := range windows.Spans {
-		if plan.RequiredByte != 0 && strings.IndexByte(text[span.Start:span.End], plan.RequiredByte) < 0 {
+		segment := text[span.Start:span.End]
+		if plan.RequiredByte != 0 && strings.IndexByte(segment, plan.RequiredByte) < 0 {
 			continue
 		}
-		for _, match := range re.FindAllStringSubmatchIndex(text[span.Start:span.End], -1) {
+		missing := false
+		for _, lit := range plan.RequiredExact {
+			if !strings.Contains(segment, lit) {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			continue
+		}
+		for _, lit := range plan.RequiredFolded {
+			if !ContainsFoldASCII(segment, lit) {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			continue
+		}
+		for _, match := range re.FindAllStringSubmatchIndex(segment, -1) {
 			for i, offset := range match {
 				if offset >= 0 {
 					match[i] += span.Start
@@ -162,6 +182,13 @@ func TestWindows(t *testing.T) {
 		{`key[\s\S][a-z]*`, []string{"key"}, strings.Repeat("filler\n", 50) + "key\nabcdef\n" + strings.Repeat("z", 100)},
 		{`key[^x]{0,2}[a-z]*`, []string{"key"}, "key\n\nabcdef\nkey\nxyz"},
 		{`(?:key[\s\S]|akey[\s\S])[a-z]*`, []string{"key"}, strings.Repeat("filler\n", 50) + "key\nabcdef\n" + strings.Repeat("z", 100)},
+		// Unbounded single-line and bounded-newline prefixes still produce a sound plan.
+		{`.*foo`, []string{"foo"}, "first line\nsecond foo\nthird foo\n" + strings.Repeat("filler\n", 50) + "last foo"},
+		{`\A.*foo`, []string{"foo"}, "prefix foo\nsecond foo\nthird foo"},
+		{`\A.*foo`, []string{"foo"}, strings.Repeat("filler\n", 20) + "second foo\nthird foo"},
+		{`(?m)^.*foo`, []string{"foo"}, strings.Repeat("filler\n", 20) + "line foo\nsecond foo"},
+		{`(?:[^\n]*\n){0,2}[^\n]*foo`, []string{"foo"}, "a\nb\ncfoo\n" + strings.Repeat("x\n", 20) + "y\nz\nwfoo"},
+		{`ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?`, []string{".ey"}, strings.Repeat("filler\n", 50) + "ey" + strings.Repeat("a", 17) + ".ey" + strings.Repeat("b", 17) + ".abcdefghij\n"},
 	} {
 		t.Run(tc.pattern, func(t *testing.T) {
 			if compilePattern(tc.pattern, tc.keys) == nil {
@@ -173,7 +200,7 @@ func TestWindows(t *testing.T) {
 }
 
 func TestCompileFallsBack(t *testing.T) {
-	for _, pattern := range []string{`foo|bar`, `.*foo`, `(?s)foo.*`, `foo?`, `(?:foo)*`, `foo[\s\S]*`} {
+	for _, pattern := range []string{`foo|bar`, `(?s).*foo`, `(?s)foo.*`, `foo?`, `(?:foo)*`, `foo[\s\S]*`, `[\s\S]*foo`} {
 		if plan := compilePattern(pattern, []string{"foo"}); plan != nil {
 			t.Errorf("%q: unsafe plan %+v", pattern, plan)
 		}

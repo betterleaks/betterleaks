@@ -139,6 +139,7 @@ func TestRootHelpKeepsScanFlagsCommandLocal(t *testing.T) {
 	require.Contains(t, output.String(), "-v, --validate")
 	require.Contains(t, output.String(), "-a, --analyze")
 	require.Contains(t, output.String(), "-V, --version")
+	require.Contains(t, output.String(), "BETTERLEAKS_IGNORE_FILE")
 	require.Contains(t, output.String(), "BETTERLEAKS_VALIDATE")
 	require.Contains(t, output.String(), "BETTERLEAKS_ANALYZE")
 	require.NotContains(t, output.String(), "--offline")
@@ -622,7 +623,7 @@ func TestApplyRuleSelection(t *testing.T) {
 			}
 			cfg := &config.Config{Rules: originalRules}
 
-			err := applyRuleSelection(nil, flags, cfg)
+			err := applyRuleSelection(nil, flags.IsolateRule, flags.DisableRule, cfg)
 			if tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
 				return

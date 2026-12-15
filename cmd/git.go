@@ -161,7 +161,7 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 			token = remoteGitToken(url)
 		}
 	} else if _, err := os.Stat(repo); err != nil {
-		// Report a missing target here, before the ignore-file lookup stats it.
+		// Report a missing target here before scanning starts.
 		if _, web := scm.ResolveRemoteURL(scm.UnknownPlatform, repo); web != "" {
 			return nil, fmt.Errorf("SSH and git:// URLs are not supported; use an HTTPS URL such as %s", web)
 		}
@@ -177,6 +177,7 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 		Since: since, Until: until, Author: cmd.Author, Committer: cmd.Committer,
 		MaxBlobBytes: int64(cmd.GitMaxBlobMiB) << 20, Include: cmd.Include, Exclude: cmd.Exclude,
 		AllowExternalObjects: cmd.AllowExternal, Platform: platform, MaxArchiveDepth: cmd.MaxArchiveDepth,
+		BuiltinArchiveFormats: true,
 	}, nil
 }
 

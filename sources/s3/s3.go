@@ -64,9 +64,10 @@ type Source struct {
 	Anonymous    bool
 
 	// Scan config
-	MaxObjectSize   int64
-	Prefilter       sources.PrefilterFunc
-	MaxArchiveDepth int
+	MaxObjectSize         int64
+	Prefilter             sources.PrefilterFunc
+	MaxArchiveDepth       int
+	BuiltinArchiveFormats bool
 
 	parsed s3Target
 	creds  s3Creds
@@ -423,12 +424,13 @@ func (s *Source) scanObject(ctx context.Context, client *http.Client, target s3T
 
 	stampedYield := s.wrapYieldWithAttrs(attrs, yield)
 	file := &filesystem.File{
-		Logger:          s.Logger,
-		Content:         body,
-		Path:            obj.Key,
-		Attributes:      attrs,
-		MaxArchiveDepth: s.MaxArchiveDepth,
-		Prefilter:       s.Prefilter,
+		Logger:                s.Logger,
+		Content:               body,
+		Path:                  obj.Key,
+		Attributes:            attrs,
+		MaxArchiveDepth:       s.MaxArchiveDepth,
+		Prefilter:             s.Prefilter,
+		BuiltinArchiveFormats: s.BuiltinArchiveFormats,
 	}
 	return file.Fragments(objCtx, stampedYield)
 }

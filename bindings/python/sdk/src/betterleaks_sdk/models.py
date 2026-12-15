@@ -8,7 +8,19 @@ from typing import Any, Dict, List, Optional
 
 
 class BetterleaksError(Exception):
-    """Exception raised for Betterleaks scanning or runtime errors."""
+    """Native failures carry the numeric BL_* status code."""
+
+    def __init__(self, message: str, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Span:
+    """Zero-based UTF-8 byte offsets, with an exclusive end."""
+
+    start: int
+    end: int
 
 
 @dataclass
@@ -78,6 +90,54 @@ class Location:
         }
 
 
+@dataclass(repr=False)
+class AnalysisAccount:
+    id: Optional[str] = None
+    name: Optional[str] = None
+    domains: List[str] = field(default_factory=list)
+
+
+@dataclass(repr=False)
+class AnalysisIdentity:
+    id: Optional[str] = None
+    username: Optional[str] = None
+    name: Optional[str] = None
+    email: Optional[str] = None
+    account: Optional[AnalysisAccount] = None
+
+
+@dataclass(repr=False)
+class Analysis:
+    """Validation status and optional identity and capabilities from the configured rule."""
+
+    status: str
+    status_reason: Optional[str] = None
+    status_metadata: Dict[str, Any] = field(default_factory=dict)
+    severity: Optional[str] = None
+    identity: Optional[AnalysisIdentity] = None
+    capabilities: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> Analysis:
+        identity = None
+        if data.get("identity"):
+            fields = dict(data["identity"])
+            account = fields.pop("account", None)
+            identity = AnalysisIdentity(
+                account=AnalysisAccount(**account) if account else None, **fields
+            )
+        return cls(
+            status=data.get("status", ""),
+            status_reason=data.get("status_reason"),
+            status_metadata=data.get("status_metadata") or {},
+            severity=data.get("severity"),
+            identity=identity,
+            capabilities=data.get("capabilities") or [],
+            metadata=data.get("metadata") or {},
+        )
+
+
 @dataclass
 class Finding(Mapping):
     rule_id: str
@@ -89,6 +149,11 @@ class Finding(Mapping):
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
+    def analysis(self) -> Optional[Analysis]:
+        data = self.raw.get("analysis")
+        return Analysis.from_dict(data) if data else None
+
+    @property
     def secret(self) -> str:
         """Convenience property returning the matched secret value."""
         return self.match.value
@@ -97,6 +162,11 @@ class Finding(Mapping):
     def file(self) -> Optional[str]:
         """Convenience property returning the file path if present."""
         return self.location.path
+
+    @property
+    def attributes(self) -> Dict[str, str]:
+        """Source metadata, excluding the path promoted to location.path."""
+        return self.raw.get("attributes") or {}
 
     @property
     def component_sets(self) -> List[Dict[str, Any]]:

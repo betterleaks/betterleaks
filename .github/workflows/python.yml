@@ -2,7 +2,12 @@ name: Python distributions
 
 on:
   pull_request:
-    paths: ['bindings/python/**', 'bindings/c/**', '**/*.go', 'go.mod', 'go.sum', 'config/**', '.github/workflows/python*.yml']
+    paths:
+      - 'bindings/python/**'
+      - 'bindings/c/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/python*.yml'
   push:
     branches: [main]
     paths: ['bindings/python/**', 'bindings/c/**', '**/*.go', 'go.mod', 'go.sum', 'config/**', '.github/workflows/python*.yml']

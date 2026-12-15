@@ -9,8 +9,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp/syntax"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	gv "github.com/hashicorp/go-version"
 	"github.com/pelletier/go-toml/v2"
@@ -88,6 +92,17 @@ type extendConfig struct {
 }
 
 func ParseTOML(data []byte, path string, options ...LoadOption) (*Config, error) {
+	cfg, err := parseTOML(data, path, options)
+	if err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func parseTOML(data []byte, path string, options []LoadOption) (*Config, error) {
 	loadOptions := resolveLoadOptions(options)
 	rc := rawConfig{Config: Config{Path: path}, logger: loadOptions.logger}
 	if err := rc.decode(data); err != nil {
@@ -111,9 +126,6 @@ func ParseTOML(data []byte, path string, options ...LoadOption) (*Config, error)
 		if rule.Tags == nil {
 			rule.Tags = []string{}
 		}
-	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
 	}
 	return &cfg, nil
 }
@@ -147,8 +159,11 @@ func LoadFile(path string, options ...LoadOption) (*Config, error) {
 	return ParseTOML(data, path, options...)
 }
 
+// Default returns the embedded configuration. Tests validate it, and New
+// validates any configuration it is given, so Default does not parse every
+// pattern a second time.
 func Default(options ...LoadOption) (*Config, error) {
-	return ParseTOMLString(defaultConfig, "", options...)
+	return parseTOML([]byte(defaultConfig), "", options)
 }
 
 func validateMinVersion(logger *slog.Logger, minVersion, configPath string) error {
@@ -240,7 +255,17 @@ func (c *Config) RuleHash(ruleID string) (string, error) {
 // keyed by rule ID. It validates the configuration once. The returned map belongs
 // to the caller and does not change when Config is modified.
 func (c *Config) RuleHashes() (map[string]string, error) {
-	if err := c.Validate(); err != nil {
+	return c.RuleHashesFunc(nil)
+}
+
+// RuleHashesFunc is RuleHashes for a caller that also analyzes the rules'
+// regexes. Validation parses each one, and visit receives each rule's index and
+// parsed regex, nil for a path-only rule, so the caller need not parse it again.
+// Rules are checked concurrently, so visit may run on several goroutines at
+// once and in any order. It returns the first error, in rule order, from
+// validation or visit.
+func (c *Config) RuleHashesFunc(visit func(int, *syntax.Regexp) error) (map[string]string, error) {
+	if err := c.validate(visit); err != nil {
 		return nil, err
 	}
 	hashes := make(map[string]string, len(c.Rules))
@@ -310,19 +335,43 @@ func appendHashStrings(data []byte, values []string) []byte {
 
 // Validate checks the resolved declarative configuration without mutating it.
 func (c *Config) Validate() error {
+	return c.validate(nil)
+}
+
+func (c *Config) validate(visit func(int, *syntax.Regexp) error) error {
 	if c == nil {
 		return errors.New("config is required")
 	}
+	// Rules are independent, and parsing their patterns dominates startup, so
+	// check them concurrently. Errors are still reported in rule order.
+	ruleErrs := make([]error, len(c.Rules))
+	visitErrs := make([]error, len(c.Rules))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), len(c.Rules)) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(c.Rules); i = int(next.Add(1) - 1) {
+				rule := c.Rules[i]
+				parsed, err := rule.validate()
+				if ruleErrs[i] = err; err == nil && visit != nil {
+					visitErrs[i] = visit(i, parsed)
+				}
+			}
+		})
+	}
+	wg.Wait()
 	ruleIDs := make(map[string]Rule, len(c.Rules))
-	for i := range c.Rules {
-		rule := c.Rules[i]
-		if err := rule.Validate(); err != nil {
-			return err
+	for i, rule := range c.Rules {
+		if ruleErrs[i] != nil {
+			return ruleErrs[i]
 		}
 		if _, exists := ruleIDs[rule.ID]; exists {
 			return fmt.Errorf("duplicate rule ID %q", rule.ID)
 		}
 		ruleIDs[rule.ID] = rule
+		if visitErrs[i] != nil {
+			return visitErrs[i]
+		}
 	}
 	for _, rule := range c.Rules {
 		for _, component := range rule.Components {

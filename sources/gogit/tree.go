@@ -10,8 +10,8 @@ import (
 
 // treeChanges compares a commit's tree with its first parent's, or with the
 // empty tree when parent is zero, and pairs renamed files.
-func treeChanges(ctx context.Context, cache *treeCache, c *gitobj.Commit, parent gitobj.Hash) (gitobj.Changes, error) {
-	changes, err := rawTreeChanges(ctx, cache, c, parent)
+func treeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parent gitobj.Hash) (gitobj.Changes, error) {
+	changes, err := rawTreeChanges(ctx, r, c, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -48,159 +48,192 @@ func changedPath(prefix, name string) string {
 	return prefix + name
 }
 
-func rawTreeChanges(ctx context.Context, cache *treeCache, c *gitobj.Commit, parent gitobj.Hash) (gitobj.Changes, error) {
-	var old *gitobj.Tree
+// rawTreeChanges merges the two ordered entry streams one directory at a time.
+func rawTreeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parent gitobj.Hash) (gitobj.Changes, error) {
+	var from *gitobj.Hash
 	if !parent.IsZero() {
-		p, err := cache.r.CommitObject(parent)
+		p, err := r.CommitObject(parent)
 		if err != nil {
 			return nil, err
 		}
-		if p.TreeHash == c.TreeHash {
-			return nil, nil
-		}
-		if old, err = cache.get(p.TreeHash); err != nil {
-			return nil, err
-		}
+		from = &p.TreeHash
 	}
-	current, err := cache.get(c.TreeHash)
-	if err != nil {
+	d := treeDiff{store: r.Storer, changes: nil, entries: 0, pathBytes: 0}
+	if err := d.walk(ctx, from, &c.TreeHash, ""); err != nil {
 		return nil, err
 	}
-	var changes gitobj.Changes
-	// A small tree DAG can expand into exponentially many paths. Bound each
-	// comparison (workers release it before taking another commit), including
-	// empty directories and path bytes, not just the number of unique objects.
-	entries, pathBytes := 0, 0
-	charge := func(nameBytes int) error {
-		entries++
-		pathBytes += nameBytes
-		if entries > maxTreeEntries || len(changes) >= maxTreeChanges || pathBytes > maxTreePathBytes {
-			return limitf("tree comparison exceeds %d entries, %d changes, or %d path bytes", maxTreeEntries, maxTreeChanges, maxTreePathBytes)
-		}
-		return ctx.Err()
+	return d.changes, nil
+}
+
+type treeDiff struct {
+	store              gitobj.ObjectReader
+	changes            gitobj.Changes
+	entries, pathBytes int
+}
+
+// A tree DAG can expand into many more paths than it has stored objects.
+// Count actual entries and full path lengths across the whole commit.
+func (d *treeDiff) charge(nameBytes int) error {
+	d.entries++
+	d.pathBytes += nameBytes
+	if d.entries > maxTreeEntries || len(d.changes) >= maxTreeChanges || d.pathBytes > maxTreePathBytes {
+		return limitf("tree comparison exceeds %d entries, %d changes, or %d path bytes", maxTreeEntries, maxTreeChanges, maxTreePathBytes)
 	}
-	var walk func(*gitobj.Tree, *gitobj.Tree, string) error
-	expand := func(tree *gitobj.Tree, entry gitobj.TreeEntry, prefix string, added bool) error {
-		if err := charge(len(prefix) + len(entry.Name)); err != nil {
-			return err
-		}
-		name := changedPath(prefix, entry.Name)
-		if entry.Mode == filemode.Dir {
-			sub, err := cache.get(entry.Hash)
-			if err != nil {
-				return err
-			}
-			if added {
-				return walk(nil, sub, name+"/")
-			}
-			return walk(sub, nil, name+"/")
-		}
-		change := new(gitobj.Change)
-		value := gitobj.ChangeEntry{Name: name, Tree: tree, TreeEntry: entry}
-		if added {
-			change.To = value
-		} else {
-			change.From = value
-		}
-		changes = append(changes, change)
+	return nil
+}
+
+type treeCursor struct {
+	tree  *gitobj.Tree
+	raw   string
+	entry gitobj.TreeEntry
+}
+
+// An empty name marks an exhausted cursor. ParseEntry rejects empty names.
+func (t *treeCursor) next() error {
+	if t.raw == "" {
+		t.entry.Name = ""
 		return nil
 	}
-	walk = func(from, to *gitobj.Tree, prefix string) error {
-		if strings.Count(prefix, "/") > maxTreeDepth {
-			return limitf("tree nesting exceeds %d levels", maxTreeDepth)
-		}
+	var err error
+	t.entry, t.raw, err = t.tree.ParseEntry(t.raw)
+	return err
+}
+
+func (d *treeDiff) open(id *gitobj.Hash) (treeCursor, error) {
+	var t treeCursor
+	if id == nil {
+		return t, nil
+	}
+	o, err := d.store.EncodedObject(gitobj.TreeObject, *id)
+	if err != nil {
+		return t, err
+	}
+	t.tree, t.raw, err = gitobj.OpenTree(d.store, o)
+	if err != nil {
+		return t, err
+	}
+	err = t.next()
+	return t, err
+}
+
+func (d *treeDiff) walk(ctx context.Context, fromID, toID *gitobj.Hash, prefix string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.Count(prefix, "/") > maxTreeDepth {
+		return limitf("tree nesting exceeds %d levels", maxTreeDepth)
+	}
+	if fromID != nil && toID != nil && *fromID == *toID {
+		return nil
+	}
+	from, err := d.open(fromID)
+	if err != nil {
+		return err
+	}
+	to, err := d.open(toID)
+	if err != nil {
+		return err
+	}
+	for from.entry.Name != "" || to.entry.Name != "" {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if from != nil && to != nil && from.Hash == to.Hash {
-			return nil
+		order := compareTreeEntries(from.entry, to.entry)
+		switch {
+		case order < 0:
+			err = d.expand(ctx, from.tree, from.entry, prefix, false)
+		case order > 0:
+			err = d.expand(ctx, to.tree, to.entry, prefix, true)
+		default:
+			err = d.compare(ctx, &from, &to, prefix)
 		}
-		var a, b []gitobj.TreeEntry
-		if from != nil {
-			a = from.Entries
+		if err != nil {
+			return err
 		}
-		if to != nil {
-			b = to.Entries
-		}
-		i, j := 0, 0
-		for i < len(a) || j < len(b) {
-			if err := ctx.Err(); err != nil {
+		if order <= 0 {
+			if err := from.next(); err != nil {
 				return err
 			}
-			if i == len(a) {
-				if err := expand(to, b[j], prefix, true); err != nil {
-					return err
-				}
-				j++
-				continue
-			}
-			if j == len(b) {
-				if err := expand(from, a[i], prefix, false); err != nil {
-					return err
-				}
-				i++
-				continue
-			}
-			left, right := a[i], b[j]
-			if left.Name == right.Name {
-				if err := charge(2 * (len(prefix) + len(left.Name))); err != nil {
-					return err
-				}
-				i++
-				j++
-				if left.Mode == right.Mode && left.Hash == right.Hash {
-					continue
-				}
-				if left.Mode == filemode.Dir && right.Mode == filemode.Dir {
-					x, err := cache.get(left.Hash)
-					if err != nil {
-						return err
-					}
-					y, err := cache.get(right.Hash)
-					if err != nil {
-						return err
-					}
-					if err := walk(x, y, prefix+left.Name+"/"); err != nil {
-						return err
-					}
-				} else if left.Mode == filemode.Dir || right.Mode == filemode.Dir {
-					if err := expand(from, left, prefix, false); err != nil {
-						return err
-					}
-					if err := expand(to, right, prefix, true); err != nil {
-						return err
-					}
-				} else {
-					name := changedPath(prefix, left.Name)
-					changes = append(changes, &gitobj.Change{From: gitobj.ChangeEntry{Name: name, Tree: from, TreeEntry: left}, To: gitobj.ChangeEntry{Name: name, Tree: to, TreeEntry: right}})
-				}
-				continue
-			}
-			// Git sorts directories as if their names ended in '/', rather than by
-			// plain basename. Both input entry slices already have that ordering.
-			x, y := left.Name, right.Name
-			if left.Mode == filemode.Dir {
-				x += "/"
-			}
-			if right.Mode == filemode.Dir {
-				y += "/"
-			}
-			if strings.Compare(x, y) < 0 {
-				if err := expand(from, left, prefix, false); err != nil {
-					return err
-				}
-				i++
-			} else {
-				if err := expand(to, right, prefix, true); err != nil {
-					return err
-				}
-				j++
+		}
+		if order >= 0 {
+			if err := to.next(); err != nil {
+				return err
 			}
 		}
+	}
+	return nil
+}
+
+// Match identical basenames, including file-to-directory changes. Among
+// different names Git sorts a directory as if its name ended in '/'.
+func compareTreeEntries(a, b gitobj.TreeEntry) int {
+	switch {
+	case a.Name == b.Name:
+		return 0
+	case a.Name == "":
+		return 1
+	case b.Name == "":
+		return -1
+	}
+	x, y := a.Name, b.Name
+	if a.Mode == filemode.Dir {
+		x += "/"
+	}
+	if b.Mode == filemode.Dir {
+		y += "/"
+	}
+	if x < y {
+		return -1
+	}
+	return 1
+}
+
+func (d *treeDiff) compare(ctx context.Context, from, to *treeCursor, prefix string) error {
+	left, right := from.entry, to.entry
+	if err := d.charge(2 * (len(prefix) + len(left.Name))); err != nil {
+		return err
+	}
+	switch {
+	case left.Mode == right.Mode && left.Hash == right.Hash:
 		return nil
+	case left.Mode == filemode.Dir && right.Mode == filemode.Dir:
+		return d.walk(ctx, &left.Hash, &right.Hash, prefix+left.Name+"/")
+	case left.Mode == filemode.Dir || right.Mode == filemode.Dir:
+		if err := d.expand(ctx, from.tree, left, prefix, false); err != nil {
+			return err
+		}
+		return d.expand(ctx, to.tree, right, prefix, true)
 	}
-	if err := walk(old, current, ""); err != nil {
-		return nil, err
+	name := changedPath(prefix, left.Name)
+	left.Name = name[len(prefix):]
+	right.Name = left.Name
+	d.changes = append(d.changes, &gitobj.Change{
+		From: gitobj.ChangeEntry{Name: name, Tree: from.tree, TreeEntry: left},
+		To:   gitobj.ChangeEntry{Name: name, Tree: to.tree, TreeEntry: right},
+	})
+	return nil
+}
+
+func (d *treeDiff) expand(ctx context.Context, tree *gitobj.Tree, entry gitobj.TreeEntry, prefix string, added bool) error {
+	if err := d.charge(len(prefix) + len(entry.Name)); err != nil {
+		return err
 	}
-	return changes, nil
+	if entry.Mode == filemode.Dir {
+		child := prefix + entry.Name + "/"
+		if added {
+			return d.walk(ctx, nil, &entry.Hash, child)
+		}
+		return d.walk(ctx, &entry.Hash, nil, child)
+	}
+	name := changedPath(prefix, entry.Name)
+	entry.Name = name[len(prefix):]
+	value := gitobj.ChangeEntry{Name: name, Tree: tree, TreeEntry: entry}
+	change := new(gitobj.Change)
+	if added {
+		change.To = value
+	} else {
+		change.From = value
+	}
+	d.changes = append(d.changes, change)
+	return nil
 }

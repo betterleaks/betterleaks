@@ -74,6 +74,14 @@ let isSignatureType = finding["secret"] == "string" && matchesAny(linePrefix, [
   ` + "`" + `['"][\w\\:]+['"][ \t]*=>[ \t]*\[[ \t]*['"](?:` + phpType + `(?:\|` + phpType + `)*)?['"][ \t]*,[^\]\r\n]*$` + "`" + `
 ]);
 
+// Package manifests and lockfiles key dependencies by package name, so
+// "@inquirer/password": "^5.2.2" pins a version rather than assigning a password.
+let isPackageVersion = matchesAny(linePrefix, [
+  ` + "`['\"](?:@[a-z0-9~-][a-z0-9._~-]*/(?:[a-z0-9._~-]*-)?|[a-z0-9~][a-z0-9._~-]*-)$`" + `
+]) && matchesAny(finding["secret"], [
+  ` + "`^[~^]?[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?(?:\\([^()\\r\\n]+\\))*$`" + `
+]);
+
 let hasAuthContext = matchesAny(nearbyContext, [
   // Authentication and connection calls.
   ` + "`(?i)(?:^|[^a-z0-9])(?:auth(?:enticate|entication)?|login|log[_.-]?in|sign[_.-]?in|connect(?:ion)?|open[_.-]?(?:connection|session)|create[_.-]?(?:connection|session)|bind)\\b[ \\t]*\\(`" + `,
@@ -211,6 +219,7 @@ matchesAny(finding["secret"], [
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))
 || isEncryptedValue
 || isSignatureType
+|| isPackageVersion
 || isCryptographicAlgorithm
 || isContextualAlgorithmName
 || isUnquotedCodeValue
@@ -293,6 +302,11 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 27", `password: "vault:v1:AbCdEfGhIjKlMnOpQrStUvWxYz012345"`),
 		rulebuilder.NoMatch("false positive 28", `password: "$argon2id$v=19$m=65536,t=3,p=4$YWJj$ZGVm"`),
 		rulebuilder.NoMatch("false positive 29", `password: "SCRAM-SHA-512$4096:c2FsdA==$c3RvcmVkOnNlcnZlcg=="`),
+		rulebuilder.NoMatch("false positive 30", `"@inquirer/password": "^5.2.2",`),
+		rulebuilder.NoMatch("false positive 31", "'@inquirer/password': 4.0.23(@types/node@22.20.5)"),
+		rulebuilder.NoMatch("false positive 32", `"generate-password": "~1.7.1"`),
+		rulebuilder.Match("true positive 30", `"db_password": "^5.2.2"`, "^5.2.2"),
+		rulebuilder.Match("true positive 31", `"@acme/password": "hunter2-prod"`, "hunter2-prod"),
 	}
 	return r
 }

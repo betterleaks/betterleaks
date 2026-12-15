@@ -2,7 +2,6 @@ package gogit
 
 import (
 	"context"
-	"errors"
 	"hash/maphash"
 	"strings"
 	"unicode/utf8"
@@ -11,7 +10,6 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/mholt/archives"
 )
 
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, yield sources.FragmentsFunc) error {
@@ -162,10 +160,11 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	lines := &d.lines
 	lines.reset(oldCount)
 	defer func() {
-		lines.release()
 		if oldCount > 65536 || newCount > 65536 {
-			*d = lineDiffer{} //nolint:exhaustruct // Drop every retained buffer after a large diff.
+			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
+			return
 		}
+		lines.release()
 	}()
 	d.classes = resize(d.classes, oldCount+newCount)
 	oldClasses, newClasses := d.classes[:oldCount], d.classes[oldCount:]
@@ -185,7 +184,7 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 		}
 		line := src[offset:end]
 		id := lines.insert(line)
-		oldClasses[len(a)] = blankFlag(line)
+		oldClasses[len(a)] = lines.blank[id]
 		a = append(a, id)
 		offset = end
 	}
@@ -213,9 +212,10 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 			end += offset + 1
 		}
 		starts[pos] = offset
-		b[pos] = lines.find(dst[offset:end])
-		inNew[b[pos]]++
-		newClasses[pos] = blankFlag(dst[offset:end])
+		id := lines.find(dst[offset:end])
+		b[pos] = id
+		inNew[id]++
+		newClasses[pos] = lines.blank[id]
 		offset = end
 	}
 	classifyLines(oldClasses, a, inNew)
@@ -292,6 +292,7 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 type lineTable struct {
 	slots []uint64 // hash tag | ID; zero is free because IDs start at one
 	lines []string // by ID
+	blank []byte   // blankFlag by ID
 	used  []int32  // slot index by ID
 	mask  int
 	count int
@@ -312,8 +313,10 @@ func (t *lineTable) reset(n int) {
 	}
 	t.mask = len(t.slots) - 1
 	t.count = 0
-	t.lines = append(t.lines[:0], "")
-	t.used = append(t.used[:0], 0)
+	// Reserve space for every parent line. ID zero is the permanent sentinel.
+	t.lines = resize(t.lines, n+1)[:1]
+	t.blank = resize(t.blank, n+1)[:1]
+	t.used = resize(t.used, n+1)[:1]
 }
 
 func (t *lineTable) release() {
@@ -327,7 +330,7 @@ func (t *lineTable) release() {
 		t.slots[i] = 0
 	}
 	clear(t.lines)
-	t.lines, t.used = t.lines[:0], t.used[:0]
+	t.lines, t.blank, t.used = t.lines[:0], t.blank[:0], t.used[:0]
 }
 
 // insert returns line's ID, assigning the next one to a new line.
@@ -340,6 +343,7 @@ func (t *lineTable) insert(line string) rune {
 			t.count++
 			t.slots[i] = tag | uint64(t.count)
 			t.lines = append(t.lines, line)
+			t.blank = append(t.blank, blankFlag(line))
 			t.used = append(t.used, int32(i))
 			return rune(t.count)
 		}
@@ -371,6 +375,9 @@ func (t *lineTable) find(line string) rune {
 // that ends at a line boundary.
 func commonLinePrefix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
+	for i+4096 <= n && a[i:i+4096] == b[i:i+4096] {
+		i += 4096
+	}
 	for i+64 <= n && a[i:i+64] == b[i:i+64] {
 		i += 64
 	}
@@ -384,6 +391,9 @@ func commonLinePrefix(a, b string) int {
 // that starts a line in both.
 func commonLineSuffix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
+	for i+4096 <= n && a[len(a)-i-4096:len(a)-i] == b[len(b)-i-4096:len(b)-i] {
+		i += 4096
+	}
 	for i+64 <= n && a[len(a)-i-64:len(a)-i] == b[len(b)-i-64:len(b)-i] {
 		i += 64
 	}
@@ -503,8 +513,8 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry) (string, boo
 	if obj.kind != gitobj.BlobObject {
 		return "", false, gitobj.ErrObjectNotFound
 	}
-	if obj.Size() > w.maxBlob {
-		return "", false, limitf("blob %s size %d exceeds limit %d", e.TreeEntry.Hash, obj.Size(), w.maxBlob)
+	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
+		return "", false, err
 	}
 	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
 }
@@ -513,17 +523,17 @@ func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string
 	if w.source.MaxArchiveDepth <= 0 {
 		return nil
 	}
-	format, _, err := archives.Identify(ctx, path, nil)
-	if errors.Is(err, archives.NoMatch) {
+	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
 		return nil
 	}
-	if err != nil {
-		return err
+	source := filesystem.File{
+		Logger:                w.source.Logger,
+		Content:               contextReader{ctx, strings.NewReader(raw)},
+		Path:                  path,
+		Attributes:            attrs,
+		Prefilter:             w.source.Prefilter,
+		MaxArchiveDepth:       w.source.MaxArchiveDepth,
+		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
-	if format == nil {
-		return nil
-	}
-	// Match filesystem scans: damaged archives warn without failing history traversal.
-	source := filesystem.File{Logger: w.source.Logger, Content: contextReader{ctx, strings.NewReader(raw)}, Path: path, Attributes: attrs, Prefilter: w.source.Prefilter, MaxArchiveDepth: w.source.MaxArchiveDepth, StrictArchives: false, Symlink: "", DetectArchive: false}
-	return source.Fragments(ctx, yield)
+	return source.ArchiveFragments(ctx, yield)
 }

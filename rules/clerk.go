@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "clerk-secret-key",
 	Confidence:  "medium",
 	Description: "Detected a Clerk secret key, which may allow unauthorized access to Clerk backend APIs.",
-	Regex:       rulebuilder.Assignment([]string{"clerk"}, `(?i)sk_(?:test|live)_[A-Za-z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"clerk"}, `(?i)sk_(?:test|live)_[A-Za-z0-9]{32}`),
 	Keywords:    []string{"clerk"},
 	ValidateExpr: `let r = http.get("https://api.clerk.com/v1/users?limit=1", {
     "Authorization": "Bearer " + finding["secret"],
