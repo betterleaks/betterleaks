@@ -177,6 +177,7 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 		Since: since, Until: until, Author: cmd.Author, Committer: cmd.Committer,
 		MaxBlobBytes: int64(cmd.GitMaxBlobMiB) << 20, Include: cmd.Include, Exclude: cmd.Exclude,
 		AllowExternalObjects: cmd.AllowExternal, Platform: platform, MaxArchiveDepth: cmd.MaxArchiveDepth,
+		BuiltinArchiveFormats: true,
 	}, nil
 }
 

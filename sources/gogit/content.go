@@ -523,13 +523,17 @@ func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string
 	if w.source.MaxArchiveDepth <= 0 {
 		return nil
 	}
+	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
+		return nil
+	}
 	source := filesystem.File{
-		Logger:          w.source.Logger,
-		Content:         contextReader{ctx, strings.NewReader(raw)},
-		Path:            path,
-		Attributes:      attrs,
-		Prefilter:       w.source.Prefilter,
-		MaxArchiveDepth: w.source.MaxArchiveDepth,
+		Logger:                w.source.Logger,
+		Content:               contextReader{ctx, strings.NewReader(raw)},
+		Path:                  path,
+		Attributes:            attrs,
+		Prefilter:             w.source.Prefilter,
+		MaxArchiveDepth:       w.source.MaxArchiveDepth,
+		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
 	return source.ArchiveFragments(ctx, yield)
 }

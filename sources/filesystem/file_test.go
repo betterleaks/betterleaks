@@ -33,7 +33,7 @@ func TestIdentifyContentReadsPastCachedHeader(t *testing.T) {
 	require.NoError(t, tw.Close())
 	_, err = f.Seek(int64(len(prefix)), io.SeekStart)
 	require.NoError(t, err)
-	format, content, err := identifyContent(t.Context(), f, nil)
+	format, content, err := identifyContent(t.Context(), f)
 	require.NoError(t, err)
 	require.IsType(t, archives.Tar{}, format)
 	require.Same(t, f, content)
