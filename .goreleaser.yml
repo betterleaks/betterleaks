@@ -103,5 +103,6 @@ docker_signs:
       - "--yes"
 
 release:
-  prerelease: auto
-  make_latest: "{{ and (not .Prerelease) (not .IsNightly) }}"
+  # Restore automatic release classification after publishing v2.0.0.
+  prerelease: "true"
+  make_latest: "false"

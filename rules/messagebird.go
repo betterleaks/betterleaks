@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a MessageBird API token, risking unauthorized access to communication platforms and message data.",
 	ID:          "messagebird-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"message[_-]?bird"}, `(?i)[a-z0-9]{25}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"message[_-]?bird"}, `(?i)[a-z0-9]{25}`),
 	Keywords: []string{
 		"messagebird",
 		"message-bird",

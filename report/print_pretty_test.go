@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -254,4 +255,58 @@ func TestGitLocalOnlyPresentation(t *testing.T) {
 	require.NoError(t, WritePretty(&out, f, options))
 	require.NotContains(t, out.String(), "local only")
 	require.Contains(t, out.String(), f.Attr("url"))
+}
+
+func TestWritePrettyRedactedMultiLineCaretPointsAtOwnSecret(t *testing.T) {
+	const (
+		first  = "first-private-value"
+		second = "second-private-value"
+	)
+	snippet := "client.open(\n  auth={\n    \"id\": \"" + first + "\",\n    \"key\": \"" + second + "\","
+	for _, percent := range []uint{50, 100} {
+		t.Run(fmt.Sprintf("redact=%d", percent), func(t *testing.T) {
+			findings := []Finding{
+				{
+					RuleID: "provider-id",
+					Match: Match{
+						Full:        snippet[:strings.Index(snippet, ",\n")],
+						Value:       first,
+						Line:        snippet[:strings.Index(snippet, "\n    \"key\"")],
+						ValueOffset: strings.Index(snippet, first) + 1,
+					},
+					Location: Location{StartLine: 1, EndLine: 3, StartColumn: 1, EndColumn: 31},
+				},
+				{
+					RuleID: "provider-key",
+					Match: Match{
+						Full:        snippet[:len(snippet)-1],
+						Value:       second,
+						Line:        snippet,
+						ValueOffset: strings.Index(snippet, second) + 1,
+					},
+					Location: Location{StartLine: 1, EndLine: 4, StartColumn: 1, EndColumn: 33},
+				},
+			}
+			RedactSourceText(findings, percent)
+
+			var out bytes.Buffer
+			require.NoError(t, WritePretty(&out, findings[1], PrettyOptions{NoColor: true, Redact: percent}))
+			got := out.String()
+			require.NotContains(t, got, first)
+			require.NotContains(t, got, second)
+
+			maskedFirst := "REDACTED"
+			maskedSecond := "REDACTED"
+			if percent < 100 {
+				maskedFirst = MaskSecret(first, percent)
+				maskedSecond = MaskSecret(second, percent)
+			}
+			want := "│ 1 │ client.open(\n" +
+				"│ 2 │   auth={\n" +
+				"│ 3 │     \"id\": \"" + maskedFirst + "\",\n" +
+				"│ 4 │     \"key\": \"" + maskedSecond + "\",\n" +
+				"│   │             " + strings.Repeat("^", len(maskedSecond)) + "\n"
+			require.Contains(t, got, want)
+		})
+	}
 }

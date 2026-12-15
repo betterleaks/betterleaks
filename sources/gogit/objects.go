@@ -254,34 +254,6 @@ func (s *objectStorage) readFallback(id gitobj.Hash) (*storedObject, error) {
 	return s.readLoose(id)
 }
 
-var objectReadBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
-
-func readObjectString(ctx context.Context, obj gitobj.EncodedObject, limit int64) (string, error) {
-	if obj.Size() < 0 {
-		return "", errors.New("negative git object size")
-	}
-	if obj.Size() > limit {
-		return "", limitf("object size %d exceeds reconstruction limit %d", obj.Size(), limit)
-	}
-	r, err := obj.Reader()
-	if err != nil {
-		return "", err
-	}
-	defer r.Close()
-	var b strings.Builder
-	b.Grow(int(obj.Size()))
-	buf := objectReadBuffers.Get().(*[32 << 10]byte)
-	defer objectReadBuffers.Put(buf)
-	_, err = io.CopyBuffer(&b, io.LimitReader(contextReader{ctx, r}, obj.Size()+1), buf[:])
-	if err != nil {
-		return "", err
-	}
-	if int64(b.Len()) != obj.Size() {
-		return "", errors.New("git object size mismatch")
-	}
-	return b.String(), nil
-}
-
 type storedObject struct {
 	id   gitobj.Hash
 	kind gitobj.ObjectType

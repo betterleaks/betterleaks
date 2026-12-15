@@ -8,9 +8,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -91,35 +88,33 @@ func FuzzPackedObject(f *testing.F) {
 }
 
 func TestPackedObjects(t *testing.T) {
+	// Import the same history in one Git process per case. Starting Git for
+	// every add and commit is particularly expensive on Windows.
+	var history bytes.Buffer
+	// Shared binary content exercises delta checkpoint selection under the
+	// fixture's 1 MiB cache budget.
+	padding := strings.Repeat("\x00π\t\xff", 64<<10)
+	for revision := range 20 {
+		var content strings.Builder
+		content.WriteString(padding)
+		for line := range 1000 {
+			value := 0
+			if line%37 == 0 {
+				value = revision
+			}
+			fmt.Fprintf(&content, "line %04d with some shared content %d\n", line, value)
+		}
+		fmt.Fprintf(&history, "commit refs/heads/main\ncommitter Pack Test <pack@example.test> %d +0000\ndata <<END\n%d\nEND\n", 1700000000+revision, revision)
+		fmt.Fprintf(&history, "M 100644 inline data\ndata %d\n%s\n", content.Len(), content.String())
+	}
 	for _, objectFormat := range []format.ObjectFormat{format.SHA1, format.SHA256} {
 		for _, offsets := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/offsets=%v", objectFormat, offsets), func(t *testing.T) {
 				repo := t.TempDir()
-				gitFixture(t, repo, "init", "-q", "--object-format="+string(objectFormat))
-				gitFixture(t, repo, "config", "user.name", "Pack Test")
-				gitFixture(t, repo, "config", "user.email", "pack@example.test")
-				// Include shared binary content large enough to exercise delta
-				// checkpoint selection under this fixture's 1 MiB cache budget.
-				padding := strings.Repeat("\x00π\t\xff", 64<<10)
-				for revision := range 20 {
-					var content strings.Builder
-					content.WriteString(padding)
-					for line := range 1000 {
-						value := 0
-						if line%37 == 0 {
-							value = revision
-						}
-						fmt.Fprintf(&content, "line %04d with some shared content %d\n", line, value)
-					}
-					require.NoError(t, os.WriteFile(filepath.Join(repo, "data"), []byte(content.String()), 0600))
-					gitFixture(t, repo, "add", "data")
-					gitFixture(t, repo, "commit", "-qm", strconv.Itoa(revision))
-				}
-				args := []string{"-c", "pack.writeReverseIndex=true", "pack-objects", "--all", "--window=20", "--depth=20", ".git/objects/pack/pack"}
-				if offsets {
-					args = append(args, "--delta-base-offset")
-				}
-				gitFixture(t, repo, args...)
+				gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+string(objectFormat))
+				gitInput(t, repo, history.Bytes(), "fast-import", "--quiet")
+				gitFixture(t, repo, "-c", "pack.writeReverseIndex=true", "-c", fmt.Sprintf("repack.useDeltaBaseOffset=%t", offsets),
+					"repack", "-adf", "--window=20", "--depth=20")
 				r, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
 				require.NoError(t, err)
 				defer cleanup()

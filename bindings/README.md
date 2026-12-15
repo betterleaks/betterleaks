@@ -1,7 +1,7 @@
 # Native bindings (experimental)
 
-Betterleaks can be embedded through a C ABI, a safe Rust wrapper, or the
-[Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
+Betterleaks can be embedded through a C ABI, a safe Rust wrapper, the
+[Python SDK](python/sdk/README.md) or the [Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
 Windows bindings are deferred. The native archive
 contains the Go engine, embedded rules, and Go runtime. Consumers need a platform
 linker but do not need Go or the Betterleaks CLI.
@@ -140,6 +140,25 @@ libraries from the same target catalog used by the native builder.
 | `max_decode_depth` | `0` | Recursive decoding passes |
 | `max_input_bytes` | `8388608` | Per-call byte limit, from 1 through 67108864 |
 | `max_findings` | `10000` | Per-call finding limit, from 1 through 100000 |
+| `validate` | `false` | Run configured validation rules and include their status in `finding.analysis`. |
+| `analyze` | `false` | Also run configured analysis rules for valid findings. Implies `validate`. |
+| `minimum_confidence` | All | Minimum classified confidence, `low`, `medium` or `high`. Unclassified findings remain visible. |
+| `match_context` | Empty | Opt in to surrounding source text using CLI context syntax, e.g. `2L` or `60C`. |
+| `allow_signatures` | Built-in markers | Replace inline suppression markers. An empty array disables them. |
+| `fingerprint_key` | Omitted | Base64-encoded nonempty HMAC-SHA-256 key. |
+| `ignored_fingerprints` | Empty | Value fingerprints in the scanner's hashing mode. |
+| `redact` | `false` | Mask credential values in findings before JSON serialization. |
+
+`bl_redactor_new` accepts the same config, worker and input options, with
+`max_decode_depth` defaulting to five. Instead of `redact` and `max_findings`,
+it accepts `replacement` (default `[REDACTED]`, optional `{n}` numbering) and
+`minimum_confidence`. `bl_redactor_redact` accepts the same text and attributes
+as a scan and returns UTF-8 text. Every literal repetition of a detected value
+within the same message is also masked. Redaction returns `BL_LIMIT_EXCEEDED`
+above 100,000 matches across rules, decoding passes, and repeated occurrences,
+or 64 MiB of output.
+Free the returned buffer
+even on errors and release the handle with `bl_redactor_free`.
 
 An empty options buffer selects defaults. An empty attributes buffer in
 `bl_scanner_scan` means no source metadata. Nonempty options and attributes must
@@ -165,10 +184,56 @@ with `bl_buffer_free`, and every scanner with `bl_scanner_free`. Buffers are
 length-delimited, not NUL-terminated. Scanners support concurrent calls;
 buffers are owned by each individual call.
 
+## Capture spans
+
+`bl_scanner_spans` takes the same input and attributes as `bl_scanner_scan`
+and returns a JSON array of `{"start":0,"end":4}` ranges in the original UTF-8
+bytes. The end offset is exclusive. The result contains no matched text.
+The scanner's input and finding limits apply, with at most 100,000 regex
+matches examined. Span scans omit fingerprint ignores, validation and analysis.
+
+## Local source scans
+
+`bl_scanner_start` takes a path or UTF-8 Git patch and an options object with
+exactly one of `{"directory":{}}`, `{"git_diff":{}}` or
+`{"git":{"revision":"main..HEAD"}}`. Git also accepts `commits`, `max_commits`,
+`include` and `exclude`. A revision and commit list are mutually exclusive.
+Optional sibling fields are `timeout_ms` (zero disables the deadline) and
+`strict` (default true). A warning about skipped content fails strict scans.
+Otherwise the terminal summary includes a nonzero `warnings` count when applicable.
+Only supply authorized local paths. Symlinks and nested archives are excluded
+from directory traversal. The input byte limit applies per file, blob or patch.
+
+Read `bl_scan_next` on one thread at a time. Each success returns JSON with a
+`findings` array. Stop when the object contains a `summary`. Findings are
+provisional until then. Free each buffer as usual. The cursor owns the scan
+independently of the scanner and must always be released with `bl_scan_free`.
+Use `bl_scan_cancel` from another thread to interrupt it. Cancellation is
+cooperative and returns `BL_CANCELLED` (6). Errors, including timeouts, end
+the scan. The finding count and 64 MiB serialized output limits apply across
+the scan, including incremental consumption.
+
+## Container sources
+
+Use the same cursor API with `{"container":{"target":"archive"}}` and a path
+as the input. `archive` and `oci_layout` are local only. `registry` fetches
+an image by reference. It uses anonymous access unless explicitly given
+`use_local_credentials: true`. Credential helpers stay disabled. `docker`
+and `podman` export an existing image from the configured daemon or an explicit
+`daemon_host`. Only provide trusted paths, references and endpoints.
+
+Container options include `platforms`, `max_file_bytes` (default scanner
+input limit), `max_archive_depth` (0–8, default 8) and `max_archive_bytes`
+(default 20 GiB for the expanded outer tar). Archive and daemon targets use
+temporary storage. These limits do not bound total nested expansion.
+Layer read failures and integrity errors always fail the scan.
+
 ## Scope and limits
 
-- Detection only: there is no provider validation, revocation, directory or Git
-  traversal, Rust callback interface, or cancellation API in this version.
+- Validation and analysis use the Go pipeline and can send credentials to
+  providers before redaction. Enable them only with trusted rules and credentials
+  you have permission to check. Treat returned identity and metadata as sensitive.
+- Revocation, remote Git cloning and Rust callbacks are unavailable.
 - Default scans perform no network requests. Custom TOML extensions can read
   local files, according to the existing config loader's behavior.
 - Source prefilters and finding filters use the existing SDK behavior, including
@@ -177,7 +242,7 @@ buffers are owned by each individual call.
   no partial result is presented as a completed scan.
 - Options are limited to 8 MiB, attributes to 1 MiB, and serialized results to
   64 MiB. The result limit is checked after serialization, so it is not a bound
-  on peak process memory. Findings are collected before serialization.
+  on peak process memory. Single-file and text scans collect findings before serialization. Source cursors serialize one finding at a time.
 - Text fields follow Go's JSON reporting semantics. Invalid UTF-8 produced by
   decoding is replaced during JSON serialization; arbitrary-byte preservation
   is not promised. Finding order is unspecified. Lines and byte columns are

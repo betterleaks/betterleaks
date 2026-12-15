@@ -204,3 +204,29 @@ func TestScanSpansComponentDeduplication(t *testing.T) {
 		{Span: blobSpan, Value: "BRAVO"},
 	}, spanValues)
 }
+
+func TestSpanMatchBudget(t *testing.T) {
+	cfg, err := config.ParseTOMLString(`
+[[rules]]
+id="first"
+regex='(x)'
+[[rules]]
+id="second"
+regex='y'
+`, "")
+	require.NoError(t, err)
+	s, err := scan.New(cfg, scan.WithMaxSpanMatches(2))
+	require.NoError(t, err)
+	tooMany := sources.Fragment{Raw: "x y y", StartLine: 1, StartColumnOffset: 0, Attributes: nil}
+	spans, err := s.ScanSpans(t.Context(), tooMany)
+	require.ErrorIs(t, err, scan.ErrSpanMatchLimit)
+	require.Empty(t, spans)
+	vals, err := s.ScanSpanValues(t.Context(), tooMany)
+	require.ErrorIs(t, err, scan.ErrSpanMatchLimit)
+	require.Empty(t, vals)
+	exact := tooMany
+	exact.Raw = "x y"
+	vals, err = s.ScanSpanValues(t.Context(), exact)
+	require.NoError(t, err)
+	require.Len(t, vals, 2)
+}

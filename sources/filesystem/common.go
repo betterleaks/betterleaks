@@ -1,23 +1,13 @@
 package filesystem
 
 import (
-	"context"
 	"path/filepath"
 	"runtime"
 
 	"github.com/betterleaks/betterleaks/v2/sources"
-	"github.com/mholt/archives"
 )
 
 var isWindows = runtime.GOOS == "windows"
-
-// isArchive does a light check to see if the provided path is an archive or
-// compressed file. The File source already does this, so this exists mainly
-// to avoid expensive calls before sending things to the File source
-func isArchive(ctx context.Context, path string) bool {
-	format, _, err := archives.Identify(ctx, path, nil)
-	return err == nil && format != nil
-}
 
 // shouldSkipPath checks a path against the skip callback.
 // Also handles the Windows forward-slash path normalization workaround.

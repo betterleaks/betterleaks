@@ -34,6 +34,21 @@ func requireSameEdits(t *testing.T, s *editSearch, a, b []rune) {
 	require.Equal(t, want, got, "a=%v b=%v", a, b)
 }
 
+func TestLCSFrontierPollsBetweenShortBlocks(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checks := 0
+	observed := diffCancelContext{Context: ctx, onCheck: func() {
+		checks++
+		if checks == 2 {
+			cancel()
+		}
+	}}
+	s := editSearch{ctx: observed, deadline: time.Now().Add(time.Hour), stopped: false, v: nil}
+	s.lcsFrontier([]rune{1, 2}, make([]rune, 3*64), make([]uint64, 3), nil)
+	require.True(t, s.stopped)
+}
+
 func TestHalfMatchHonorsSearchBudget(t *testing.T) {
 	// Each occurrence of the seed in the repeated lines can extend to a
 	// long match. Check cancellation and timeout inside this phase.

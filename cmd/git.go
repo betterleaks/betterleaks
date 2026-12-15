@@ -161,7 +161,7 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 			token = remoteGitToken(url)
 		}
 	} else if _, err := os.Stat(repo); err != nil {
-		// Report a missing target here, before the ignore-file lookup stats it.
+		// Report a missing target here before scanning starts.
 		if _, web := scm.ResolveRemoteURL(scm.UnknownPlatform, repo); web != "" {
 			return nil, fmt.Errorf("SSH and git:// URLs are not supported; use an HTTPS URL such as %s", web)
 		}

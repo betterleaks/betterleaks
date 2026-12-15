@@ -177,10 +177,13 @@ func (s *fastSem) Release() {
 type Scanner struct {
 	ignoredFingerprints map[fingerprint.Hash]struct{}
 	fingerprintKey      []byte
+	maxSpanMatches      int
 	maxDecodeDepth      int
 	matchContext        contextwindow.Spec
 	minimumConfidence   string
 	allowSignatures     []string
+	redact              uint
+	redactMetadata      bool
 	workers             int
 	workerSlots         *fastSem
 	logger              *slog.Logger
@@ -306,10 +309,13 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 	}
 	s := &Scanner{
 		maxDecodeDepth:     settings.maxDecodeDepth,
+		maxSpanMatches:     settings.maxSpanMatches,
 		fingerprintKey:     settings.fingerprintKey,
 		matchContext:       settings.matchContext,
 		minimumConfidence:  settings.minimumConfidence,
 		allowSignatures:    settings.allowSignatures,
+		redact:             settings.redact,
+		redactMetadata:     settings.redactMetadata,
 		workers:            settings.workers,
 		workerSlots:        newFastSem(settings.workers),
 		logger:             logging.OrDiscard(settings.logger),
@@ -850,12 +856,18 @@ ScanLoop:
 					for _, m := range ruleFindings {
 						finding := m.Finding
 						if !confidence.Meets(finding.Confidence, s.minimumConfidence) {
+							if s.redact > 0 {
+								detection.suppressedSecrets = append(detection.suppressedSecrets, finding.CredentialValues()...)
+							}
 							continue
 						}
 						// Components are checked during assembly; an ignored primary
 						// suppresses every combination that remains.
 						hash := s.valueFingerprint(finding.Match.Value)
 						if _, ignored := s.ignoredFingerprints[hash]; ignored {
+							if s.redact > 0 {
+								detection.suppressedSecrets = append(detection.suppressedSecrets, finding.CredentialValues()...)
+							}
 							continue
 						}
 						if finding.Match.Value != "" {
@@ -928,6 +940,12 @@ ScanLoop:
 	}
 	findings = s.filterIndexed(findings, &priorFindings)
 	detachFindingText(findings)
+	if s.redact > 0 {
+		report.RedactSourceText(findings, s.redact, detection.suppressedSecrets...)
+		if s.redactMetadata {
+			report.RedactSourceMetadata(findings, s.redact, detection.suppressedSecrets...)
+		}
+	}
 	return findings, detectionErr
 }
 
@@ -976,12 +994,13 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values         *spanCollector
-	higherSpans    []Span
-	spans          []regexspan.Span
-	component      bool
-	lineOffsets    []int
-	lineOffsetsBuf []int
+	values            *spanCollector
+	higherSpans       []Span
+	spans             []regexspan.Span
+	component         bool
+	lineOffsets       []int
+	lineOffsetsBuf    []int
+	suppressedSecrets []string
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -1002,65 +1021,18 @@ func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
 }
 
 func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, map[string]int, error) {
-	hashes, err := cfg.RuleHashes()
+	rules := make([]compiledRule, len(cfg.Rules))
+	// Validation parses each regex once, and the rule is compiled from that tree.
+	hashes, err := cfg.RuleHashesFunc(func(i int, parsed *syntax.Regexp) error {
+		var err error
+		rules[i], err = compileRule(cfg.Rules[i], parsed, engine)
+		return err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	rules := make([]compiledRule, len(cfg.Rules))
-	for i, source := range cfg.Rules {
-		rule := source
-		rule.Keywords = slices.Clone(source.Keywords)
-		rule.Tags = slices.Clone(source.Tags)
-		compiled := compiledRule{rule: rule, hash: hashes[rule.ID]}
-		if rule.Regex != "" {
-			// Share one syntax tree across the internal analyses without retaining it.
-			parsed, err := syntax.Parse(rule.Regex, syntax.Perl)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
-			}
-			if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
-				compiled.guard = guard
-			} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
-				compiled.guard = guard
-			}
-			compiled.span = regexspan.Compile(parsed, rule.Keywords)
-			if compiled.span == nil {
-				compiled.span, compiled.searchAnchors = compilePrefixWindows(parsed, rule.Keywords)
-			}
-			if compiled.span == nil {
-				compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
-			}
-			if len(compiled.searchAnchors) > 0 {
-				compiled.anchorGuard = inferContextGuard(parsed, compiled.searchAnchors)
-			}
-			if compiled.span != nil && !rule.SkipReport {
-				compiled.requiredByte = compiled.span.RequiredByte
-				compiled.requiredExact = compiled.span.RequiredExact
-				compiled.requiredFolded = compiled.span.RequiredFolded
-			} else {
-				var req regexspan.Plan
-				regexspan.PopulateRequirements(&req, parsed, nil)
-				compiled.requiredByte = req.RequiredByte
-				compiled.requiredExact = req.RequiredExact
-				compiled.requiredFolded = req.RequiredFolded
-			}
-			if compiled.span == nil {
-				compiled.literalGuard = inferLiteralGuard(parsed)
-			}
-			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
-			}
-		}
-		if rule.Path != "" {
-			var err error
-			compiled.pathSuffixes = compilePathSuffixes(rule.Path)
-			compiled.path, err = blregexp.CompileWithEngine(rule.Path, engine)
-			if err != nil {
-				return nil, nil, fmt.Errorf("compile rule %q path regex: %w", rule.ID, err)
-			}
-		}
-		rules[i] = compiled
+	for i := range rules {
+		rules[i].hash = hashes[rules[i].rule.ID]
 	}
 	sort.SliceStable(rules, func(i, j int) bool {
 		return rules[i].rule.Specificity > rules[j].rule.Specificity
@@ -1082,6 +1054,56 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 		r.rule.Components = nil
 	}
 	return rules, indexes, nil
+}
+
+// compileRule shares one syntax tree across the internal analyses without
+// retaining it.
+func compileRule(source config.Rule, parsed *syntax.Regexp, engine blregexp.Engine) (compiledRule, error) {
+	rule := source
+	rule.Keywords = slices.Clone(source.Keywords)
+	rule.Tags = slices.Clone(source.Tags)
+	compiled := compiledRule{rule: rule}
+	if parsed != nil {
+		if guard := inferAssignmentGuard(parsed, rule.Keywords); guard != nil {
+			compiled.guard = guard
+		} else if guard := inferContextGuard(parsed, rule.Keywords); guard != nil {
+			compiled.guard = guard
+		}
+		compiled.span = regexspan.Compile(parsed, rule.Keywords)
+		if compiled.span == nil {
+			compiled.span, compiled.searchAnchors = compilePrefixWindows(parsed, rule.Keywords)
+		}
+		if compiled.span == nil {
+			compiled.span, compiled.searchAnchors = compileLiteralWindows(parsed, rule.Keywords)
+		}
+		if len(compiled.searchAnchors) > 0 {
+			compiled.anchorGuard = inferContextGuard(parsed, compiled.searchAnchors)
+		}
+		if compiled.span != nil && !rule.SkipReport {
+			compiled.requiredByte = compiled.span.RequiredByte
+			compiled.requiredExact = compiled.span.RequiredExact
+			compiled.requiredFolded = compiled.span.RequiredFolded
+		} else {
+			var req regexspan.Plan
+			regexspan.PopulateRequirements(&req, parsed, nil)
+			compiled.requiredByte = req.RequiredByte
+			compiled.requiredExact = req.RequiredExact
+			compiled.requiredFolded = req.RequiredFolded
+		}
+		if compiled.span == nil {
+			compiled.literalGuard = inferLiteralGuard(parsed)
+		}
+		compiled.regex = blregexp.CompileParsed(rule.Regex, parsed, engine)
+	}
+	if rule.Path != "" {
+		var err error
+		compiled.pathSuffixes = compilePathSuffixes(rule.Path)
+		compiled.path, err = blregexp.CompileWithEngine(rule.Path, engine)
+		if err != nil {
+			return compiledRule{}, fmt.Errorf("compile rule %q path regex: %w", rule.ID, err)
+		}
+	}
+	return compiled, nil
 }
 
 // Detection borrows match text until detachFindingText detaches accepted results.
@@ -1153,10 +1175,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		if err := r.regex.Compile(); err != nil {
 			return nil, fmt.Errorf("compile rule %q regex: %w", r.rule.ID, err)
 		}
-		if r.regex.NumSubexp() > 0 {
-			return r.regex.FindAllStringSubmatchIndex(raw, -1), nil
-		}
-		return r.regex.FindAllStringIndex(raw, -1), nil
+		return state.values.find(r.regex, raw, r.regex.NumSubexp() > 0)
 	}
 	spans := state.spans
 	var localWindows regexspan.Windows
@@ -1233,7 +1252,7 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
 					unchangedChecked = true
 					var err error
-					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments)
+					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
 					if err != nil {
 						return nil, err
 					}
@@ -1321,6 +1340,9 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 		if loc.startLine == 1 {
 			finding.Match.LineColumnOffset = fragment.StartColumnOffset
+		}
+		if s.redact > 0 && len(encodedSegments) == 0 && value.End > value.Start && value.Start >= loc.startLineIndex && value.End <= loc.endLineIndex {
+			finding.Match.ValueOffset = value.Start - loc.startLineIndex + 1
 		}
 		finding.SetAttributes(fragment.Attributes)
 		if r.rule.Confidence != "" {
@@ -1476,7 +1498,7 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 // matches on this decode pass cannot produce a new composite finding.
 // Component assembly scans component rules directly without keyword/window
 // filtering, so this check matches that behavior.
-func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment) (bool, error) {
+func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, values *spanCollector) (bool, error) {
 	for _, component := range r.components {
 		comp := &s.rulesBySpecificity[component.ruleIndex]
 		if comp.regex == nil {
@@ -1494,7 +1516,11 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 		if err := comp.regex.Compile(); err != nil {
 			return false, fmt.Errorf("compile rule %q regex: %w", comp.rule.ID, err)
 		}
-		for _, m := range comp.regex.FindAllStringIndex(currentRaw, -1) {
+		matches, err := values.find(comp.regex, currentRaw, false)
+		if err != nil {
+			return false, err
+		}
+		for _, m := range matches {
 			if len(codec.SegmentsWithDecodedOverlap(encodedSegments, m[0], m[1])) > 0 {
 				return true, nil
 			}
@@ -1595,16 +1621,22 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 	}
 
 	var finalFindings []ruleMatch
-nextPrimary:
 	for _, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
 		hasNew := len(encodedSegments) == 0 || primaryFinding.decoded
+		missingRequired := false
+		ignoredRequired := false
 		for i, component := range r.components {
 			before := len(componentFindings)
+			ignoredMatch := false
 			for _, found := range allComponentFindings[i] {
 				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding.Finding, found.Finding, component.window) {
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
+						ignoredMatch = true
+						if s.redact > 0 {
+							state.suppressedSecrets = append(state.suppressedSecrets, found.CredentialValues()...)
+						}
 						continue
 					}
 					if found.decoded {
@@ -1625,8 +1657,28 @@ nextPrimary:
 				}
 			}
 			if !component.optional && len(componentFindings) == before {
-				continue nextPrimary
+				if ignoredMatch {
+					ignoredRequired = true
+				} else {
+					missingRequired = true
+					break
+				}
+				if s.redact == 0 {
+					break
+				}
 			}
+		}
+		if missingRequired || ignoredRequired {
+			if s.redact > 0 && ignoredRequired && !missingRequired {
+				state.suppressedSecrets = append(state.suppressedSecrets, primaryFinding.CredentialValues()...)
+				for _, comp := range componentFindings {
+					state.suppressedSecrets = append(state.suppressedSecrets, comp.Match.Value)
+					for _, v := range comp.Match.Captures {
+						state.suppressedSecrets = append(state.suppressedSecrets, v)
+					}
+				}
+			}
+			continue
 		}
 		if !hasNew {
 			continue

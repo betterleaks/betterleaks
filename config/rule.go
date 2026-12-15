@@ -110,8 +110,15 @@ type Component struct {
 
 // Validate guards against common misconfigurations.
 func (r *Rule) Validate() error {
+	_, err := r.validate()
+	return err
+}
+
+// validate is Validate, returning the parsed regex, or nil for a path-only
+// rule, so a caller that analyzes the pattern need not parse it again.
+func (r *Rule) validate() (*syntax.Regexp, error) {
 	if r == nil {
-		return errors.New("rule is required")
+		return nil, errors.New("rule is required")
 	}
 
 	// Ensure |id| is present.
@@ -127,78 +134,81 @@ func (r *Rule) Validate() error {
 		if r.Path != "" {
 			sb.WriteString(", path: " + r.Path)
 		}
-		return errors.New("rule |id| is missing or empty" + sb.String())
+		return nil, errors.New("rule |id| is missing or empty" + sb.String())
 	}
 
 	// Ensure the rule actually matches something.
 	if r.Regex == "" && r.Path == "" {
-		return errors.New(r.ID + ": both |regex| and |path| are empty, this rule will have no effect")
+		return nil, errors.New(r.ID + ": both |regex| and |path| are empty, this rule will have no effect")
 	}
 	if r.Confidence != "" && !confidence.Valid(r.Confidence) {
-		return fmt.Errorf("%s: invalid confidence %q (expected low, medium, or high)", r.ID, r.Confidence)
+		return nil, fmt.Errorf("%s: invalid confidence %q (expected low, medium, or high)", r.ID, r.Confidence)
 	}
 
-	maxCapture, err := r.validatePatterns()
+	parsed, err := r.validatePatterns()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	if r.ValueGroup < 0 {
-		return fmt.Errorf("%s: invalid regex value group %d, must be non-negative", r.ID, r.ValueGroup)
+		return nil, fmt.Errorf("%s: invalid regex value group %d, must be non-negative", r.ID, r.ValueGroup)
 	}
 	if r.Regex == "" && r.ValueGroup != 0 {
-		return fmt.Errorf("%s: regex value group %d requires a regex", r.ID, r.ValueGroup)
+		return nil, fmt.Errorf("%s: regex value group %d requires a regex", r.ID, r.ValueGroup)
 	}
-	if r.Regex != "" && r.ValueGroup > maxCapture {
-		return fmt.Errorf("%s: invalid regex value group %d, max regex value group %d", r.ID, r.ValueGroup, maxCapture)
+	if parsed != nil && r.ValueGroup > parsed.MaxCap() {
+		return nil, fmt.Errorf("%s: invalid regex value group %d, max regex value group %d", r.ID, r.ValueGroup, parsed.MaxCap())
 	}
 	if strings.TrimSpace(r.AnalyzeExpr) != "" && strings.TrimSpace(r.ValidateExpr) == "" {
-		return fmt.Errorf("%s: analyze expression requires a validate expression", r.ID)
+		return nil, fmt.Errorf("%s: analyze expression requires a validate expression", r.ID)
 	}
 
 	if r.Regex == "" && (len(r.Components) > 0 || strings.TrimSpace(r.ValidateExpr) != "" || strings.TrimSpace(r.AnalyzeExpr) != "" || strings.TrimSpace(r.RevokeExpr) != "") {
-		return fmt.Errorf("%s: path-only rules cannot declare components, validation, analysis, or revocation", r.ID)
+		return nil, fmt.Errorf("%s: path-only rules cannot declare components, validation, analysis, or revocation", r.ID)
 	}
 
 	seenComponents := make(map[string]struct{}, len(r.Components))
 	for _, component := range r.Components {
 		if strings.TrimSpace(component.RuleID) == "" {
-			return fmt.Errorf("%s: component rule ID is empty", r.ID)
+			return nil, fmt.Errorf("%s: component rule ID is empty", r.ID)
 		}
 		if component.RuleID == r.ID {
-			return fmt.Errorf("%s: rule cannot reference itself as a component", r.ID)
+			return nil, fmt.Errorf("%s: rule cannot reference itself as a component", r.ID)
 		}
 		if _, exists := seenComponents[component.RuleID]; exists {
-			return fmt.Errorf("%s: duplicate component rule ID %q", r.ID, component.RuleID)
+			return nil, fmt.Errorf("%s: duplicate component rule ID %q", r.ID, component.RuleID)
 		}
 		seenComponents[component.RuleID] = struct{}{}
 		if _, err := contextwindow.Parse(component.Within); err != nil {
-			return fmt.Errorf("%s: component %q has invalid within value %q: %w", r.ID, component.RuleID, component.Within, err)
+			return nil, fmt.Errorf("%s: component %q has invalid within value %q: %w", r.ID, component.RuleID, component.Within, err)
 		}
 	}
 
-	return r.validateTests()
+	if err := r.validateTests(); err != nil {
+		return nil, err
+	}
+	return parsed, nil
 }
 
 // validatePatterns checks syntax without creating runtime regex objects.
 // Translation also calls it before merging to reject invalid definitions even
 // when a later duplicate or extension would replace their patterns.
-func (r *Rule) validatePatterns() (int, error) {
+func (r *Rule) validatePatterns() (*syntax.Regexp, error) {
 	if r.Path != "" {
 		if _, err := syntax.Parse(r.Path, syntax.Perl); err != nil {
-			return 0, fmt.Errorf("%s: invalid path regex %q: %w", r.ID, r.Path, err)
+			return nil, fmt.Errorf("%s: invalid path regex %q: %w", r.ID, r.Path, err)
 		}
 	}
-	maxCapture := 0
+	var parsed *syntax.Regexp
 	if r.Regex != "" {
-		parsed, err := syntax.Parse(r.Regex, syntax.Perl)
+		var err error
+		parsed, err = syntax.Parse(r.Regex, syntax.Perl)
 		if err != nil {
-			return 0, fmt.Errorf("%s: invalid regex %q: %w", r.ID, r.Regex, err)
+			return nil, fmt.Errorf("%s: invalid regex %q: %w", r.ID, r.Regex, err)
 		}
-		maxCapture = parsed.MaxCap()
 	}
 
-	return maxCapture, nil
+	return parsed, nil
 }
 
 func (r *Rule) validateTests() error {
