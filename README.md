@@ -4,6 +4,11 @@
   <img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
 </p>
 
+<p align="center">
+  <a href="https://discord.gg/VMXn6hj3bT"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Join our Discord" /></a>
+  <a href="https://github.com/betterleaks/betterleaks/actions/workflows/test.yml?query=branch%3Amain"><img src="https://img.shields.io/github/actions/workflow/status/betterleaks/betterleaks/test.yml?branch=main&amp;label=build" alt="Build status on main" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" /></a>
+</p>
 
 Betterleaks is a better secrets scanner. Development supported by
 <a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
