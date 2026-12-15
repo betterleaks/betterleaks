@@ -228,7 +228,7 @@ func TestArchiveIdentifiedByContent(t *testing.T) {
 	objects.Put(blob)
 	entry := gitobj.ChangeEntry{Name: "bundle.jar", TreeEntry: gitobj.TreeEntry{Hash: blob.id, Mode: filemode.Regular}}
 	for _, depth := range []int{0, 1} {
-		w := worker{source: &Source{MaxArchiveDepth: depth}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}, maxBlob: 1 << 20}
+		w := worker{source: &Source{MaxArchiveDepth: depth, MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
 		var got []sources.Fragment
 		yield := func(f sources.Fragment, err error) error {
 			require.NoError(t, err)
