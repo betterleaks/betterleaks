@@ -37,6 +37,8 @@ async function fixture(t, version, names = allPackages) {
   return { dir, files, metadata, commands, io, run: (mode = "oidc") => publishPackages(dir, `v${version}`, mode, io) };
 }
 
+const publishable = names => names.filter(name => !name.includes("-darwin-"));
+
 for (const [version, channel, names] of [
   ["2.0.0", "latest", allPackages],
   ["2.0.0-rc.17", "next", allPackages],
@@ -46,8 +48,8 @@ for (const [version, channel, names] of [
     const { metadata, files, run, commands } = await fixture(t, version, names);
     metadata.set("betterleaks", { "dist-tags": { latest: "0.0.0-stage", next: "2.0.0-rc.9" } });
     await run();
-    assert.deepEqual(commands, Array.from(files.values(), path =>
-      ["publish", path, "--access=public", `--tag=${channel}`, "--ignore-scripts"]));
+    assert.deepEqual(commands, publishable(names).map(name =>
+      ["publish", files.get(name), "--access=public", `--tag=${channel}`, "--ignore-scripts"]));
   });
 }
 
@@ -58,12 +60,13 @@ test("a partial stable release resumes from verified bytes and repairs only late
     const integrity = "sha512-" + createHash("sha512").update(name).digest("base64");
     metadata.set(name, { versions: { [version]: { dist: { integrity } } }, "dist-tags": { latest: version, next: "2.2.0-rc.1" } });
   }
-  delete metadata.get(cli[0])["dist-tags"].latest;
+  const repair = "@betterleaks/cli-linux-arm64";
+  delete metadata.get(repair)["dist-tags"].latest;
   metadata.delete("@betterleaks/sdk");
   metadata.get("betterleaks")["dist-tags"].latest = "2.0.9";
   await run();
   assert.deepEqual(commands, [
-    ["dist-tag", "add", `${cli[0]}@${version}`, "latest"],
+    ["dist-tag", "add", `${repair}@${version}`, "latest"],
     ["publish", files.get("@betterleaks/sdk"), "--access=public", "--tag=latest", "--ignore-scripts"],
     ["dist-tag", "add", `betterleaks@${version}`, "latest"],
   ]);
@@ -123,6 +126,6 @@ test("bootstrap verifies an existing stage and stages the remaining stable packa
   assert.deepEqual(commands, []);
   item.tag = "latest";
   await run("bootstrap");
-  assert.deepEqual(commands, allPackages.slice(0, -1).map(name =>
+  assert.deepEqual(commands, publishable(allPackages).slice(0, -1).map(name =>
     ["stage", "publish", files.get(name), "--access=public", "--tag=latest", "--ignore-scripts"]));
 });
