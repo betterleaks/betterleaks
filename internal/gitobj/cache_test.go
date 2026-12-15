@@ -105,7 +105,9 @@ func TestObjectCacheMatchesReference(t *testing.T) {
 		require.Len(t, c.entries, len(ref.entries))
 		require.Equal(t, ref.bytes, int64(c.bytes))
 		for id := range ref.entries {
-			require.Contains(t, c.entries, id)
+			if _, ok := c.entries[id]; !ok {
+				t.Fatalf("cache missing reference entry %v", id)
+			}
 		}
 	}
 	require.Len(t, c.queue, len(c.entries))
