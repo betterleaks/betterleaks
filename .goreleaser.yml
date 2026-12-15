@@ -68,7 +68,8 @@ homebrew_casks:
       - betterleaks
     homepage: "https://github.com/betterleaks/betterleaks"
     description: "Secrets scanner built on the legacy of gitleaks"
-    skip_upload: auto
+    # having to get around PAT restriction...
+    skip_upload: "true"
     repository:
       owner: betterleaks
       name: homebrew-tap
