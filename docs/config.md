@@ -434,6 +434,7 @@ the here-document delimiter quoted.
 | `entropy(string)` | Returns Shannon entropy as a float. Useful for filtering non-random placeholders. |
 | `tokenRatio(string)` | Returns the string's byte length divided by its token count. Higher values are more tokenizer-compressible and therefore more likely to be readable text. |
 | `failsTokenEfficiency(string)` | Returns `true` when the generic-secret heuristic identifies readable text using token ratio, wordlist matches, and a length-sensitive threshold. |
+| `base64.decodeJSON(string)` | Decodes standard, padded base64 and parses the result as JSON. Returns `nil` instead of an error when either step fails. Check `type(value) == "map"` before testing object keys. Available in finding filters, validation, and analysis. |
 | `setConfidence(level)` | Sets the current finding's `confidence` attribute. Use as `let _ = setConfidence(level);`. |
 
 Prefilters expose only `attributes`, `matchesAny`, `containsAny`, and
@@ -730,6 +731,7 @@ because it mutates finding output.
 | `azure.validateAppConfig(endpoint, id, secret)` | Makes an HMAC-signed Azure App Configuration request to validate a connection string. |
 | `azure.validateServiceBusSAS(connectionString)` | Makes a SAS-authenticated Azure Service Bus/Event Hub request to validate a connection string. |
 | `base64.encode(bytes)` / `base64.decode(string)` | Encodes or decodes standard base64. |
+| `base64.decodeJSON(string)` | Decodes standard base64 and parses it as JSON. Returns `nil` instead of an error when either step fails. |
 | `let name = value; expr` | Binds a variable to avoid repeating sub-expressions. |
 
 `http.get` and `http.post` return a response map:

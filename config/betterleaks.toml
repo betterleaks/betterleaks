@@ -6036,6 +6036,10 @@ confidence = "high"
 keywords = ["eyjrijoi"]
 filter = '''
 entropy(finding["secret"]) < 3.0
+|| (
+  let payload = base64.decodeJSON(finding.secret);
+  type(payload) != "map" || !all(["k", "n", "id"], { # in payload })
+)
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────

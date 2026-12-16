@@ -565,6 +565,7 @@ func (e *Runtime) filterBindings(counter *tokenizer.Counter, finding map[string]
 	b["setConfidence"] = rt.setConfidence
 	b["finding"] = finding
 	b["crypto"] = map[string]any{"sha256": sha256Fingerprint}
+	b["base64"] = map[string]any{"decodeJSON": base64DecodeJSON}
 	return b
 }
 

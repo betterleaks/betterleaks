@@ -27,7 +27,7 @@ func TestProjectFunctionNamesFollowConvention(t *testing.T) {
 				"crypto.md5", "crypto.sha1", "crypto.sha256", "crypto.hmacSha1",
 				"crypto.hmacSha256", "hex.encode", "time.nowUnix",
 				"time.nowRFC3339", "aws.validate", "gcp.validate",
-				"base64.encode", "base64.decode", "matchesAny",
+				"base64.encode", "base64.decode", "base64.decodeJSON", "matchesAny",
 				"containsAny", "startsWithAny", "intersects",
 			},
 		},
@@ -43,7 +43,7 @@ func TestProjectFunctionNamesFollowConvention(t *testing.T) {
 			name: "filter",
 			fns:  functionNames(runtime.filterBindings(nil, emptyFilterFinding, emptyStringMap)),
 			current: []string{
-				"crypto.sha256",
+				"crypto.sha256", "base64.decodeJSON",
 				"matchesAny", "findMatch", "containsAny", "startsWithAny", "entropy",
 				"intersects", "failsTokenEfficiency", "tokenRatio", "setConfidence",
 			},

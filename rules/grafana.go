@@ -11,10 +11,19 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Identified a Grafana API key, which could compromise monitoring dashboards and sensitive data analytics.",
 	Regex:       rulebuilder.Token(`eyJrIjoi[A-Za-z0-9+/]{40,380}={0,2}`),
 	Keywords:    []string{"eyjrijoi"},
-	FilterExpr:  rulebuilder.MinEntropy(3.0),
+	// Legacy keys decode to {"k":…,"n":…,"id":N}. Other payloads sharing the
+	// {"k":" prefix, such as Power BI report IDs ({"k","t","c"}), are not keys.
+	FilterExpr: rulebuilder.MinEntropy(3.0) + `
+|| (
+  let payload = base64.decodeJSON(finding.secret);
+  type(payload) != "map" || !all(["k", "n", "id"], { # in payload })
+)`,
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `grafana-api-keyToken = "eyJrIjoiVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0TW"`, "eyJrIjoiVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0TW"),
+		rulebuilder.Match("assignment", `grafana-api-keyToken = "eyJrIjoiVDhzM3BRejFMbTZSdjBYYzJZYjlOZDRIZjdHajVLdzEiLCJuIjoiYmV0dGVybGVha3MtdGVzdC1mYWtlMTIzIiwiaWQiOjB9"`, "eyJrIjoiVDhzM3BRejFMbTZSdjBYYzJZYjlOZDRIZjdHajVLdzEiLCJuIjoiYmV0dGVybGVha3MtdGVzdC1mYWtlMTIzIiwiaWQiOjB9"),
 		rulebuilder.Match("true positive 1", "Authorization: Bearer eyJrIjoiWHZiSWd5NzdCYUZnNUtibE8obUpESmE2bzJYNDRIc1UiLCJuIjoibXlrZXkiLCJpZCI6MX0=", "eyJrIjoiWHZiSWd5NzdCYUZnNUtibE8obUpESmE2bzJYNDRIc1UiLCJuIjoibXlrZXkiLCJpZCI6MX0="),
+		rulebuilder.NoMatch("power bi report id", `<iframe src="https://app.powerbi.com/view?r=eyJrIjoiNWYzYTJjMWQtOGI3ZS00YTY5LTlkMGMtMmUxZjRiNmE4YzNkIiwidCI6IjcyZjk4OGJmLTg2ZjEtNDFhZi05MWFiLTJkN2NkMDExZGI0NyIsImMiOjV9"></iframe>`),
+		rulebuilder.NoMatch("missing id", `grafana_api_key = "eyJrIjoiVDhzM3BRejFMbTZSdjBYYzJZYjlOZDRIZjdHajVLdzEiLCJuIjoiYmV0dGVybGVha3MtdGVzdC1mYWtlMTIzIn0="`),
+		rulebuilder.NoMatch("random base64", `grafana-api-keyToken = "eyJrIjoiVD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxGBG81lHSYzNJ7pLcF6ubf1SxQeYd0TW"`),
 	},
 })
 
