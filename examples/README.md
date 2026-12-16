@@ -42,30 +42,16 @@ We've paused npm publishing for macOS pending
 To build the addon locally, use macOS 12+ with Xcode Command Line Tools,
 Go 1.26.x and an official Node.js installation with C headers.
 
-Run these commands from the repository root. They put the SDK, addon and
-examples together under `dist/node-examples/` and use the version from the
-native build for both packages. Your existing npm installation stays untouched.
+Run these commands from the repository root.
 
 ```sh
-npm --prefix bindings/node run build:addon
-platform="darwin-$(node -p 'process.arch')"
-cpu=x86_64
-if [ "$platform" = darwin-arm64 ]; then cpu=aarch64; fi
-manifest="./dist/native/$cpu-apple-darwin/lib/betterleaks-native.json"
-sdk="dist/node-examples/node_modules/@betterleaks/sdk"
-addon="$sdk-$platform"
-mkdir -p "$sdk" "$addon"
-cp bindings/node/sdk/index.* "$sdk/"
-cp "dist/node-addons/betterleaks-$platform.node" "$addon/betterleaks.node"
-node -p 'JSON.stringify({private: true, version: require(process.argv[1]).engine_version})' \
-  "$manifest" > "$sdk/package.json"
-cp "$sdk/package.json" "$addon/"
-cp examples/node/*.mjs dist/node-examples/
-node dist/node-examples/scan.mjs
+node bindings/node/scripts/setup-local.mjs
+node examples/node/scan.mjs
 ```
 
-For the other examples below, replace `examples/node/` with `dist/node-examples/`.
-After editing a script, repeat the last `cp` command to refresh the local copies.
+Setup builds and tests the SDK locally and links it into `examples/node/node_modules/`.
+It leaves existing npm packages alone. Run any example below directly, and repeat
+setup after changing the SDK or native code.
 
 ### Try with sample data
 
