@@ -61,25 +61,6 @@ dockers_v2:
       "org.opencontainers.image.created": "{{ .Date }}"
       "org.opencontainers.image.revision": "{{ .FullCommit }}"
 
-homebrew_casks:
-  - name: betterleaks@1
-    binaries:
-      # GoReleaser wraps this entry in binary "..."; set Homebrew's link target.
-      - 'betterleaks", target: "betterleaks-v1'
-    homepage: "https://github.com/betterleaks/betterleaks"
-    description: "Secrets scanner built on the legacy of gitleaks"
-    skip_upload: auto
-    repository:
-      owner: betterleaks
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    hooks:
-      post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/betterleaks"]
-          end
-
 signs:
   - id: checksum
     cmd: cosign
