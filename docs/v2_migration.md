@@ -38,8 +38,7 @@ betterleaks version
 ```
 
 Stable v2 releases update Docker `:v2` / `:latest`, the `betterleaks/tap/betterleaks`
-Homebrew cask, and GitHub's latest release. Release candidates (`v2.X.Y-rc.N`) only
-publish exact tags and do not update stable channels. v1 maintenance releases continue
+Homebrew cask, and GitHub's latest release. v1 maintenance releases continue
 to use Docker `:v1` and the `betterleaks/tap/betterleaks@1` cask (command: `betterleaks-v1`).
 
 Start with your existing configuration and a local, detection-only scan:
@@ -212,10 +211,8 @@ Remove compatibility fields rather than leaving them alongside their replacement
 | `[[rules.required]]` with `withinLines` / `withinColumns` | `components = [{ id = "other-rule", within = "5L,100C" }]` for those example bounds. |
 | `betterleaksMinVersion` | `minVersion`, now a minimum **Betterleaks** version. |
 
-Do not carry over a Gitleaks `minVersion = "8.x.y"`: it now means Betterleaks
-8.x.y. To require any v2 build, including release candidates, use
-`minVersion = "2.0.0-rc.1"`. `2.0.0` requires the final release and excludes its
-release candidates.
+`minVersion` now refers to the Betterleaks version. Replace a Gitleaks minimum
+such as `8.x.y` with `minVersion = "2.0.0"` to require stable v2 or later.
 
 A filter returning `true` **discards** the input. Combine skip conditions with
 `||`, preserving any existing filter. For example, replace this v1 rule:

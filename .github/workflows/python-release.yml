@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_run_id:
-        description: Successful Release run for the v2 tag
+        description: Successful Release run for a stable v2 tag
         required: true
         type: string
 
@@ -18,7 +18,10 @@ jobs:
     if: >-
       github.repository == 'betterleaks/betterleaks' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        startsWith(github.event.workflow_run.head_branch, 'v2.') &&
+        !contains(github.event.workflow_run.head_branch, '-')))
     runs-on: ubuntu-22.04
     permissions:
       actions: read
@@ -35,19 +38,25 @@ jobs:
           RUN_ID: ${{ inputs.release_run_id || github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || exit 1
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
           tag=$(jq -er --arg repo "$GITHUB_REPOSITORY" 'select(
             .head_repository.full_name == $repo and .path == ".github/workflows/release.yml" and
             .event == "push" and .status == "completed" and .conclusion == "success"
           ) | .head_branch' <<< "$run")
-          [[ "$tag" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]]
+          if [[ ! "$tag" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The selected Release run must be for a stable v2 tag"
+            exit 1
+          fi
           sha=$(jq -er '.head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)" == "$sha" ]]
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
+          if [[ "$tag_sha" != "$sha" ]]; then
+            echo "::error::The tag no longer points to the selected Release commit"
+            exit 1
+          fi
           # The tagged source must be in the official main branch's history.
           gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status | grep -Ex 'ahead|identical'
-          version="${tag#v}"
-          echo "version=${version/-rc./rc}" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -158,7 +167,7 @@ jobs:
             sleep 10
           done
           python -m pip check
-          test "$(betterleaks --version)" = "${VERSION/rc/-rc.}"
+          test "$(betterleaks --version)" = "$VERSION"
           python - <<'PY'
           import betterleaks
           with betterleaks.create_scanner(config_toml="[[rules]]\nid='test-rule'\nregex='PYTEST_[0-9]{4}'") as scanner:
