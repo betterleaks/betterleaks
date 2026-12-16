@@ -135,9 +135,11 @@ func main() {
 See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
 
 Experimental [Python](bindings/python/README.md) and [C/Rust bindings](bindings/README.md)
-target macOS and glibc Linux on x86-64 and ARM64 ([Node.js](bindings/node/README.md)
-currently supports glibc Linux). Rust consumers use a safe wrapper and do not need Go
-installed when using a matching prebuilt archive.
+target macOS and glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper
+and do not need Go installed when using a matching prebuilt archive.
+For the [Node.js examples](examples/README.md#python-and-nodejs), install the SDK
+from npm on glibc Linux or [build it locally on macOS](examples/README.md#nodejs-on-macos)
+while [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319) is pending.
 
 ### Configuration
 
