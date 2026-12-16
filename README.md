@@ -43,10 +43,10 @@ cd betterleaks
 make build
 ```
 
-The versioned Homebrew cask and Docker `:v1` tag are published by v1 maintenance
-releases using this configuration. Archive and source builds still provide the
-`betterleaks` command used in the examples below; Homebrew users can substitute
-`betterleaks-v1` to run v1 alongside v2.
+Stable v1 releases update the Docker `:v1` tag. The
+[Homebrew tap](https://github.com/betterleaks/homebrew-tap) verifies the signed
+release checksums and updates `betterleaks@1`. Homebrew users can run
+`betterleaks-v1` in place of `betterleaks` in the examples below to use v1 alongside v2.
 
 ### Usage
 ```
