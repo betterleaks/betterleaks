@@ -34,7 +34,7 @@ Betterleaks is a better secrets scanner. Development supported by
 │   metadata.key_id .................... "BrfT2yY5Gv9U4evUb7mNUamaXwKYv8qgNzpyvHXW"
 │   metadata.region .................... "us"
 │   metadata.scoped_organizations ...... [01a1f0af-4ab3-0001-1e90-750e0d8627c7]
-│   metadata.scopes .................... [canvas:read, notebook:write] 
+│   metadata.scopes .................... [canvas:read, notebook:write]
 │   severity ........................... HIGH
 │   status ............................. VALID
 └○
@@ -51,6 +51,7 @@ REVOKED
 
 ```bash
 # Package managers (choose one)
+brew install betterleaks
 brew install --cask betterleaks/tap/betterleaks
 pip install betterleaks-cli
 mise use betterleaks@latest
