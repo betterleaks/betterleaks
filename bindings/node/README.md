@@ -8,8 +8,9 @@ Find leaked credentials in text, files, and Git history. The `betterleaks` npm p
 npm install betterleaks
 ```
 
-macOS publishing on npm is [paused](https://github.com/github/advisory-database/issues/12684).
-For the CLI on macOS, run `brew install --cask betterleaks/tap/betterleaks`.
+We've paused npm publishing for macOS pending [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
+On macOS, [build the Node.js examples locally](https://github.com/betterleaks/betterleaks/tree/main/examples#nodejs-on-macos)
+or install the CLI with `brew install --cask betterleaks/tap/betterleaks`.
 
 npm installs the prebuilt binary for your platform through an exact-version optional dependency. Keep optional dependencies enabled. Installation works with `--ignore-scripts` and requires no compiler or Go installation.
 

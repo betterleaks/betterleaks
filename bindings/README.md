@@ -2,7 +2,8 @@
 
 Betterleaks can be embedded through a C ABI, a safe Rust wrapper, the
 [Python SDK](python/sdk/README.md) or the [Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
-On macOS, build the Node.js addon locally while [npm publishing is paused](https://github.com/github/advisory-database/issues/12684).
+On macOS, [build the Node.js examples locally](../examples/README.md#nodejs-on-macos).
+We've paused npm publishing for macOS pending [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
 Windows bindings are deferred. The native archive
 contains the Go engine, embedded rules, and Go runtime. Consumers need a platform
 linker but do not need Go or the Betterleaks CLI.

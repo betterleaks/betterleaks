@@ -5,19 +5,22 @@ Run these commands from the repository root. Start with a [Python or Node.js exa
 
 ## Python and Node.js
 
-Choose one language and install its v2 SDK (Python supports macOS and glibc Linux;
-Node.js currently supports glibc Linux on x86-64 and ARM64). Each script stands alone.
+Choose one language and install its v2 SDK. Each script stands alone.
 If a release lacks an API used here, check out the matching release tag or use
 a local SDK build.
 
-**[Python SDK](../bindings/python/sdk/README.md)**
+**[Python SDK](../bindings/python/sdk/README.md)** (macOS and glibc Linux)
 
 ```sh
 python -m pip install betterleaks-sdk
 python examples/python/scan.py
 ```
 
-**[Node.js SDK](../bindings/node/sdk/README.md)**
+**[Node.js SDK](../bindings/node/sdk/README.md)** (glibc Linux 2.35+ on x64 and arm64)
+
+> [!NOTE]
+> On macOS, skip the npm install below and [build the examples locally](#nodejs-on-macos).
+> The Homebrew cask provides the CLI. The Node.js examples need the native SDK addon.
 
 ```sh
 npm install --prefix examples/node --no-save --package-lock=false @betterleaks/sdk
@@ -31,6 +34,38 @@ and line number. To scan a file with the built-in rules, append its path.
 Findings 1
 demo <text> 1
 ```
+
+### Node.js on macOS
+
+We've paused npm publishing for macOS pending
+[our appeal of the malware classifications](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
+To build the addon locally, use macOS 12+ with Xcode Command Line Tools,
+Go 1.26.x and an official Node.js installation with C headers.
+
+Run these commands from the repository root. They put the SDK, addon and
+examples together under `dist/node-examples/` and use the version from the
+native build for both packages. Your existing npm installation stays untouched.
+
+```sh
+npm --prefix bindings/node run build:addon
+platform="darwin-$(node -p 'process.arch')"
+cpu=x86_64
+if [ "$platform" = darwin-arm64 ]; then cpu=aarch64; fi
+manifest="./dist/native/$cpu-apple-darwin/lib/betterleaks-native.json"
+sdk="dist/node-examples/node_modules/@betterleaks/sdk"
+addon="$sdk-$platform"
+mkdir -p "$sdk" "$addon"
+cp bindings/node/sdk/index.* "$sdk/"
+cp "dist/node-addons/betterleaks-$platform.node" "$addon/betterleaks.node"
+node -p 'JSON.stringify({private: true, version: require(process.argv[1]).engine_version})' \
+  "$manifest" > "$sdk/package.json"
+cp "$sdk/package.json" "$addon/"
+cp examples/node/*.mjs dist/node-examples/
+node dist/node-examples/scan.mjs
+```
+
+For the other examples below, replace `examples/node/` with `dist/node-examples/`.
+After editing a script, repeat the last `cp` command to refresh the local copies.
 
 ### Try with sample data
 

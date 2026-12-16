@@ -7,7 +7,8 @@ Try the [runnable examples](https://github.com/betterleaks/betterleaks/tree/main
 ## Try it in a new project
 
 The npm package currently supports glibc Linux 2.35+ on x64 and arm64.
-macOS publishing is [paused](https://github.com/github/advisory-database/issues/12684).
+On macOS, [build the SDK examples locally](https://github.com/betterleaks/betterleaks/tree/main/examples#nodejs-on-macos).
+We've paused npm publishing for macOS pending [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
 
 ```sh
 mkdir secret-scanner
