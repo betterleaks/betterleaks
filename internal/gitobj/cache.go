@@ -11,9 +11,12 @@ type FileSize int64
 // recently, those that are cheap to rebuild for their size go first.
 type ObjectCache struct {
 	MaxSize FileSize
-	mu      sync.Mutex
-	bytes   FileSize
-	clock   float64
+	// EntryOverhead is added to each entry's object size to account for map,
+	// heap, and struct metadata without allocating wrapper objects.
+	EntryOverhead FileSize
+	mu            sync.Mutex
+	bytes         FileSize
+	clock         float64
 	// queue is a binary min-heap on each entry's priority when it was last
 	// placed there. Uses raise priorities without reordering; eviction
 	// requeues an entry whose key has gone stale.
@@ -50,8 +53,12 @@ func (c *ObjectCache) Get(id Hash) (EncodedObject, bool) {
 
 // Put caches o, whose contents would take work to rebuild.
 func (c *ObjectCache) Put(o EncodedObject, work float64) {
-	id, size := o.Hash(), FileSize(o.Size())
-	if size < 0 || size > c.MaxSize {
+	id, rawSize := o.Hash(), FileSize(o.Size())
+	if rawSize < 0 {
+		return
+	}
+	size := rawSize + c.EntryOverhead
+	if size > c.MaxSize {
 		return
 	}
 	c.mu.Lock()

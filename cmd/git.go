@@ -170,11 +170,16 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 		}
 		return nil, err
 	}
+	workers := 0
+	if cmd.Jobs > 0 {
+		workers = min(cmd.Jobs, 16)
+	}
 	return &gogit.Source{
 		RepoPath: repo, URL: url, Token: token,
 		CloneRefs: cmd.CloneRefs, CloneAllRefs: cmd.CloneAllRefs,
 		Revision: cmd.Revision, Commits: commits, MaxCount: cmd.MaxCommits,
 		Since: since, Until: until, Author: cmd.Author, Committer: cmd.Committer,
+		Workers:      workers,
 		MaxBlobBytes: int64(cmd.GitMaxBlobMiB) << 20, Include: cmd.Include, Exclude: cmd.Exclude,
 		AllowExternalObjects: cmd.AllowExternal, Platform: platform, MaxArchiveDepth: cmd.MaxArchiveDepth,
 		BuiltinArchiveFormats: true,

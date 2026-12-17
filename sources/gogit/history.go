@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -23,6 +24,7 @@ type history struct {
 	seen        map[gitobj.Hash]struct{}
 	frontier    commitHeap
 	sequence    uint64
+	excluded    *gitobj.Commit
 	skipParents bool
 }
 
@@ -86,14 +88,20 @@ func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 		if to == "" {
 			to = "HEAD"
 		}
-		id, err := r.ResolveRevision(gitobj.Revision(from))
+		fromID, err := r.ResolveRevision(gitobj.Revision(from))
 		if err != nil {
 			return nil, fmt.Errorf("resolve revision %q: %w", from, err)
 		}
-		if err := h.exclude(ctx, *id); err != nil {
+		fromCommit, err := h.peel(ctx, *fromID)
+		if err != nil {
 			return nil, err
 		}
-		revision = to
+		toID, err := r.ResolveRevision(gitobj.Revision(to))
+		if err != nil {
+			return nil, fmt.Errorf("resolve revision %q: %w", to, err)
+		}
+		h.excluded = fromCommit
+		return h, h.tip(ctx, *toID)
 	}
 	id, err := r.ResolveRevision(gitobj.Revision(revision))
 	if err != nil {
@@ -161,30 +169,151 @@ func (h *history) tip(ctx context.Context, id gitobj.Hash) error {
 	return nil
 }
 
-// exclude marks everything reachable from id as visited, so the walk never
-// reaches it.
-func (h *history) exclude(ctx context.Context, id gitobj.Hash) error {
-	c, err := h.peel(ctx, id)
-	if err != nil || c == nil {
-		return err
+// rangeClockSlop matches Git's revision.c SLOP heuristic: after all queued
+// interesting commits have been popped or painted uninteresting, keep advancing
+// uninteresting commits for a few extra pops so minor committer-date clock skew
+// still paints shared ancestors before emitting results.
+const rangeClockSlop = 5
+
+// limitRange computes the commits reachable from the queued roots and not
+// reachable from excluded using Git's painted committer-time priority queue,
+// avoiding an eager walk of all ancestors of excluded to the repository root.
+func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error {
+	roots := h.frontier
+	h.frontier = nil
+	h.seen = nil
+	h.skipParents = true
+	if len(roots) == 0 {
+		return nil
 	}
-	pending := []gitobj.Hash{c.Hash}
-	for len(pending) > 0 {
+
+	const (
+		seenBit          uint8 = 1 << iota
+		uninterestingBit       // reachable from excluded
+		inQueueBit             // currently present in queue
+	)
+	flags := make(map[gitobj.Hash]uint8, len(roots)+16)
+	keptParents := make(map[gitobj.Hash][]gitobj.Hash, 16)
+	queue := make(commitHeap, 0, len(roots)+1)
+	var kept []commitPosition
+
+	flags[excluded.Hash] = seenBit | uninterestingBit | inQueueBit
+	queue = append(queue, commitPosition{excluded.Hash, excluded.Committer.When.Unix(), h.sequence})
+	h.sequence++
+
+	interestingInQueue := 0
+	for _, r := range roots {
+		if r.id == excluded.Hash {
+			continue
+		}
+		flags[r.id] = seenBit | inQueueBit
+		queue = append(queue, r)
+		interestingInQueue++
+	}
+	if interestingInQueue == 0 {
+		return nil
+	}
+	heap.Init(&queue)
+
+	keptInteresting := 0
+	markUninteresting := func(root gitobj.Hash) {
+		if flags[root]&seenBit == 0 || flags[root]&uninterestingBit != 0 {
+			return
+		}
+		stack := []gitobj.Hash{root}
+		for len(stack) > 0 {
+			id := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			f := flags[id]
+			if f&seenBit == 0 || f&uninterestingBit != 0 {
+				continue
+			}
+			flags[id] = f | uninterestingBit
+			if f&inQueueBit != 0 {
+				interestingInQueue--
+			} else {
+				keptInteresting--
+				parents := keptParents[id]
+				delete(keptParents, id)
+				stack = append(stack, parents...)
+			}
+		}
+	}
+
+	slop := rangeClockSlop
+	minInterestingWhen := int64(math.MaxInt64)
+	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		id := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if _, ok := h.seen[id]; ok {
-			continue
+		if interestingInQueue == 0 {
+			if keptInteresting == 0 {
+				break
+			}
+			if queue[0].when >= minInterestingWhen {
+				slop = rangeClockSlop
+			} else {
+				if slop == 0 {
+					break
+				}
+				slop--
+			}
+		} else {
+			slop = rangeClockSlop
 		}
-		h.seen[id] = struct{}{}
-		c, err := h.r.CommitObject(id)
+		p := heap.Pop(&queue).(commitPosition)
+		flags[p.id] &^= inQueueBit
+		uninteresting := flags[p.id]&uninterestingBit != 0
+		if !uninteresting {
+			interestingInQueue--
+			keptInteresting++
+			kept = append(kept, p)
+			if p.when < minInterestingWhen {
+				minInterestingWhen = p.when
+			}
+		}
+		c, err := h.r.CommitObject(p.id)
 		if err != nil {
-			return fmt.Errorf("excluded commit %s: %w", id, err)
+			if uninteresting {
+				return fmt.Errorf("excluded commit %s: %w", p.id, err)
+			}
+			return err
 		}
-		pending = append(pending, h.store.parents(c)...)
+		parents := h.store.parents(c)
+		if !uninteresting {
+			keptParents[p.id] = parents
+		}
+		for _, pid := range parents {
+			if uninteresting {
+				markUninteresting(pid)
+			}
+			if flags[pid]&seenBit != 0 {
+				continue
+			}
+			parent, err := h.r.CommitObject(pid)
+			if err != nil {
+				if uninteresting {
+					return fmt.Errorf("excluded commit %s: %w", pid, err)
+				}
+				return fmt.Errorf("parent %s of %s: %w", pid, p.id, err)
+			}
+			if uninteresting {
+				flags[pid] = seenBit | uninterestingBit | inQueueBit
+			} else {
+				flags[pid] = seenBit | inQueueBit
+				interestingInQueue++
+			}
+			heap.Push(&queue, commitPosition{pid, parent.Committer.When.Unix(), h.sequence})
+			h.sequence++
+		}
 	}
+
+	for _, p := range kept {
+		if flags[p.id]&uninterestingBit == 0 {
+			h.frontier = append(h.frontier, p)
+		}
+	}
+	heap.Init(&h.frontier)
 	return nil
 }
 
@@ -224,6 +353,13 @@ func (h *history) enqueue(c *gitobj.Commit) {
 func (h *history) next(ctx context.Context) (*gitobj.Commit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if h.excluded != nil {
+		excluded := h.excluded
+		h.excluded = nil
+		if err := h.limitRange(ctx, excluded); err != nil {
+			return nil, err
+		}
 	}
 	if len(h.frontier) == 0 {
 		return nil, io.EOF
