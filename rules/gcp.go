@@ -102,16 +102,19 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "gcp-api-key",
-	Confidence:   "high",
-	Description:  "Uncovered a GCP API key, which could lead to unauthorized access to Google Cloud services and data breaches.",
-	Regex:        rulebuilder.Token(`AIza[\w-]{35}`),
+	ID:          "gcp-api-key",
+	Confidence:  "high",
+	Description: "Uncovered a GCP API key, which could lead to unauthorized access to Google Cloud services and data breaches.",
+	// rulebuilder.Token's closers plus "<", which ends the key in
+	// <string>AIza...</string> in an iOS GoogleService-Info.plist.
+	Regex:        `\b(AIza[\w-]{35})(?:\\?['"\x60]|[\s;)<]|\\[nr]|$)`,
 	Keywords:     []string{"aiza"},
 	ValidateExpr: gcpAPIKeyValidationExpr,
 	FilterExpr:   "entropy(finding[\"secret\"]) <= 4.0\n|| matchesAny(finding[\"secret\"], [\n  `AIzaSyabcdefghijklmnopqrstuvwxyz1234567`,\n  `AIzaSyAnLA7NfeLquW1tJFpx_eQCxoX-oo6YyIs`,\n  `AIzaSyCkEhVjf3pduRDt6d1yKOMitrUEke8agEM`,\n  `AIzaSyDMAScliyLx7F0NPDEJi1QmyCgHIAODrlU`,\n  `AIzaSyD3asb-2pEZVqMkmL6M9N6nHZRR_znhrh0`,\n  `AIzayDNSXIbFmlXbIE6mCzDLQAqITYefhixbX4A`,\n  `AIzaSyAdOS2zB6NCsk1pCdZ4-P6GBdi_UUPwX7c`,\n  `AIzaSyASWm6HmTMdYWpgMnjRBjxcQ9CKctWmLd4`,\n  `AIzaSyANUvH9H9BsUccjsu2pCmEkOPjjaXeDQgY`,\n  `AIzaSyA5_iVawFQ8ABuTZNUdcwERLJv_a_p4wtM`,\n  `AIzaSyA4UrcGxgwQFTfaI3no3t7Lt1sjmdnP5sQ`,\n  `AIzaSyDSb51JiIcB6OJpwwMicseKRhhrOq1cS7g`,\n  `AIzaSyBF2RrAIm4a0mO64EShQfqfd2AFnzAvvuU`,\n  `AIzaSyBcE-OOIbhjyR83gm4r2MFCu4MJmprNXsw`,\n  `AIzaSyB8qGxt4ec15vitgn44duC5ucxaOi4FmqE`,\n  `AIzaSyA8vmApnrHNFE0bApF4hoZ11srVL_n0nvY`\n])",
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gcpToken = "AIzaWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"`, "AIzaWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"),
 		rulebuilder.Match("bare secret", "AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-", "AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-"),
+		rulebuilder.Match("GoogleService-Info.plist", "<key>API_KEY</key>\n<string>AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-</string>", "AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-"),
 		rulebuilder.NoMatch("text boundary start", "GWw4hjABFzZCGiRpmlDyDdo87Jn9BN9THUA47muVRNunLxsa82tMAdvmrhOqNkRKiYMEAFbTJAIzaTesb6Tscfcni8vIpWZqNCXFDFslJtVSvFDq"),
 		rulebuilder.NoMatch("text boundary end", "AIzaTesb6Tscfcni8vIpWZqNCXFDFslJtVSvFDqabcd123"),
 		rulebuilder.NoMatch("not enough entropy", `apiKey: "AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`),
