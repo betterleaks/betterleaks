@@ -26,6 +26,9 @@ func (s *DeltaChain) Reset(base string) {
 	s.raw, s.size = base, len(base)
 }
 
+// Size returns the byte length of the current version in the chain.
+func (s *DeltaChain) Size() int { return s.size }
+
 // Text returns the materialized version when available. Passing true to
 // Apply guarantees that this method returns the complete new contents.
 func (s *DeltaChain) Text() (string, bool) { return s.raw, len(s.pieces) == 0 }
@@ -37,7 +40,7 @@ func (s *DeltaChain) Apply(ctx context.Context, delta string, limit int64, mater
 	if err != nil {
 		return err
 	}
-	if !materialize && s.size >= 256<<10 && len(delta) <= 64<<10 {
+	if !materialize && s.size >= 64<<10 && len(delta) <= 64<<10 {
 		err := s.applyPieces(ctx, p)
 		switch {
 		case err == nil:
@@ -57,6 +60,43 @@ func (s *DeltaChain) Apply(ctx context.Context, delta string, limit int64, mater
 }
 
 var errFragmented = errors.New("too many Git delta spans")
+var errSniffDone = errors.New("delta prefix sniff complete")
+
+// SniffPrefix parses delta against the current chain state and copies up to
+// len(dst) leading bytes of the reconstructed target into dst without
+// materializing the full target object.
+func (s *DeltaChain) SniffPrefix(ctx context.Context, delta string, limit int64, dst []byte) (int, int, error) {
+	p, err := parseDelta(s.size, delta, limit)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(dst) == 0 || p.target == 0 {
+		return p.target, 0, nil
+	}
+	source := s.pieces
+	if len(source) == 0 {
+		source = []deltaPiece{{end: s.size, text: s.raw}}
+	}
+	n := 0
+	write := func(text string) error {
+		copied := copy(dst[n:], text)
+		n += copied
+		if n >= len(dst) {
+			return errSniffDone
+		}
+		return nil
+	}
+	err = p.walk(ctx, func(offset, count int, literal string) error {
+		if literal != "" {
+			return write(literal)
+		}
+		return visitRange(source, offset, count, write)
+	})
+	if errors.Is(err, errSniffDone) {
+		err = nil
+	}
+	return p.target, n, err
+}
 
 // applyPieces leaves the previous version intact when a fragmented delta
 // exceeds the metadata budget. Apply can then copy from the original pieces.

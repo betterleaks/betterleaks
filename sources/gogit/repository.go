@@ -76,12 +76,7 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	budget := s.CacheMiB
-	if budget == 0 {
-		budget = 512
-	}
-	objects := newObjectCache(gitobj.FileSize(budget) << 20)
-	reader := &objectStorage{fs: fs, objects: objects, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow}
+	reader := &objectStorage{fs: fs, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow, largeSem: make(chan struct{}, 2), hugeSem: make(chan struct{}, 1)}
 	if err := reader.loadConfig(); err != nil {
 		return nil, nil, err
 	}
@@ -98,6 +93,19 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 		reader.closePacks()
 		return nil, nil, err
 	}
+	budget := s.CacheMiB
+	if budget == 0 {
+		var totalPackBytes int64
+		for _, p := range reader.packs {
+			totalPackBytes += p.end
+		}
+		if totalPackBytes > 0 && totalPackBytes <= 24<<20 {
+			budget = 24
+		} else {
+			budget = 64
+		}
+	}
+	reader.objects = newObjectCache(gitobj.FileSize(budget) << 20)
 	return &repository{Storer: reader}, reader.closePacks, nil
 }
 
@@ -143,10 +151,11 @@ func readLimited(fs billy.Filesystem, path string, limit int64) (string, error) 
 	return string(data), nil
 }
 
-// Read-only mappings remove random pack/index read syscalls. Resident mapped
-// pages count toward RSS separately from the bounded object caches; the OS can
-// reclaim clean pages. This wrapper preserves upstream's commondir/alternate
-// routing and forbids repository mutations.
+// Read-only mappings remove random index read syscalls on compact .idx/.rev
+// files. Packfiles (.pack) are read via pread into pooled buffers so their
+// multi-hundred-MiB contents stay in the OS page cache rather than charging
+// process RSS. This wrapper preserves upstream's commondir/alternate routing
+// and forbids repository mutations.
 type readOnlyFS struct {
 	billy.Filesystem
 	objectRoot string
@@ -154,11 +163,35 @@ type readOnlyFS struct {
 }
 
 func (f readOnlyFS) Open(path string) (billy.File, error) {
+	return f.openWithOptions(path, true, false)
+}
+
+func (f readOnlyFS) openPack(path string, pooled, mmap bool) (billy.File, error) {
+	return f.openWithOptions(path, pooled, mmap)
+}
+
+func (f readOnlyFS) openWithOptions(path string, usePool, mmapPack bool) (billy.File, error) {
 	fs := f.Filesystem
-	if strings.HasPrefix(filepath.ToSlash(path), "objects/pack/") && (strings.HasSuffix(path, ".idx") || strings.HasSuffix(path, ".rev") || strings.HasSuffix(path, ".pack")) {
-		fs = gitfs.New(f.objectRoot, gitfs.WithMmap(), gitfs.WithFilePool(f.pool))
-		if _, alternate := f.Filesystem.(objectDirectoryFS); alternate {
-			path = objectPath(path)
+	slash := filepath.ToSlash(path)
+	if strings.HasPrefix(slash, "objects/pack/") {
+		switch {
+		case strings.HasSuffix(slash, ".idx") || strings.HasSuffix(slash, ".rev"):
+			fs = gitfs.New(f.objectRoot, gitfs.WithMmap(), gitfs.WithFilePool(f.pool))
+			if _, alternate := f.Filesystem.(objectDirectoryFS); alternate {
+				path = objectPath(path)
+			}
+		case strings.HasSuffix(slash, ".pack"):
+			var opts []gitfs.Option
+			if mmapPack {
+				opts = append(opts, gitfs.WithMmap())
+			}
+			if usePool && f.pool != nil {
+				opts = append(opts, gitfs.WithFilePool(f.pool))
+			}
+			fs = gitfs.New(f.objectRoot, opts...)
+			if _, alternate := f.Filesystem.(objectDirectoryFS); alternate {
+				path = objectPath(path)
+			}
 		}
 	}
 	// gitfs opens through os.Root, so symlinks cannot leave the repository. A FIFO

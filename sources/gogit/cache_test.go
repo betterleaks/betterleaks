@@ -151,7 +151,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	key := patchKey{from.id, to.id}
 	failed := errors.New("callback failed")
 	yieldError := func(sources.Fragment, error) error { return failed }
-	require.ErrorIs(t, w.change(t.Context(), change, nil, yieldError), failed)
+	require.ErrorIs(t, w.change(t.Context(), change, nil, false, yieldError), failed)
 	_, ok := w.patches.get(key)
 	require.False(t, ok, "failed emission must not populate the cache")
 	var got []sources.Fragment
@@ -162,7 +162,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 			got = append(got, fragment)
 			return nil
 		}
-		require.NoError(t, w.change(t.Context(), change, attrs, yield))
+		require.NoError(t, w.change(t.Context(), change, attrs, false, yield))
 		// The second invocation must use only cached additions and the new
 		// callback, without reading an object or retaining the old attributes.
 		w.store = nil
@@ -174,10 +174,10 @@ func TestCachedPatchCallbacks(t *testing.T) {
 		require.Equal(t, commit, got[i].Attr(sources.AttrGitSHA))
 		require.Equal(t, commit+".txt", got[i].Attr(sources.AttrPath))
 	}
-	require.ErrorIs(t, w.change(t.Context(), change, nil, yieldError), failed)
+	require.ErrorIs(t, w.change(t.Context(), change, nil, false, yieldError), failed)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, w.change(ctx, change, nil, yieldError), context.Canceled)
+	require.ErrorIs(t, w.change(ctx, change, nil, false, yieldError), context.Canceled)
 }
 
 func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
@@ -205,7 +205,7 @@ func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
 			got = append(got, f)
 			return nil
 		}
-		require.NoError(t, w.change(t.Context(), change, attrs, yield))
+		require.NoError(t, w.change(t.Context(), change, attrs, false, yield))
 		require.Len(t, got, 1)
 		require.Equal(t, content, got[0].Raw)
 		require.Equal(t, commit, got[0].Attr(sources.AttrGitSHA))
@@ -235,7 +235,7 @@ func TestArchiveIdentifiedByContent(t *testing.T) {
 			got = append(got, f)
 			return nil
 		}
-		require.NoError(t, w.change(t.Context(), &gitobj.Change{To: entry}, map[string]string{sources.AttrPath: "bundle.jar"}, yield))
+		require.NoError(t, w.change(t.Context(), &gitobj.Change{To: entry}, map[string]string{sources.AttrPath: "bundle.jar"}, false, yield))
 		if depth == 0 {
 			require.Empty(t, got)
 			continue
@@ -248,11 +248,22 @@ func TestArchiveIdentifiedByContent(t *testing.T) {
 
 func TestSmallGitObjectsSurviveLargeBlobEvictions(t *testing.T) {
 	cache := newObjectCache(16 << 20)
+	defer cache.Close()
 	seed := &storedObject{id: gitobj.NewHash(strings.Repeat("1", 40)), kind: gitobj.TreeObject, raw: "tree"}
 	cache.Put(seed)
-	raw := strings.Repeat("x", 1<<20)
+	// Generate incompressible bytes so large objects actually fill and evict
+	// the large shards despite S2 compression.
+	rawBytes := make([]byte, 1<<20)
+	var x uint64 = 0x9e3779b97f4a7c15
+	for i := range rawBytes {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		rawBytes[i] = byte(x)
+	}
+	raw := string(rawBytes)
 	var first, last *storedObject
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 32; i++ {
 		last = &storedObject{id: gitobj.NewHash(fmt.Sprintf("%040x", i+1)), kind: gitobj.BlobObject, raw: raw}
 		cache.Put(last)
 		if i == 0 {
@@ -261,11 +272,12 @@ func TestSmallGitObjectsSurviveLargeBlobEvictions(t *testing.T) {
 	}
 	_, ok := cache.Get(first.id)
 	require.False(t, ok)
-	for _, want := range []*storedObject{seed, last} {
-		got, ok := cache.Get(want.id)
-		require.True(t, ok)
-		require.Same(t, want, got)
-	}
+	gotSeed, ok := cache.Get(seed.id)
+	require.True(t, ok)
+	require.Same(t, seed, gotSeed)
+	gotLast, ok := cache.Get(last.id)
+	require.True(t, ok)
+	require.Equal(t, last.raw, gotLast.(*storedObject).raw)
 	cache.Clear()
 	for _, id := range []gitobj.Hash{seed.id, last.id} {
 		_, ok := cache.Get(id)

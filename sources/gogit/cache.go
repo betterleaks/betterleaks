@@ -10,40 +10,48 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 )
 
-// Keep frequently accessed small objects in independent shards. Large blob
-// chains share the rest of the budget, and cannot displace the metadata needed
-// to traverse the same commits. Each tier favors objects that took the most
-// work to reconstruct for their size, such as the deep ends of delta chains.
+// Keep small objects (trees, small blobs) in 16 dedicated shards so large blobs
+// cannot flush directory trees, and spread larger blobs across 4 GDS shards to
+// reduce lock contention while strictly capping single-object size so multi-MB
+// files cannot evict active delta bases.
 type objectCache struct {
-	large [4]*gitobj.ObjectCache
-	small [16]*gitobj.ObjectCache
+	large        [4]*gitobj.ObjectCache
+	single       *gitobj.ObjectCache // fallback for tiny (<16 MiB) explicit budgets
+	small        [16]*gitobj.ObjectCache
+	maxLargeItem int64
 }
+
+const (
+	smallObjectMaxBytes = 8 << 10
+	// cacheEntryOverhead accounts for cacheEntry, map slot, and heap queue
+	// metadata so live Go heap stays proportional to the configured budget.
+	cacheEntryOverhead = 160
+	maxCachedObject    = 4 << 20
+)
 
 func newObjectCache(budget gitobj.FileSize) *objectCache {
 	c := new(objectCache)
 	if budget >= 16<<20 {
-		shardSize := budget / 4 / gitobj.FileSize(len(c.small))
+		smallBudget := min(budget*3/8, 24<<20)
+		smallShard := smallBudget / gitobj.FileSize(len(c.small))
 		for i := range c.small {
-			c.small[i] = gitobj.NewObjectCache(shardSize)
+			sh := gitobj.NewObjectCache(smallShard)
+			sh.EntryOverhead = cacheEntryOverhead
+			c.small[i] = sh
 		}
-		budget -= shardSize * gitobj.FileSize(len(c.small))
-	}
-	if budget >= 256<<20 {
-		shardSize := budget / gitobj.FileSize(len(c.large))
-		for i := range c.large {
-			c.large[i] = gitobj.NewObjectCache(shardSize)
-		}
-	} else {
-		c.large[0] = gitobj.NewObjectCache(budget)
-	}
-	return c
-}
+		budget -= smallShard * gitobj.FileSize(len(c.small))
 
-func (c *objectCache) largeShard(id gitobj.Hash) *gitobj.ObjectCache {
-	if c.large[1] == nil {
-		return c.large[0]
+		largeShard := budget / gitobj.FileSize(len(c.large))
+		for i := range c.large {
+			sh := gitobj.NewObjectCache(largeShard)
+			sh.EntryOverhead = cacheEntryOverhead
+			c.large[i] = sh
+		}
+		c.maxLargeItem = min(int64(largeShard)/2, maxCachedObject)
+		return c
 	}
-	return c.large[int(id.Bytes()[1])%len(c.large)]
+	c.single = gitobj.NewObjectCache(budget)
+	return c
 }
 
 func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
@@ -52,19 +60,38 @@ func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
 			return o, true
 		}
 	}
-	return c.largeShard(id).Get(id)
+	if shard := c.large[int(id.Bytes()[1])%len(c.large)]; shard != nil {
+		if o, ok := shard.Get(id); ok {
+			return o, true
+		}
+		return nil, false
+	}
+	if c.single != nil {
+		return c.single.Get(id)
+	}
+	return nil, false
 }
 
 func (c *objectCache) Put(o gitobj.EncodedObject) {
-	work := inflateWork * float64(o.Size())
-	if s, ok := o.(*storedObject); ok && s.work > 0 {
-		work = s.work
+	id := o.Hash()
+	size := o.Size()
+	work := inflateWork * float64(size)
+	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
+		work = stored.work
 	}
-	if o.Size() < 32<<10 && c.small[0] != nil {
-		c.small[int(o.Hash().Bytes()[0])%len(c.small)].Put(o, work)
+	if size < smallObjectMaxBytes && c.small[0] != nil {
+		c.small[int(id.Bytes()[0])%len(c.small)].Put(o, work)
 		return
 	}
-	c.largeShard(o.Hash()).Put(o, work)
+	if c.large[0] != nil {
+		if size <= c.maxLargeItem {
+			c.large[int(id.Bytes()[1])%len(c.large)].Put(o, work)
+		}
+		return
+	}
+	if c.single != nil {
+		c.single.Put(o, work)
+	}
 }
 
 // Reconstruction work is counted in bytes copied. Inflating costs about
@@ -82,6 +109,16 @@ func (c *objectCache) Clear() {
 			l.Clear()
 		}
 	}
+	if c.single != nil {
+		c.single.Clear()
+	}
+}
+
+func (c *objectCache) Close() {
+	if c == nil {
+		return
+	}
+	c.Clear()
 }
 
 // Merge commits and branch histories often compare the same pair of blobs.
@@ -109,7 +146,7 @@ type cachedPatch struct {
 }
 
 const (
-	patchCacheBudget = 32 << 20
+	patchCacheBudget = 4 << 20
 	maxCachedPatch   = 256 << 10
 	patchOverhead    = 384 // Key copies, map slots, list node and cachedPatch.
 )

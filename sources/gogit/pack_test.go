@@ -2,12 +2,15 @@
 package gogit
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/zlib"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -236,4 +239,68 @@ func FuzzApplyDelta(f *testing.F) {
 		require.NoError(t, err)
 		require.Equal(t, string(want), got)
 	})
+}
+
+func TestEarlyBinaryBlobSkipAndArchiveParity(t *testing.T) {
+	repo := t.TempDir()
+	gitFixture(t, repo, "init", "-q", "-b", "main")
+	gitFixture(t, repo, "config", "user.name", "Binary Test")
+	gitFixture(t, repo, "config", "user.email", "binary@example.test")
+
+	// Commit 1: >1 MiB binary non-archive blob + >64 KiB binary archive with a secret.
+	binBase := append([]byte("\x7fELF\x00binary-header"), bytes.Repeat([]byte("A"), 1<<20+8192)...)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "app.bin"), binBase, 0600))
+
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	w, err := zw.Create("pad.txt")
+	require.NoError(t, err)
+	_, err = w.Write([]byte("SECRET_IN_PACKED_ZIP\n"))
+	require.NoError(t, err)
+	// Write a >64 KiB zip entry stored uncompressed so the packed zip blob is >64 KiB.
+	fh := &zip.FileHeader{Name: "big.txt", Method: zip.Store}
+	w2, err := zw.CreateHeader(fh)
+	require.NoError(t, err)
+	_, err = w2.Write(bytes.Repeat([]byte("p"), 80<<10))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "bundle.zip"), archive.Bytes(), 0600))
+
+	gitFixture(t, repo, "add", ".")
+	gitFixture(t, repo, "commit", "-qm", "add binary and archive")
+
+	// Commit 2: small modification to app.bin so Git packs one version as a >1 MiB delta.
+	binNext := bytes.Clone(binBase)
+	copy(binNext[len(binNext)-16:], "UPDATED_TRAILING")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "app.bin"), binNext, 0600))
+	gitFixture(t, repo, "add", "app.bin")
+	gitFixture(t, repo, "commit", "-qm", "delta binary")
+
+	// Commit 3: replace app.bin header NUL byte with text so a deltified binary base
+	// transitioning to a text blob must NOT be falsely skipped.
+	textConverted := bytes.Clone(binNext)
+	copy(textConverted[:20], "TEXT_SECRET_DELTA___")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "app.bin"), textConverted, 0600))
+	gitFixture(t, repo, "add", "app.bin")
+	gitFixture(t, repo, "commit", "-qm", "binary to text delta")
+
+	gitFixture(t, repo, "repack", "-adf", "--window=10", "--depth=10")
+
+	fs := collect(t, &Source{
+		RepoPath:              repo,
+		MaxArchiveDepth:       2,
+		BuiltinArchiveFormats: true,
+	})
+	var foundZipSecret, foundConvertedText bool
+	for _, f := range fs {
+		if strings.Contains(f.Raw, "SECRET_IN_PACKED_ZIP") {
+			foundZipSecret = true
+		}
+		if strings.Contains(f.Raw, "TEXT_SECRET_DELTA___") {
+			foundConvertedText = true
+		}
+		require.NotContains(t, f.Raw, "\x7fELF\x00binary-header", "binary non-archive blob should be skipped")
+	}
+	require.True(t, foundZipSecret, "large packed binary archive must still be extracted")
+	require.True(t, foundConvertedText, "delta converting binary base to text must still be scanned")
 }
