@@ -8606,12 +8606,53 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "octopus-deploy-api-key"
 description = "Discovered a potential Octopus Deploy API key, risking application deployments and operational security."
-regex = '''\b(API-[A-Z0-9]{26})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(API-(?:[A-Z0-9]{26}|[A-Z0-9]{30}|[A-Z0-9]{31}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
 keywords = ["api-"]
+validate = '''
+!matchesAny((components["octopus-deploy-api-key-identifier"]?.secret ?? ""), ["^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"]) ? {"result": "needs_validation", "reason": "validation needs the octopus-deploy-api-key-identifier value set beside the key"} : (
+let r = http.get("https://" + (components["octopus-deploy-api-key-identifier"]?.secret ?? "") + ".octopus.app/api/users/me", {"X-Octopus-ApiKey": finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["Id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["Username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["DisplayName"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["EmailAddress"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
+components = [
+    { id = "octopus-deploy-api-key-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# octopus-deploy-api-key-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "octopus-deploy-api-key-identifier"
+description = "Resource hostname under octopus.app."
+regex = '''\b(?i:https://)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?i:\.octopus\.app)(?:[/?#\s'";)]|$)'''
+confidence = "high"
+keywords = ["octopus.app"]
+skipReport = true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # okta-access-token
