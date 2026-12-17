@@ -15,6 +15,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"golang.org/x/sync/semaphore"
 )
 
 // objectStorage reads immutable repository objects through the scanner's
@@ -41,8 +42,7 @@ type objectStorage struct {
 	packs    []*objectPack
 	disk     *diskObjectCache
 	shallow  map[gitobj.Hash]struct{}
-	largeSem chan struct{}
-	hugeSem  chan struct{}
+	largeSem *semaphore.Weighted
 }
 
 const (
@@ -58,30 +58,6 @@ type binarySkipPolicy struct {
 	maxBlobBytes int64
 	checkArchive bool
 	enabled      bool
-}
-
-func (s *objectStorage) acquireLarge() (func(), error) {
-	if s.largeSem == nil {
-		return func() {}, nil
-	}
-	select {
-	case s.largeSem <- struct{}{}:
-		return func() { <-s.largeSem }, nil
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
-	}
-}
-
-func (s *objectStorage) acquireHuge() (func(), error) {
-	if s.hugeSem == nil {
-		return func() {}, nil
-	}
-	select {
-	case s.hugeSem <- struct{}{}:
-		return func() { <-s.hugeSem }, nil
-	case <-s.ctx.Done():
-		return nil, s.ctx.Err()
-	}
 }
 
 func (s *objectStorage) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
@@ -110,57 +86,6 @@ func (s *objectStorage) EncodedObjectUncached(kind gitobj.ObjectType, id gitobj.
 	return o, nil
 }
 
-func isBinaryText(raw string) bool {
-	return strings.IndexByte(raw[:min(len(raw), binarySniffBytes)], 0) >= 0
-}
-
-func (s *objectStorage) readBlobForScan(id gitobj.Hash, path string, maxBlobBytes int64, checkArchive, allowEarlySkip bool) (string, bool, error) {
-	if err := s.ctx.Err(); err != nil {
-		return "", false, err
-	}
-	if o := s.cached(id); o != nil {
-		if o.kind != gitobj.BlobObject {
-			return "", false, gitobj.ErrObjectNotFound
-		}
-		if o.Size() > maxBlobBytes {
-			return "", false, limitf("blob %s size %d exceeds limit %d", id, o.Size(), maxBlobBytes)
-		}
-		return o.raw, isBinaryText(o.raw), nil
-	}
-	if allowEarlySkip && len(s.packs) > 0 {
-		p, offset, err := s.locate(id)
-		if err != nil {
-			return "", false, err
-		}
-		if p != nil {
-			raw, binary, handled, err := s.tryReadPackedBlobForScan(p, offset, id, path, maxBlobBytes, checkArchive)
-			if err != nil || handled {
-				return raw, binary, err
-			}
-		}
-	}
-	skip := binarySkipPolicy{
-		path:         path,
-		maxBlobBytes: maxBlobBytes,
-		checkArchive: checkArchive,
-		enabled:      allowEarlySkip,
-	}
-	obj, err := s.readWithOptions(id, true, skip)
-	if errors.Is(err, errSkippedBinary) {
-		return "", true, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	if obj.kind != gitobj.BlobObject {
-		return "", false, gitobj.ErrObjectNotFound
-	}
-	if obj.Size() > maxBlobBytes {
-		return "", false, limitf("blob %s size %d exceeds limit %d", id, obj.Size(), maxBlobBytes)
-	}
-	return obj.raw, isBinaryText(obj.raw), nil
-}
-
 // ObjectType follows pack delta bases using only record headers. Revision
 // disambiguation must not decompress unrelated blobs or apply their size limit
 // just to decide whether they can name a commit.
@@ -187,7 +112,7 @@ func (s *objectStorage) ObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
 		if offset < 12 || offset >= pack.end {
 			return gitobj.AnyObject, errors.New("git pack offset out of bounds")
 		}
-		header, _, err := input.readHeader(pack, offset, math.MaxInt64)
+		header, err := input.readHeader(pack, offset, math.MaxInt64)
 		if err != nil {
 			return gitobj.AnyObject, err
 		}
@@ -256,55 +181,66 @@ func (s *objectStorage) read(id gitobj.Hash) (*storedObject, error) {
 	return s.readWithOptions(id, true, noSkip)
 }
 
+func (s *objectStorage) canReuseLoad(load *objectLoad, skip binarySkipPolicy) bool {
+	if errors.Is(load.err, errSkippedBinary) {
+		return skip.enabled && (!skip.checkArchive || (load.skip.checkArchive && load.skip.path == skip.path))
+	}
+	if isLimit(load.err) && load.skip.enabled && load.skip.maxBlobBytes > 0 && load.skip.maxBlobBytes < s.limit {
+		return skip.enabled && skip.maxBlobBytes > 0 && skip.maxBlobBytes <= load.skip.maxBlobBytes
+	}
+	return true
+}
+
 func (s *objectStorage) readWithOptions(id gitobj.Hash, cacheLeaf bool, skip binarySkipPolicy) (*storedObject, error) {
-	if err := s.ctx.Err(); err != nil {
-		return nil, err
-	}
-	if o := s.cached(id); o != nil {
-		return o, nil
-	}
-	// Neighboring commits often request the same tree or blob concurrently.
-	// Later requests wait for the first one; other objects load in parallel.
-	// Only top-level reads join a load; delta-base walks never nest one.
 	shard := &s.loads[id.Bytes()[0]]
-	shard.mu.Lock()
-	if load := shard.pending[id]; load != nil {
-		if load.done == nil {
-			load.done = make(chan struct{})
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
 		}
-		done := load.done
-		shard.mu.Unlock()
-		select {
-		case <-done:
-			if errors.Is(load.err, errSkippedBinary) && (!skip.enabled || skip.checkArchive) {
-				// Another caller skipped a binary blob under a different policy; load directly.
-				return s.load(id, cacheLeaf, skip)
-			}
-			return load.obj, load.err
-		case <-s.ctx.Done():
-			return nil, s.ctx.Err()
+		if o := s.cached(id); o != nil {
+			return o, nil
 		}
-	}
-	if o := s.cached(id); o != nil {
-		shard.mu.Unlock()
-		return o, nil
-	}
-	load := new(objectLoad)
-	if shard.pending == nil {
-		shard.pending = make(map[gitobj.Hash]*objectLoad)
-	}
-	shard.pending[id] = load
-	shard.mu.Unlock()
-	defer func() {
+		// Neighboring commits often request the same tree or blob concurrently.
+		// Later requests wait for the first one; other objects load in parallel.
+		// Only top-level reads join a load; delta-base walks never nest one.
 		shard.mu.Lock()
-		delete(shard.pending, id)
-		if load.done != nil {
-			close(load.done)
+		if load := shard.pending[id]; load != nil {
+			if load.done == nil {
+				load.done = make(chan struct{})
+			}
+			done := load.done
+			shard.mu.Unlock()
+			select {
+			case <-done:
+				if s.canReuseLoad(load, skip) {
+					return load.obj, load.err
+				}
+				continue
+			case <-s.ctx.Done():
+				return nil, s.ctx.Err()
+			}
 		}
+		if o := s.cached(id); o != nil {
+			shard.mu.Unlock()
+			return o, nil
+		}
+		load := &objectLoad{skip: skip} //nolint:exhaustruct // done, obj, and err are populated lazily or on completion.
+		if shard.pending == nil {
+			shard.pending = make(map[gitobj.Hash]*objectLoad)
+		}
+		shard.pending[id] = load
 		shard.mu.Unlock()
-	}()
-	load.obj, load.err = s.load(id, cacheLeaf, skip)
-	return load.obj, load.err
+		defer func() {
+			shard.mu.Lock()
+			delete(shard.pending, id)
+			if load.done != nil {
+				close(load.done)
+			}
+			shard.mu.Unlock()
+		}()
+		load.obj, load.err = s.load(id, cacheLeaf, skip)
+		return load.obj, load.err
+	}
 }
 
 // loadShard tracks objects being reconstructed, keyed by ID.
@@ -316,6 +252,7 @@ type loadShard struct {
 // objectLoad publishes one reconstruction's result to concurrent readers.
 type objectLoad struct {
 	done chan struct{}
+	skip binarySkipPolicy
 	obj  *storedObject
 	err  error
 }

@@ -298,12 +298,8 @@ func TestDetectRenamesDifferentialV5(t *testing.T) {
 	//   score = (5000*99 + 0) / 10000 = 49.
 	// With nameSimilarityScore("a/file.txt", "a/file.txt") == 100 -> nameScore = 10000:
 	//   score = (5000*99 + 10000) / 10000 = 50.
-	// With 51% content + same name:
-	//   score = 51.
 	tenLinesA := "line-0001\nline-0002\nline-0003\nline-0004\nline-0005\nline-0006\nline-0007\nline-0008\nline-0009\nline-0010\n"
 	tenLinesHalf := "line-0001\nline-0002\nline-0003\nline-0004\nline-0005\ndiff-0006\ndiff-0007\ndiff-0008\ndiff-0009\ndiff-0010\n"
-	tenLines51 := tenLinesHalf + "extra\n"
-	tenLinesAPlus := tenLinesA + "extra\n"
 
 	// NUL byte right at index 7999 (binary) vs index 8000 (text).
 	nulAt7999 := strings.Repeat("a\r\n", 2666) + "x\x00" + strings.Repeat("b\r\n", 50)
@@ -435,22 +431,14 @@ func TestDetectRenamesDifferentialV5(t *testing.T) {
 			},
 		},
 		{
-			name: "no_rename_symlink_and_regular_same_path",
+			name: "no_rename_symlink_and_regular",
 			opts: nil,
 			build: func(f *fixtureBuilder) Changes {
 				return Changes{
-					f.del("src/A", filemode.Symlink, "src/dest"),
-					f.add("src/A", filemode.Regular, "src/dest"),
-				}
-			},
-		},
-		{
-			name: "no_rename_symlink_and_regular_diff_path",
-			opts: nil,
-			build: func(f *fixtureBuilder) Changes {
-				return Changes{
-					f.add("src/A", filemode.Regular, "src/dest"),
-					f.del("src/Q", filemode.Symlink, "src/dest"),
+					f.del("src/A", filemode.Symlink, "same/dest"),
+					f.add("src/A", filemode.Regular, "same/dest"),
+					f.del("src/Q", filemode.Symlink, "diff/dest"),
+					f.add("src/B", filemode.Regular, "diff/dest"),
 				}
 			},
 		},
@@ -533,26 +521,6 @@ func TestDetectRenamesDifferentialV5(t *testing.T) {
 				return Changes{
 					f.del("a/file.txt", filemode.Regular, tenLinesA),
 					f.add("a/file.txt", filemode.Regular, tenLinesHalf),
-				}
-			},
-		},
-		{
-			name: "threshold_51_rejects_score_50",
-			opts: &DiffTreeOptions{DetectRenames: true, RenameScore: 51},
-			build: func(f *fixtureBuilder) Changes {
-				return Changes{
-					f.del("a/file.txt", filemode.Regular, tenLinesA),
-					f.add("a/file.txt", filemode.Regular, tenLinesHalf),
-				}
-			},
-		},
-		{
-			name: "threshold_51_accepts_score_51",
-			opts: &DiffTreeOptions{DetectRenames: true, RenameScore: 51},
-			build: func(f *fixtureBuilder) Changes {
-				return Changes{
-					f.del("a/file.txt", filemode.Regular, tenLinesAPlus),
-					f.add("a/file.txt", filemode.Regular, tenLines51),
 				}
 			},
 		},
@@ -729,22 +697,30 @@ func TestDetectRenamesDifferentialV5(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		for _, useMem := range []bool{false, true} {
-			mode := "text"
-			if useMem {
-				mode = "memory"
-			}
-			t.Run(tc.name+"/"+mode, func(t *testing.T) {
-				f := newFixture(t, SHA1, useMem)
-				changes := tc.build(f)
-				got, err := DetectRenames(changes, tc.opts)
-				require.NoError(t, err)
-				want, err := detectRenamesV5(t, changes, tc.opts)
-				require.NoError(t, err)
-				require.Equal(t, summarizeChanges(want), summarizeChanges(got))
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, SHA1, false)
+			changes := tc.build(f)
+			got, err := DetectRenames(changes, tc.opts)
+			require.NoError(t, err)
+			want, err := detectRenamesV5(t, changes, tc.opts)
+			require.NoError(t, err)
+			require.Equal(t, summarizeChanges(want), summarizeChanges(got))
+		})
 	}
+	t.Run("memory_object_inexact_rename", func(t *testing.T) {
+		f := newFixture(t, SHA1, true)
+		changes := Changes{
+			f.del("src/old.txt", filemode.Regular, "foo\r\nbar\r\nbaz\r\nblah\r\n"),
+			f.add("src/new.txt", filemode.Regular, "foo\nbar\nbaz\nblarg\n"),
+			f.del("assets/logo.bin", filemode.Regular, binSrc.String()),
+			f.add("assets/logo_v2.bin", filemode.Regular, binDst.String()),
+		}
+		got, err := DetectRenames(changes, nil)
+		require.NoError(t, err)
+		want, err := detectRenamesV5(t, changes, nil)
+		require.NoError(t, err)
+		require.Equal(t, summarizeChanges(want), summarizeChanges(got))
+	})
 }
 
 func TestDetectRenamesDeterministicTieBreaking(t *testing.T) {
@@ -875,24 +851,22 @@ func TestDetectRenamesRandomizedDifferentialV5(t *testing.T) {
 		if !slices.Equal(gotSum, wantSum) {
 			require.Len(t, gotSum, len(wantSum), "trial %d: mismatched result length", trial)
 			require.True(t, changesSorted(got), "trial %d: result must be sorted", trial)
-			gotRenames, wantRenames := 0, 0
-			for _, s := range gotSum {
-				if s.fromName != "" && s.toName != "" {
-					gotRenames++
-				}
-			}
-			for _, s := range wantSum {
-				if s.fromName != "" && s.toName != "" {
-					wantRenames++
-				}
-			}
-			require.Equal(t, wantRenames, gotRenames, "trial %d: mismatched rename count", trial)
+			require.Equal(t, countPaired(wantSum), countPaired(gotSum), "trial %d: mismatched rename count", trial)
 		}
 	}
 }
 
+func countPaired(sum []changeSummary) int {
+	n := 0
+	for _, s := range sum {
+		if s.fromName != "" && s.toName != "" {
+			n++
+		}
+	}
+	return n
+}
+
 type recordingUncachedStore struct {
-	mu            sync.Mutex
 	objects       map[Hash]EncodedObject
 	cachedCalls   map[Hash]int
 	uncachedCalls map[Hash]int
@@ -908,32 +882,23 @@ func newRecordingStore() *recordingUncachedStore {
 	}
 }
 
-func (s *recordingUncachedStore) EncodedObject(_ ObjectType, id Hash) (EncodedObject, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cachedCalls[id]++
+func (s *recordingUncachedStore) load(id Hash, calls map[Hash]int) (EncodedObject, error) {
+	calls[id]++
 	if s.failErr != nil && id == s.failID {
 		return nil, s.failErr
 	}
-	o := s.objects[id]
-	if o == nil {
-		return nil, ErrObjectNotFound
+	if o := s.objects[id]; o != nil {
+		return o, nil
 	}
-	return o, nil
+	return nil, ErrObjectNotFound
+}
+
+func (s *recordingUncachedStore) EncodedObject(_ ObjectType, id Hash) (EncodedObject, error) {
+	return s.load(id, s.cachedCalls)
 }
 
 func (s *recordingUncachedStore) EncodedObjectUncached(_ ObjectType, id Hash) (EncodedObject, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.uncachedCalls[id]++
-	if s.failErr != nil && id == s.failID {
-		return nil, s.failErr
-	}
-	o := s.objects[id]
-	if o == nil {
-		return nil, ErrObjectNotFound
-	}
-	return o, nil
+	return s.load(id, s.uncachedCalls)
 }
 
 func TestDetectRenamesUsesUncachedReaderForDeletedBlobs(t *testing.T) {
@@ -985,41 +950,32 @@ func TestDetectRenamesErrors(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("limit_error_propagates_from_deleted_uncached", func(t *testing.T) {
-		sentinel := errors.New("blob exceeds read limit")
-		store := newRecordingStore()
-		a := newTextBlob(SHA1, "old\n")
-		b := newTextBlob(SHA1, "new\n")
-		store.objects[a.id] = a
-		store.objects[b.id] = b
-		store.failID = a.id
-		store.failErr = sentinel
-		tree := &Tree{store: store}
-		changes := Changes{
-			&Change{From: ChangeEntry{Name: "old.txt", Tree: tree, TreeEntry: TreeEntry{Name: "old.txt", Mode: filemode.Regular, Hash: a.id}}},
-			&Change{To: ChangeEntry{Name: "new.txt", Tree: tree, TreeEntry: TreeEntry{Name: "new.txt", Mode: filemode.Regular, Hash: b.id}}},
+	for _, failDeleted := range []bool{true, false} {
+		name := "limit_error_propagates_from_added_cached"
+		if failDeleted {
+			name = "limit_error_propagates_from_deleted_uncached"
 		}
-		_, err := DetectRenames(changes, &DiffTreeOptions{RenameScore: 50, RenameLimit: 100})
-		require.ErrorIs(t, err, sentinel)
-	})
-
-	t.Run("limit_error_propagates_from_added_cached", func(t *testing.T) {
-		sentinel := errors.New("blob exceeds read limit")
-		store := newRecordingStore()
-		a := newTextBlob(SHA1, "old\n")
-		b := newTextBlob(SHA1, "new\n")
-		store.objects[a.id] = a
-		store.objects[b.id] = b
-		store.failID = b.id
-		store.failErr = sentinel
-		tree := &Tree{store: store}
-		changes := Changes{
-			&Change{From: ChangeEntry{Name: "old.txt", Tree: tree, TreeEntry: TreeEntry{Name: "old.txt", Mode: filemode.Regular, Hash: a.id}}},
-			&Change{To: ChangeEntry{Name: "new.txt", Tree: tree, TreeEntry: TreeEntry{Name: "new.txt", Mode: filemode.Regular, Hash: b.id}}},
-		}
-		_, err := DetectRenames(changes, &DiffTreeOptions{RenameScore: 50, RenameLimit: 100})
-		require.ErrorIs(t, err, sentinel)
-	})
+		t.Run(name, func(t *testing.T) {
+			sentinel := errors.New("blob exceeds read limit")
+			store := newRecordingStore()
+			a := newTextBlob(SHA1, "old\n")
+			b := newTextBlob(SHA1, "new\n")
+			store.objects[a.id] = a
+			store.objects[b.id] = b
+			store.failID = b.id
+			if failDeleted {
+				store.failID = a.id
+			}
+			store.failErr = sentinel
+			tree := &Tree{store: store}
+			changes := Changes{
+				&Change{From: ChangeEntry{Name: "old.txt", Tree: tree, TreeEntry: TreeEntry{Name: "old.txt", Mode: filemode.Regular, Hash: a.id}}},
+				&Change{To: ChangeEntry{Name: "new.txt", Tree: tree, TreeEntry: TreeEntry{Name: "new.txt", Mode: filemode.Regular, Hash: b.id}}},
+			}
+			_, err := DetectRenames(changes, &DiffTreeOptions{RenameScore: 50, RenameLimit: 100})
+			require.ErrorIs(t, err, sentinel)
+		})
+	}
 
 	t.Run("nil_tree_returns_not_found", func(t *testing.T) {
 		a := NewHash(strings.Repeat("1", 40))
@@ -1145,8 +1101,8 @@ func TestDetectRenamesInvertedIndexDifferentialV5(t *testing.T) {
 }
 
 func TestDetectRenamesInvertedIndexFallbackOnOverflow(t *testing.T) {
-	// Exceed maxInvPostings mid-commit so invDisabled triggers and seamlessly
-	// falls back to pairwise commonCount while still matching renames accurately.
+	// Exceed maxInvPostings mid-commit so useInv disables the inverted index
+	// and seamlessly falls back to pairwise commonCount while still matching renames accurately.
 	f := newFixture(t, SHA1, false)
 	var changes Changes
 

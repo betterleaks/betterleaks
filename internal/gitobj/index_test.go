@@ -216,32 +216,50 @@ func BenchmarkIndexShortPrefix(b *testing.B) {
 
 func TestIndexCorruption(t *testing.T) {
 	idx, rev, pack, _, _ := fixtureIndex(SHA1)
-	for _, target := range []string{"version", "fanout", "count", "truncated", "pack-checksum", "reverse-version", "reverse-width", "reverse-count", "reverse-checksum"} {
-		t.Run(target, func(t *testing.T) {
-			a, b := bytes.Clone(idx), bytes.Clone(rev)
-			switch target {
-			case "version":
-				a[7] = 1
-			case "fanout":
-				binary.BigEndian.PutUint32(a[8:12], 3)
-			case "count":
-				binary.BigEndian.PutUint32(a[1028:1032], 0xffffffff)
-			case "truncated":
-				a = a[:len(a)-1]
-			case "pack-checksum":
-				a[len(a)-40] ^= 1
-			case "reverse-version":
-				b[7] = 2
-			case "reverse-width":
-				b[11] = 2
-			case "reverse-count":
-				b = b[:len(b)-1]
-			case "reverse-checksum":
-				b[len(b)-40] ^= 1
-			}
-			_, err := OpenIndex(t.Context(), indexFile(a), indexFile(b), pack)
-			require.Error(t, err)
-		})
+	targets := []string{
+		"short-header", "version", "fanout", "count", "truncated", "pack-checksum",
+		"reverse-short-header", "reverse-version", "reverse-width", "reverse-count", "reverse-checksum",
+	}
+	for _, mapped := range []bool{false, true} {
+		mode := "readat"
+		if mapped {
+			mode = "mapped"
+		}
+		for _, target := range targets {
+			t.Run(mode+"/"+target, func(t *testing.T) {
+				a, b := bytes.Clone(idx), bytes.Clone(rev)
+				switch target {
+				case "short-header":
+					a = a[:100]
+				case "version":
+					a[7] = 1
+				case "fanout":
+					binary.BigEndian.PutUint32(a[8:12], 3)
+				case "count":
+					binary.BigEndian.PutUint32(a[1028:1032], 0xffffffff)
+				case "truncated":
+					a = a[:len(a)-1]
+				case "pack-checksum":
+					a[len(a)-40] ^= 1
+				case "reverse-short-header":
+					b = b[:8]
+				case "reverse-version":
+					b[7] = 2
+				case "reverse-width":
+					b[11] = 2
+				case "reverse-count":
+					b = b[:len(b)-1]
+				case "reverse-checksum":
+					b[len(b)-40] ^= 1
+				}
+				var idxArg, revArg ReadAtCloser = indexFile(a), indexFile(b)
+				if mapped {
+					idxArg, revArg = newMappedIndexFile(a), newMappedIndexFile(b)
+				}
+				_, err := OpenIndex(t.Context(), idxArg, revArg, pack)
+				require.Error(t, err)
+			})
+		}
 	}
 }
 
@@ -599,24 +617,6 @@ func TestMappedIndexMixedAndNilBytesFallback(t *testing.T) {
 	require.Zero(t, mappedIdx.reads)
 	require.Positive(t, plainRev.reads)
 	require.NoError(t, i.Close())
-
-	// Corruption cases on mapped files.
-	for _, tc := range []struct {
-		name     string
-		idx, rev []byte
-	}{
-		{"short-idx", idxBytes[:100], nil},
-		{"bad-idx-checksum", func() []byte { b := bytes.Clone(idxBytes); b[len(b)-40] ^= 1; return b }(), nil},
-		{"short-rev", idxBytes, revBytes[:8]},
-		{"bad-rev-checksum", idxBytes, func() []byte { b := bytes.Clone(revBytes); b[len(b)-40] ^= 1; return b }()},
-	} {
-		var revArg ReadAtCloser
-		if tc.rev != nil {
-			revArg = newMappedIndexFile(tc.rev)
-		}
-		_, err := OpenIndex(t.Context(), newMappedIndexFile(tc.idx), revArg, pack)
-		require.Error(t, err, tc.name)
-	}
 
 	// Out-of-bounds hash(n) and offset(n) match ReadAt path.
 	mappedIdx = newMappedIndexFile(idxBytes)

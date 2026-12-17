@@ -2,7 +2,7 @@
 
 package gitfs
 
-import "os"
+import "io"
 
 type PackWindow struct {
 	Data []byte
@@ -13,6 +13,8 @@ func (*PackWindow) Release() {}
 
 type PackWindows struct{}
 
-func NewPackWindows(*os.File, int64, int64, int) *PackWindows { return nil }
-func (*PackWindows) Acquire(int64) (PackWindow, bool, error)  { return PackWindow{}, false, nil }
-func (*PackWindows) Close() error                             { return nil }
+func NewPackWindows(io.ReaderAt, int64, int64, int) *PackWindows { return nil }
+func (*PackWindows) Acquire(int64) (PackWindow, bool, error) {
+	return PackWindow{Data: nil, Off: 0}, false, nil
+}
+func (*PackWindows) Close() error { return nil }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 )
 
@@ -51,9 +52,10 @@ const (
 	deltaCopyChunkSize        = 256 << 10
 )
 
-// walk verifies every instruction. A nil visitor validates the declared output
-// size before allocating it. Nonempty literals come directly from the program.
-func (p deltaProgram) walk(ctx context.Context, emit func(offset, size int, literal string) error) error {
+// walk verifies every instruction and, when visit is non-nil, streams copied
+// and literal slices in order. A nil visitor validates the declared output
+// size before allocating it.
+func (p deltaProgram) walk(ctx context.Context, base string, pieces []deltaPiece, visit func(string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -62,62 +64,44 @@ func (p deltaProgram) walk(ctx context.Context, emit func(offset, size int, lite
 	code := p.code
 	n := len(code)
 	for i, ops := 0, 0; i < n; ops++ {
-		if ops&1023 == 0 {
+		if ops&1023 == 1023 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
 		cmd := code[i]
 		i++
-		var offset, size uint64
-		var literal string
+		var size uint64
 		if cmd&0x80 != 0 {
+			if n-i < bits.OnesCount8(cmd&0x7f) {
+				return errors.New("truncated Git delta copy")
+			}
+			var offset uint64
 			if cmd&0x01 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				offset = uint64(code[i])
 				i++
 			}
 			if cmd&0x02 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				offset |= uint64(code[i]) << 8
 				i++
 			}
 			if cmd&0x04 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				offset |= uint64(code[i]) << 16
 				i++
 			}
 			if cmd&0x08 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				offset |= uint64(code[i]) << 24
 				i++
 			}
 			if cmd&0x10 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				size = uint64(code[i])
 				i++
 			}
 			if cmd&0x20 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				size |= uint64(code[i]) << 8
 				i++
 			}
 			if cmd&0x40 != 0 {
-				if i >= n {
-					return errors.New("truncated Git delta copy")
-				}
 				size |= uint64(code[i]) << 16
 				i++
 			}
@@ -127,40 +111,34 @@ func (p deltaProgram) walk(ctx context.Context, emit func(offset, size int, lite
 			if size > remaining || offset > source || size > source-offset {
 				return errors.New("git delta copy out of bounds")
 			}
+			if visit != nil {
+				var err error
+				if len(pieces) != 0 {
+					err = visitRange(pieces, int(offset), int(size), visit)
+				} else {
+					err = visit(base[offset : offset+size])
+				}
+				if err != nil {
+					return err
+				}
+			}
 		} else {
 			size = uint64(cmd)
 			if size == 0 || size > uint64(n-i) || size > remaining {
 				return errors.New("invalid Git delta literal")
 			}
 			end := i + int(size)
-			literal = code[i:end]
-			i = end
-		}
-		if emit != nil {
-			if err := emit(int(offset), int(size), literal); err != nil {
-				return err
+			if visit != nil {
+				if err := visit(code[i:end]); err != nil {
+					return err
+				}
 			}
+			i = end
 		}
 		remaining -= size
 	}
 	if remaining != 0 {
 		return errors.New("git delta result size mismatch")
-	}
-	return nil
-}
-
-func writeDeltaBytes(ctx context.Context, out *strings.Builder, data string) error {
-	if len(data) <= deltaCopyChunkSize {
-		out.WriteString(data)
-		return nil
-	}
-	for len(data) > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n := min(len(data), deltaCopyChunkSize)
-		out.WriteString(data[:n])
-		data = data[n:]
 	}
 	return nil
 }
@@ -178,7 +156,7 @@ func ApplyDelta(ctx context.Context, base, delta string, limit int64) (string, e
 
 func (p deltaProgram) apply(ctx context.Context, base string, pieces []deltaPiece) (string, error) {
 	if p.target > deltaPrevalidateThreshold {
-		if err := p.walk(ctx, nil); err != nil {
+		if err := p.walk(ctx, "", nil, nil); err != nil {
 			return "", err
 		}
 	}
@@ -189,33 +167,25 @@ func (p deltaProgram) apply(ctx context.Context, base string, pieces []deltaPiec
 	out.Grow(p.target)
 	var copied int
 	write := func(text string) error {
-		if len(text) <= deltaCopyChunkSize {
-			if p.target > deltaPrevalidateThreshold {
-				copied += len(text)
-				if copied >= deltaCopyChunkSize {
-					copied = 0
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-				}
-			}
+		if p.target <= deltaPrevalidateThreshold {
 			out.WriteString(text)
 			return nil
 		}
-		copied = 0
-		return writeDeltaBytes(ctx, &out, text)
+		for len(text) > 0 {
+			n := min(len(text), deltaCopyChunkSize-copied)
+			out.WriteString(text[:n])
+			text = text[n:]
+			copied += n
+			if copied == deltaCopyChunkSize {
+				copied = 0
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
-	err := p.walk(ctx, func(offset, size int, literal string) error {
-		if literal != "" {
-			out.WriteString(literal)
-			return nil
-		}
-		if len(pieces) != 0 {
-			return visitRange(pieces, offset, size, write)
-		}
-		return write(base[offset : offset+size])
-	})
-	if err != nil {
+	if err := p.walk(ctx, base, pieces, write); err != nil {
 		return "", err
 	}
 	return out.String(), nil

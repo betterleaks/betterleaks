@@ -5,9 +5,12 @@ package gitfs
 import (
 	"errors"
 	"io"
+	"math/bits"
 	"os"
 	"sync"
 	"sync/atomic"
+
+	"golang.org/x/sys/unix"
 )
 
 // PackWindow is a pinned read-only view of one cached block of a packfile.
@@ -18,7 +21,7 @@ type PackWindow struct {
 	slot *blockSlot
 }
 
-// Release unpins the block so it becomes eligible for LRU eviction.
+// Release unpins the block so it becomes eligible for CLOCK eviction.
 func (w *PackWindow) Release() {
 	if w.slot != nil {
 		w.slot.refs.Add(-1)
@@ -27,84 +30,88 @@ func (w *PackWindow) Release() {
 	}
 }
 
-const (
-	packCacheShards      = 512
-	packMaxSlotsPerShard = 16
-)
+const packMaxShards = 512
 
 type blockSlot struct {
 	idx      int64
 	validLen int32
-	buf      []byte
 	refs     atomic.Int32
 	accessed atomic.Bool
 }
 
 type blockShard struct {
-	mu    sync.RWMutex
-	hand  int
-	slots [packMaxSlotsPerShard]blockSlot
+	mu   sync.RWMutex
+	hand int
 }
 
-// PackWindows is a sharded, off-heap-backed LRU block cache over an immutable
+// PackWindows is a sharded, off-heap-backed CLOCK block cache over an immutable
 // packfile. Backing storage is allocated via a single anonymous mmap so it is
 // invisible to Go's garbage collector (no GOGC 2x amplification), avoids per-
 // miss mmap/munmap TLB shootdowns, and strictly caps packfile RSS regardless
 // of total packfile size on disk.
 type PackWindows struct {
-	file          *os.File
+	src           io.ReaderAt
 	size          int64
 	blockSize     int64
 	blockShift    uint
+	shardMask     uint64
 	slotsPerShard int
 	slab          []byte
+	closeMu       sync.Mutex
 	closed        atomic.Bool
-	shards        [packCacheShards]blockShard
+	shards        []blockShard
+	slots         []blockSlot
 }
 
-// NewPackWindows creates a sharded block cache over f (which it does not close).
-// blockSize is rounded up to a power of two (typically 16 KiB to 64 KiB).
-// Total off-heap memory is bounded by maxWindows * blockSize.
-func NewPackWindows(f *os.File, size, blockSize int64, maxWindows int) *PackWindows {
-	if f == nil || size <= 0 || blockSize <= 0 {
+// NewPackWindows creates a sharded block cache over r (which it does not close).
+// blockSize is rounded up to a power of two (at most 1 GiB). Total off-heap
+// memory is strictly bounded by min(maxWindows, fileBlocks) * blockSize.
+func NewPackWindows(r io.ReaderAt, size, blockSize int64, maxWindows int) *PackWindows {
+	if r == nil || size <= 0 || blockSize <= 0 || blockSize > 1<<30 || maxWindows < 2 {
 		return nil
 	}
-	var shift uint
-	for (int64(1) << shift) < blockSize {
-		shift++
-	}
+	shift := uint(bits.Len64(uint64(blockSize - 1)))
 	blockSize = int64(1) << shift
-	slotsPerShard := maxWindows / packCacheShards
-	if slotsPerShard < 2 {
-		slotsPerShard = 2
+
+	fileBlocks := (size-1)>>shift + 1
+	budget := maxWindows
+	if fileBlocks < int64(budget) {
+		budget = int(fileBlocks)
 	}
-	if slotsPerShard > packMaxSlotsPerShard {
-		slotsPerShard = packMaxSlotsPerShard
+	numShards := 1
+	for numShards*2 <= packMaxShards && numShards*2*2 <= budget {
+		numShards *= 2
 	}
-	totalBlocks := packCacheShards * slotsPerShard
-	totalBytes := int64(totalBlocks) * blockSize
-	slab, err := AllocAnon(int(totalBytes))
+	slotsPerShard := max(budget/numShards, 1)
+	totalBlocks := numShards * slotsPerShard
+	if int64(totalBlocks) > int64(int(^uint(0)>>1))/blockSize {
+		return nil
+	}
+	totalBytes := int(int64(totalBlocks) * blockSize)
+	slab, err := unix.Mmap(-1, 0, totalBytes, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
 	if err != nil {
 		return nil
 	}
-	pw := &PackWindows{ //nolint:exhaustruct // closed and shards start at zero value and are initialized below.
-		file:          f,
+	slots := make([]blockSlot, totalBlocks)
+	for i := range slots {
+		slots[i].idx = -1
+	}
+	return &PackWindows{ //nolint:exhaustruct // closeMu and closed start at their zero values.
+		src:           r,
 		size:          size,
 		blockSize:     blockSize,
 		blockShift:    shift,
+		shardMask:     uint64(numShards - 1),
 		slotsPerShard: slotsPerShard,
 		slab:          slab,
+		shards:        make([]blockShard, numShards),
+		slots:         slots,
 	}
-	off := int64(0)
-	for s := range pw.shards {
-		for k := range slotsPerShard {
-			slot := &pw.shards[s].slots[k]
-			slot.idx = -1
-			slot.buf = slab[off : off+blockSize : off+blockSize]
-			off += blockSize
-		}
-	}
-	return pw
+}
+
+func (pw *PackWindows) slotBuf(slotIdx int) []byte {
+	off := int64(slotIdx) << pw.blockShift
+	return pw.slab[off : off+pw.blockSize : off+pw.blockSize]
 }
 
 // Acquire pins and returns the cached block containing file offset off.
@@ -114,11 +121,10 @@ func (pw *PackWindows) Acquire(off int64) (PackWindow, bool, error) {
 	if off < 0 || off >= pw.size {
 		return PackWindow{}, false, io.EOF
 	}
-	if pw.closed.Load() {
-		return PackWindow{}, false, os.ErrClosed
-	}
 	idx := off >> pw.blockShift
-	sh := &pw.shards[uint64(idx)&(packCacheShards-1)]
+	shardIdx := int(uint64(idx) & pw.shardMask)
+	sh := &pw.shards[shardIdx]
+	base := shardIdx * pw.slotsPerShard
 
 	// Fast path: shard read lock across concurrent workers.
 	sh.mu.RLock()
@@ -127,105 +133,122 @@ func (pw *PackWindows) Acquire(off int64) (PackWindow, bool, error) {
 		return PackWindow{}, false, os.ErrClosed
 	}
 	for i := range pw.slotsPerShard {
-		s := &sh.slots[i]
+		slotIdx := base + i
+		s := &pw.slots[slotIdx]
 		if s.idx == idx {
 			s.refs.Add(1)
 			if !s.accessed.Load() {
 				s.accessed.Store(true)
 			}
-			w := PackWindow{Data: s.buf[:s.validLen], Off: idx << pw.blockShift, slot: s}
+			w := PackWindow{Data: pw.slotBuf(slotIdx)[:s.validLen], Off: idx << pw.blockShift, slot: s}
 			sh.mu.RUnlock()
 			return w, true, nil
 		}
 	}
 	sh.mu.RUnlock()
 
-	// Slow path: populate via pread into an empty or CLOCK-evicted unpinned slot.
+	// Slow path: populate via ReadAt into an empty or CLOCK-evicted unpinned slot.
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if pw.closed.Load() {
 		return PackWindow{}, false, os.ErrClosed
 	}
-	var empty *blockSlot
+	empty := -1
 	for i := range pw.slotsPerShard {
-		s := &sh.slots[i]
+		slotIdx := base + i
+		s := &pw.slots[slotIdx]
 		if s.idx == idx {
 			s.refs.Add(1)
 			s.accessed.Store(true)
-			return PackWindow{Data: s.buf[:s.validLen], Off: idx << pw.blockShift, slot: s}, true, nil
+			return PackWindow{Data: pw.slotBuf(slotIdx)[:s.validLen], Off: idx << pw.blockShift, slot: s}, true, nil
 		}
-		if s.idx < 0 && empty == nil {
-			empty = s
+		if s.idx < 0 && empty < 0 {
+			empty = slotIdx
 		}
 	}
 	victim := empty
-	if victim == nil {
+	if victim < 0 {
 		// Two-pass CLOCK sweep over unpinned slots avoids shared atomic clock writes on hits.
 		n := pw.slotsPerShard
+		unpinned := -1
 		for range n * 2 {
-			s := &sh.slots[sh.hand]
+			k := sh.hand
 			sh.hand++
 			if sh.hand >= n {
 				sh.hand = 0
 			}
+			slotIdx := base + k
+			s := &pw.slots[slotIdx]
 			if s.refs.Load() != 0 {
 				continue
+			}
+			if unpinned < 0 {
+				unpinned = slotIdx
 			}
 			if s.accessed.Swap(false) {
 				continue
 			}
-			victim = s
+			victim = slotIdx
 			break
 		}
-		if victim == nil {
-			for i := range n {
-				s := &sh.slots[i]
-				if s.refs.Load() == 0 {
-					victim = s
-					break
-				}
-			}
+		if victim < 0 {
+			victim = unpinned
 		}
 	}
-	if victim == nil {
-		return PackWindow{}, false, nil //nolint:exhaustruct // Zero value indicates fallback to ReadAt.
+	if victim < 0 {
+		return PackWindow{Data: nil, Off: 0, slot: nil}, false, nil
 	}
+	s := &pw.slots[victim]
+	s.idx = -1
 	blockOff := idx << pw.blockShift
 	want := min(pw.blockSize, pw.size-blockOff)
-	n, err := pw.file.ReadAt(victim.buf[:want], blockOff)
-	if n == 0 && err != nil {
+	buf := pw.slotBuf(victim)
+	n, err := pw.src.ReadAt(buf[:want], blockOff)
+	if int64(n) < want || (err != nil && !errors.Is(err, io.EOF)) {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
 		return PackWindow{}, false, err
 	}
-	victim.idx = idx
-	victim.validLen = int32(n)
-	victim.refs.Store(1)
-	victim.accessed.Store(true)
-	return PackWindow{Data: victim.buf[:n], Off: blockOff, slot: victim}, true, nil
+	s.idx = idx
+	s.validLen = int32(n)
+	s.refs.Store(1)
+	s.accessed.Store(true)
+	return PackWindow{Data: buf[:n], Off: blockOff, slot: s}, true, nil
 }
 
-// Close releases the anonymous slab. Must be called after all readers have
-// released their windows.
+// Close marks the cache closed and releases the anonymous slab once no windows
+// remain pinned. If any window is still pinned, Close returns an error without
+// unmapping the slab so callers holding a PackWindow do not fault; calling
+// Close again after releasing remaining windows unmaps the slab cleanly.
 func (pw *PackWindows) Close() error {
 	if pw == nil {
 		return nil
 	}
-	if !pw.closed.CompareAndSwap(false, true) {
+	pw.closeMu.Lock()
+	defer pw.closeMu.Unlock()
+	if pw.slab == nil {
 		return nil
 	}
-	// Acquire each shard lock briefly to synchronize with any in-flight Acquire
-	// before unmapping the backing slab.
+	pw.closed.Store(true)
+	pinned := false
 	for i := range pw.shards {
-		pw.shards[i].mu.Lock()
+		sh := &pw.shards[i]
+		sh.mu.Lock()
+		base := i * pw.slotsPerShard
 		for k := range pw.slotsPerShard {
-			pw.shards[i].slots[k].idx = -1
-			pw.shards[i].slots[k].buf = nil
+			s := &pw.slots[base+k]
+			s.idx = -1
+			if s.refs.Load() != 0 {
+				pinned = true
+			}
 		}
-		pw.shards[i].mu.Unlock()
+		sh.mu.Unlock()
 	}
-	var err error
-	if pw.slab != nil {
-		err = errors.Join(err, FreeAnon(pw.slab))
-		pw.slab = nil
+	if pinned {
+		return errors.New("gitfs: pack windows still pinned on close")
 	}
+	err := unix.Munmap(pw.slab)
+	pw.slab = nil
 	return err
 }

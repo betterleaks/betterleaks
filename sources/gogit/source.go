@@ -414,20 +414,24 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		}
 		return attrs
 	}
+	parents := w.store.parents(c)
+	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges)
 	if w.scope&scanMessages != 0 {
-		messageAttrs := maps.Clone(ensureAttrs())
+		messageAttrs := ensureAttrs()
+		if scanPatch {
+			messageAttrs = maps.Clone(messageAttrs)
+		}
 		messageAttrs[sources.AttrResource] = sources.ResourceGitCommitMessage
 		if w.source.Prefilter == nil || !w.source.Prefilter(messageAttrs) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, Attributes: messageAttrs}, nil); err != nil {
+			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, StartColumnOffset: 0, Attributes: messageAttrs}, nil); err != nil {
 				return err
 			}
 		}
 	}
-	parents := w.store.parents(c)
-	if w.scope&scanPatches == 0 || (len(parents) > 1 && !w.merges) {
+	if !scanPatch {
 		return nil
 	}
 	var parent gitobj.Hash
@@ -442,23 +446,17 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if err != nil {
 		return err
 	}
-	lastTo := -1
-	for i, change := range changes {
-		if change.To.Name != "" {
-			lastTo = i
-		}
-	}
-	if lastTo < 0 {
-		return nil
-	}
-	baseAttrs := ensureAttrs()
-	baseAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
+	var baseAttrs map[string]string
 	for i, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if change.To.Name == "" {
 			continue
+		}
+		if baseAttrs == nil {
+			baseAttrs = ensureAttrs()
+			baseAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
 		}
 		// Mutate baseAttrs in place for prefiltering and zero-addition diffs;
 		// clone only when a fragment is actually yielded and later paths remain.
@@ -467,7 +465,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		if w.source.Prefilter != nil && w.source.Prefilter(baseAttrs) {
 			continue
 		}
-		err := w.change(ctx, change, baseAttrs, i < lastTo, yield)
+		err := w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
 		if isLimit(err) {
 			w.source.skip(err, "commit %s path %q", c.Hash, change.To.Name)
 			continue

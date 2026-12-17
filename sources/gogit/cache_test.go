@@ -248,22 +248,11 @@ func TestArchiveIdentifiedByContent(t *testing.T) {
 
 func TestSmallGitObjectsSurviveLargeBlobEvictions(t *testing.T) {
 	cache := newObjectCache(16 << 20)
-	defer cache.Close()
 	seed := &storedObject{id: gitobj.NewHash(strings.Repeat("1", 40)), kind: gitobj.TreeObject, raw: "tree"}
 	cache.Put(seed)
-	// Generate incompressible bytes so large objects actually fill and evict
-	// the large shards despite S2 compression.
-	rawBytes := make([]byte, 1<<20)
-	var x uint64 = 0x9e3779b97f4a7c15
-	for i := range rawBytes {
-		x ^= x << 13
-		x ^= x >> 7
-		x ^= x << 17
-		rawBytes[i] = byte(x)
-	}
-	raw := string(rawBytes)
+	raw := strings.Repeat("x", 1<<20)
 	var first, last *storedObject
-	for i := 0; i < 32; i++ {
+	for i := 0; i < 20; i++ {
 		last = &storedObject{id: gitobj.NewHash(fmt.Sprintf("%040x", i+1)), kind: gitobj.BlobObject, raw: raw}
 		cache.Put(last)
 		if i == 0 {
@@ -272,12 +261,11 @@ func TestSmallGitObjectsSurviveLargeBlobEvictions(t *testing.T) {
 	}
 	_, ok := cache.Get(first.id)
 	require.False(t, ok)
-	gotSeed, ok := cache.Get(seed.id)
-	require.True(t, ok)
-	require.Same(t, seed, gotSeed)
-	gotLast, ok := cache.Get(last.id)
-	require.True(t, ok)
-	require.Equal(t, last.raw, gotLast.(*storedObject).raw)
+	for _, want := range []*storedObject{seed, last} {
+		got, ok := cache.Get(want.id)
+		require.True(t, ok)
+		require.Same(t, want, got)
+	}
 	cache.Clear()
 	for _, id := range []gitobj.Hash{seed.id, last.id} {
 		_, ok := cache.Get(id)

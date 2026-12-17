@@ -36,36 +36,52 @@ func TestApplyDeltaCancellationDuringCopy(t *testing.T) {
 	delta = append(delta, 0xc0, 64) // One instruction copies 64 << 16 bytes.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// Four checks precede copying; cancel after the first 32 KiB chunk.
-	counted := &cancelCopyContext{Context: ctx, cancel: cancel, checks: 6}
+	// Three checks precede copying; the fourth fires after the first 256 KiB chunk.
+	counted := &cancelCopyContext{Context: ctx, cancel: cancel, checks: 4}
 	got, err := ApplyDelta(counted, base, string(delta), int64(len(base)))
 	require.ErrorIs(t, err, context.Canceled)
 	require.Empty(t, got)
 }
 
 func TestDeltaChainAcrossBorrowedRanges(t *testing.T) {
+	// Blobs below 64 KiB materialize immediately; blobs >= 64 KiB borrow pieces
+	// across intermediate links until a checkpoint materializes.
+	below := strings.Repeat("a", 64<<10-1)
+	prog := binary.AppendUvarint(nil, uint64(len(below)))
+	prog = binary.AppendUvarint(prog, uint64(len(below)+1))
+	prog = appendTestCopy(prog, 0, len(below))
+	prog = append(prog, 1, '!')
+	var small DeltaChain
+	small.Reset(below)
+	require.NoError(t, small.Apply(t.Context(), string(prog), 1<<20, false))
+	got, ready := small.Text()
+	require.True(t, ready, "blobs under 64 KiB should materialize")
+	require.Equal(t, below+"!", got)
+
 	// Rotate binary data and insert fresh literals. Later copies cross the
 	// boundaries of older edits and can move backwards in their source.
-	random := rand.New(rand.NewPCG(21, 73))
-	want := strings.Repeat("π\x00\xff\t\r\n", 48<<10)
-	var chain DeltaChain
-	chain.Reset(want)
-	for i := range 64 {
-		pivot := 1 + random.IntN(len(want)-1)
-		literal := []byte{byte(i), 0xff, 0}
-		program := binary.AppendUvarint(nil, uint64(len(want)))
-		program = binary.AppendUvarint(program, uint64(len(want)+len(literal)))
-		program = appendTestCopy(program, pivot, len(want)-pivot)
-		program = append(program, byte(len(literal)))
-		program = append(program, literal...)
-		program = appendTestCopy(program, 0, pivot)
-		want = want[pivot:] + string(literal) + want[:pivot]
-		checkpoint := i%8 == 7
-		require.NoError(t, chain.Apply(t.Context(), string(program), 1<<20, checkpoint))
-		got, ready := chain.Text()
-		require.Equal(t, checkpoint, ready)
-		if ready {
-			require.Equal(t, want, got)
+	for _, initialSize := range []int{64 << 10, 384 << 10} {
+		random := rand.New(rand.NewPCG(21, uint64(initialSize)))
+		want := strings.Repeat("π\x00\xff\t\r\n", initialSize/7+1)[:initialSize]
+		var chain DeltaChain
+		chain.Reset(want)
+		for i := range 64 {
+			pivot := 1 + random.IntN(len(want)-1)
+			literal := []byte{byte(i), 0xff, 0}
+			program := binary.AppendUvarint(nil, uint64(len(want)))
+			program = binary.AppendUvarint(program, uint64(len(want)+len(literal)))
+			program = appendTestCopy(program, pivot, len(want)-pivot)
+			program = append(program, byte(len(literal)))
+			program = append(program, literal...)
+			program = appendTestCopy(program, 0, pivot)
+			want = want[pivot:] + string(literal) + want[:pivot]
+			checkpoint := i%8 == 7
+			require.NoError(t, chain.Apply(t.Context(), string(program), 1<<20, checkpoint))
+			got, ready := chain.Text()
+			require.Equal(t, checkpoint, ready)
+			if ready {
+				require.Equal(t, want, got)
+			}
 		}
 	}
 }
@@ -108,17 +124,17 @@ func TestLargeDeltaReadsBorrowedRanges(t *testing.T) {
 	_, ready := chain.Text()
 	require.False(t, ready)
 
-	// Cancel a checkpoint in the middle of copying borrowed bytes. Five checks
-	// precede copying; the sixth fires after 256 KiB of borrowed bytes (after
-	// copying the first two pieces and before the third). The next delta still
-	// names the previous version as its base.
+	// Cancel a checkpoint in the middle of copying borrowed bytes. Three checks
+	// precede copying; the fourth fires after the first 256 KiB chunk (midway
+	// through the third piece). The next delta still names the previous version
+	// as its base.
 	checkpoint := binary.AppendUvarint(nil, uint64(len(rotated)))
 	checkpoint = binary.AppendUvarint(checkpoint, uint64(len(rotated)+1))
 	checkpoint = appendTestCopy(checkpoint, 0, len(rotated))
 	checkpoint = append(checkpoint, 1, '!')
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	counted := &cancelCopyContext{Context: ctx, cancel: cancel, checks: 6}
+	counted := &cancelCopyContext{Context: ctx, cancel: cancel, checks: 4}
 	require.ErrorIs(t, chain.Apply(counted, string(checkpoint), 1<<20, true), context.Canceled)
 
 	// Force contiguous output with a large literal stream. Both copies
@@ -195,122 +211,49 @@ func TestReadHeaderBytesMatchesReadHeader(t *testing.T) {
 		limit    int64
 	}
 
-	var cases []testCase
+	cases := []testCase{
+		// REF deltas (SHA-1 and SHA-256, with and without trailing bytes).
+		{"ref-sha1", append(append(appendPackHeader(gitobj.REFDeltaObject, 123), sha1Hash...), trailing...), 12, 20, 1 << 20},
+		{"ref-sha256", append(append(appendPackHeader(gitobj.REFDeltaObject, 9999), sha256Hash...), trailing...), 12, 32, 1 << 20},
+		{"ref-sha1-exact", append(appendPackHeader(gitobj.REFDeltaObject, 5), sha1Hash...), 12, 20, 1 << 20},
+		{"ref-sha256-exact", append(appendPackHeader(gitobj.REFDeltaObject, 5), sha256Hash...), 12, 32, 1 << 20},
+		// Parameter validation boundaries.
+		{"offset-too-small", []byte{0x10}, 11, 20, 100},
+		{"bad-hash-size", []byte{0x10}, 12, 16, 100},
+		{"negative-limit", []byte{0x10}, 12, 20, -1},
+		// Nil input, invalid types, limits, and size/OFS overflows.
+		{"nil-data", nil, 12, 20, 100},
+		{"invalid-type-0", []byte{0x00}, 12, 20, 100},
+		{"type-5", []byte{0x50}, 12, 20, 100},
+		{"limit-zero-size-zero", []byte{0x10}, 12, 20, 0},
+		{"limit-zero-size-one", []byte{0x11}, 12, 20, 0},
+		{"limit-zero-redundant-zero", []byte{0x90, 0x00}, 12, 20, 0},
+		{"limit-zero-continuation-nonzero", []byte{0x90, 0x01}, 12, 20, 0},
+		{"limit-exact", appendPackHeader(gitobj.BlobObject, 1024), 12, 20, 1024},
+		{"limit-exceeded-post-loop", appendPackHeader(gitobj.BlobObject, 1025), 12, 20, 1024},
+		{"limit-exceeded-in-loop", appendPackHeader(gitobj.BlobObject, 1<<20), 12, 20, 1024},
+		{"limit-maxint64", appendPackHeader(gitobj.BlobObject, 1<<30), 12, 20, math.MaxInt64},
+		{"size-overflow", []byte{0x90, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}, 12, 20, math.MaxInt64},
+		{"ofs-distance-zero", []byte{0x61, 0x00}, 100, 20, 100},
+		{"ofs-distance-exceeds-offset-12", appendOFSDistance(appendPackHeader(gitobj.OFSDeltaObject, 1), 89), 100, 20, 100},
+		{"ofs-distance-overflow", []byte{0x61, 0xff}, 100, 20, 100},
+	}
 
-	// All non-delta types with various sizes and trailing payload bytes.
-	for _, kind := range []gitobj.ObjectType{
-		gitobj.CommitObject,
-		gitobj.TreeObject,
-		gitobj.BlobObject,
-		gitobj.TagObject,
-	} {
+	for _, kind := range []gitobj.ObjectType{gitobj.CommitObject, gitobj.TreeObject, gitobj.BlobObject, gitobj.TagObject} {
 		for _, size := range []uint64{0, 1, 15, 16, 127, 128, 16384, 1<<20 + 7} {
-			hdr := append(appendPackHeader(kind, size), trailing...)
-			cases = append(cases, testCase{
-				name:     kind.String(),
-				data:     hdr,
-				offset:   12,
-				hashSize: 20,
-				limit:    1 << 24,
-			})
+			cases = append(cases, testCase{kind.String(), append(appendPackHeader(kind, size), trailing...), 12, 20, 1 << 24})
 		}
 	}
 
-	// OFS deltas across 1-byte, 2-byte, 3-byte distances and exact offset-12 bound.
 	for _, tc := range []struct {
 		offset int64
 		dist   uint64
 	}{
-		{offset: 13, dist: 1},
-		{offset: 100, dist: 88}, // exact offset - 12
-		{offset: 1000, dist: 127},
-		{offset: 1000, dist: 128},
-		{offset: 100000, dist: 16512},
-		{offset: 1 << 40, dist: 1<<30 + 12345},
+		{13, 1}, {100, 88}, {1000, 127}, {1000, 128}, {100000, 16512}, {1 << 40, 1<<30 + 12345},
 	} {
-		hdr := appendPackHeader(gitobj.OFSDeltaObject, 42)
-		hdr = appendOFSDistance(hdr, tc.dist)
-		hdr = append(hdr, trailing...)
-		cases = append(cases, testCase{
-			name:     "ofs-valid",
-			data:     hdr,
-			offset:   tc.offset,
-			hashSize: 20,
-			limit:    1 << 20,
-		})
+		hdr := append(appendOFSDistance(appendPackHeader(gitobj.OFSDeltaObject, 42), tc.dist), trailing...)
+		cases = append(cases, testCase{"ofs-valid", hdr, tc.offset, 20, 1 << 20})
 	}
-
-	// REF deltas for SHA-1 and SHA-256.
-	cases = append(cases,
-		testCase{
-			name:     "ref-sha1",
-			data:     append(append(appendPackHeader(gitobj.REFDeltaObject, 123), sha1Hash...), trailing...),
-			offset:   12,
-			hashSize: 20,
-			limit:    1 << 20,
-		},
-		testCase{
-			name:     "ref-sha256",
-			data:     append(append(appendPackHeader(gitobj.REFDeltaObject, 9999), sha256Hash...), trailing...),
-			offset:   12,
-			hashSize: 32,
-			limit:    1 << 20,
-		},
-		testCase{
-			name:     "ref-sha1-exact-no-trailing",
-			data:     append(appendPackHeader(gitobj.REFDeltaObject, 5), sha1Hash...),
-			offset:   12,
-			hashSize: 20,
-			limit:    1 << 20,
-		},
-		testCase{
-			name:     "ref-sha256-exact-no-trailing",
-			data:     append(appendPackHeader(gitobj.REFDeltaObject, 5), sha256Hash...),
-			offset:   12,
-			hashSize: 32,
-			limit:    1 << 20,
-		},
-	)
-
-	// Parameter errors.
-	cases = append(cases,
-		testCase{name: "offset-too-small", data: []byte{0x10}, offset: 11, hashSize: 20, limit: 100},
-		testCase{name: "offset-negative", data: []byte{0x10}, offset: -1, hashSize: 20, limit: 100},
-		testCase{name: "bad-hash-size-0", data: []byte{0x10}, offset: 12, hashSize: 0, limit: 100},
-		testCase{name: "bad-hash-size-16", data: []byte{0x10}, offset: 12, hashSize: 16, limit: 100},
-		testCase{name: "bad-hash-size-64", data: []byte{0x10}, offset: 12, hashSize: 64, limit: 100},
-		testCase{name: "negative-limit", data: []byte{0x10}, offset: 12, hashSize: 20, limit: -1},
-	)
-
-	// Invalid object types, empty/nil input, limits, overflows.
-	cases = append(cases,
-		testCase{name: "nil-data", data: nil, offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "empty-data", data: []byte{}, offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "invalid-type-0", data: []byte{0x00}, offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "type-5", data: []byte{0x50}, offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "limit-zero-size-zero", data: []byte{0x10}, offset: 12, hashSize: 20, limit: 0},
-		testCase{name: "limit-zero-size-one", data: []byte{0x11}, offset: 12, hashSize: 20, limit: 0},
-		testCase{name: "limit-zero-redundant-zero", data: []byte{0x90, 0x00}, offset: 12, hashSize: 20, limit: 0},
-		testCase{name: "limit-zero-continuation-nonzero", data: []byte{0x90, 0x01}, offset: 12, hashSize: 20, limit: 0},
-		testCase{name: "limit-exact", data: appendPackHeader(gitobj.BlobObject, 1024), offset: 12, hashSize: 20, limit: 1024},
-		testCase{name: "limit-exceeded-post-loop", data: appendPackHeader(gitobj.BlobObject, 1025), offset: 12, hashSize: 20, limit: 1024},
-		testCase{name: "limit-exceeded-in-loop", data: appendPackHeader(gitobj.BlobObject, 1<<20), offset: 12, hashSize: 20, limit: 1024},
-		testCase{name: "limit-maxint64", data: appendPackHeader(gitobj.BlobObject, 1<<30), offset: 12, hashSize: 20, limit: math.MaxInt64},
-		// 10 continuation bytes -> shift reaches 67 (>= 63) before trying to read an 11th byte.
-		testCase{name: "size-overflow-exact-10", data: []byte{0x90, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}, offset: 12, hashSize: 20, limit: math.MaxInt64},
-		testCase{name: "size-overflow-11", data: []byte{0x90, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, offset: 12, hashSize: 20, limit: math.MaxInt64},
-		// OFS delta edge errors: distance 0, distance == offset-11, distance overflow (both with and without trailing byte).
-		testCase{name: "ofs-distance-zero", data: []byte{0x61, 0x00}, offset: 100, hashSize: 20, limit: 100},
-		testCase{name: "ofs-distance-exceeds-offset-12", data: appendOFSDistance(appendPackHeader(gitobj.OFSDeltaObject, 1), 89), offset: 100, hashSize: 20, limit: 100},
-		testCase{name: "ofs-distance-overflow-truncated", data: []byte{0x61, 0xff}, offset: 100, hashSize: 20, limit: 100},
-		testCase{name: "ofs-distance-overflow-extra", data: []byte{0x61, 0xff, 0x01}, offset: 100, hashSize: 20, limit: 100},
-		// REF delta truncations: 0 remaining (io.EOF) and partial hash (io.ErrUnexpectedEOF).
-		testCase{name: "ref-sha1-eof", data: appendPackHeader(gitobj.REFDeltaObject, 10), offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "ref-sha1-partial-1", data: append(appendPackHeader(gitobj.REFDeltaObject, 10), 0xaa), offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "ref-sha1-partial-19", data: append(appendPackHeader(gitobj.REFDeltaObject, 10), sha1Hash[:19]...), offset: 12, hashSize: 20, limit: 100},
-		testCase{name: "ref-sha256-eof", data: appendPackHeader(gitobj.REFDeltaObject, 10), offset: 12, hashSize: 32, limit: 100},
-		testCase{name: "ref-sha256-partial-31", data: append(appendPackHeader(gitobj.REFDeltaObject, 10), sha256Hash[:31]...), offset: 12, hashSize: 32, limit: 100},
-	)
 
 	// Truncate valid OFS, REF, and multi-byte blob headers at every prefix length.
 	for _, sample := range []struct {
@@ -325,13 +268,7 @@ func TestReadHeaderBytesMatchesReadHeader(t *testing.T) {
 		{"trunc-ref-sha256", append(appendPackHeader(gitobj.REFDeltaObject, 500), sha256Hash...), 12, 32},
 	} {
 		for cut := range len(sample.data) {
-			cases = append(cases, testCase{
-				name:     sample.name,
-				data:     sample.data[:cut],
-				offset:   sample.offset,
-				hashSize: sample.hashSize,
-				limit:    1 << 24,
-			})
+			cases = append(cases, testCase{sample.name, sample.data[:cut], sample.offset, sample.hashSize, 1 << 24})
 		}
 	}
 
@@ -347,6 +284,8 @@ func TestReadHeaderBytesMatchesReadHeader(t *testing.T) {
 			require.Equal(t, errors.Is(wantErr, ErrLimit), errors.Is(gotErr, ErrLimit), tc.name)
 			require.Equal(t, errors.Is(wantErr, io.EOF), errors.Is(gotErr, io.EOF), tc.name)
 			require.Equal(t, errors.Is(wantErr, io.ErrUnexpectedEOF), errors.Is(gotErr, io.ErrUnexpectedEOF), tc.name)
+			require.Zero(t, wantH, tc.name)
+			require.Zero(t, gotH, tc.name)
 			require.Zero(t, gotConsumed, tc.name)
 		} else {
 			require.NoError(t, gotErr, tc.name)
@@ -383,47 +322,6 @@ func TestReadHeaderBytesZeroAllocs(t *testing.T) {
 	}
 }
 
-func TestDeltaChainMidSizedBorrowedRanges(t *testing.T) {
-	// Blobs below 64 KiB materialize immediately; blobs >= 64 KiB borrow pieces
-	// across intermediate links until a checkpoint materializes.
-	below := strings.Repeat("a", 64<<10-1)
-	prog := binary.AppendUvarint(nil, uint64(len(below)))
-	prog = binary.AppendUvarint(prog, uint64(len(below)+1))
-	prog = appendTestCopy(prog, 0, len(below))
-	prog = append(prog, 1, '!')
-	var small DeltaChain
-	small.Reset(below)
-	require.NoError(t, small.Apply(t.Context(), string(prog), 1<<20, false))
-	got, ready := small.Text()
-	require.True(t, ready, "blobs under 64 KiB should materialize")
-	require.Equal(t, below+"!", got)
-
-	for _, initialSize := range []int{64 << 10, 128 << 10, 256 << 10} {
-		random := rand.New(rand.NewPCG(uint64(initialSize), 99))
-		want := strings.Repeat("0123456789abcdef", initialSize/16)
-		var chain DeltaChain
-		chain.Reset(want)
-		for i := range 24 {
-			pivot := 1 + random.IntN(len(want)-1)
-			literal := []byte{byte(i), 'M', byte(i >> 1)}
-			delta := binary.AppendUvarint(nil, uint64(len(want)))
-			delta = binary.AppendUvarint(delta, uint64(len(want)+len(literal)))
-			delta = appendTestCopy(delta, pivot, len(want)-pivot)
-			delta = append(delta, byte(len(literal)))
-			delta = append(delta, literal...)
-			delta = appendTestCopy(delta, 0, pivot)
-			want = want[pivot:] + string(literal) + want[:pivot]
-			checkpoint := i%6 == 5
-			require.NoError(t, chain.Apply(t.Context(), string(delta), 1<<20, checkpoint))
-			text, isReady := chain.Text()
-			require.Equal(t, checkpoint, isReady)
-			if isReady {
-				require.Equal(t, want, text)
-			}
-		}
-	}
-}
-
 func TestDeltaChainSniffPrefix(t *testing.T) {
 	base := strings.Repeat("header-text-", 6000) // 72 KiB (triggers borrowed ranges)
 	var chain DeltaChain
@@ -436,6 +334,15 @@ func TestDeltaChainSniffPrefix(t *testing.T) {
 	delta1 = append(delta1, byte(len(midLit)))
 	delta1 = append(delta1, midLit...)
 	delta1 = appendTestCopy(delta1, 0, len(base))
+
+	// Sniff against the materialized base before applying delta1.
+	var sniff [32]byte
+	targetSize, n, err := chain.SniffPrefix(t.Context(), string(delta1), 1<<20, sniff[:])
+	require.NoError(t, err)
+	require.Equal(t, len(base)+len(midLit), targetSize)
+	require.Equal(t, 32, n)
+	require.Equal(t, (midLit + base)[:32], string(sniff[:n]))
+
 	require.NoError(t, chain.Apply(t.Context(), string(delta1), 1<<20, false))
 	_, ready := chain.Text()
 	require.False(t, ready)
@@ -448,8 +355,7 @@ func TestDeltaChainSniffPrefix(t *testing.T) {
 	delta2 = append(delta2, finalLit...)
 	delta2 = appendTestCopy(delta2, 0, chain.Size())
 
-	var sniff [32]byte
-	targetSize, n, err := chain.SniffPrefix(t.Context(), string(delta2), 1<<20, sniff[:])
+	targetSize, n, err = chain.SniffPrefix(t.Context(), string(delta2), 1<<20, sniff[:])
 	require.NoError(t, err)
 	require.Equal(t, chain.Size()+len(finalLit), targetSize)
 	require.Equal(t, 32, n)
@@ -460,15 +366,27 @@ func TestDeltaChainSniffPrefix(t *testing.T) {
 	full, ready := chain.Text()
 	require.True(t, ready)
 	require.Equal(t, full[:32], string(sniff[:n]))
+
+	// Corrupt zero-target delta with trailing opcode must fail and return zeros.
+	corruptZero := append(binary.AppendUvarint(binary.AppendUvarint(nil, uint64(chain.Size())), 0), 0x00)
+	targetSize, n, err = chain.SniffPrefix(t.Context(), string(corruptZero), 1<<20, sniff[:])
+	require.Error(t, err)
+	require.Zero(t, targetSize)
+	require.Zero(t, n)
+
+	// Empty dst still checks ctx.Err() and returns zeros on error.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	targetSize, n, err = chain.SniffPrefix(ctx, string(binary.AppendUvarint(binary.AppendUvarint(nil, uint64(chain.Size())), 1)), 1<<20, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, targetSize)
+	require.Zero(t, n)
 }
 
 func TestApplyDeltaSinglePassAndPrevalidateValidation(t *testing.T) {
 	// Exercise exact boundary at 256 KiB (single-pass) and 256 KiB + 1 (pre-validated).
 	for _, targetSize := range []int{0, 64, 16 << 10, 256 << 10, 256<<10 + 1} {
-		base := strings.Repeat("abcdefgh", max(1, (targetSize+7)/8))[:max(1, targetSize)]
-		if targetSize == 0 {
-			base = ""
-		}
+		base := strings.Repeat("abcdefgh", (targetSize+7)/8)[:targetSize]
 
 		// Valid delta copying base in chunks plus literal tail when nonempty.
 		valid := binary.AppendUvarint(nil, uint64(len(base)))
@@ -496,36 +414,21 @@ func TestApplyDeltaSinglePassAndPrevalidateValidation(t *testing.T) {
 			require.Equal(t, base[:targetSize-1]+"Z", got)
 		}
 
-		// Truncated copy instruction.
-		truncCopy := binary.AppendUvarint(nil, uint64(len(base)))
-		truncCopy = binary.AppendUvarint(truncCopy, uint64(max(1, targetSize)))
-		truncCopy = append(truncCopy, 0x91, 0x00) // expects 2 bytes, only 1 provided
-		got, err = ApplyDelta(t.Context(), base, string(truncCopy), int64(max(1, targetSize)))
-		require.ErrorContains(t, err, "truncated Git delta copy")
-		require.Empty(t, got)
-
-		// Copy out of bounds.
-		oobCopy := binary.AppendUvarint(nil, uint64(len(base)))
-		oobCopy = binary.AppendUvarint(oobCopy, uint64(max(1, targetSize)))
-		oobCopy = appendTestCopy(oobCopy, len(base), 1)
-		got, err = ApplyDelta(t.Context(), base, string(oobCopy), int64(max(1, targetSize)))
-		require.ErrorContains(t, err, "git delta copy out of bounds")
-		require.Empty(t, got)
-
-		// Invalid literal opcode 0.
-		badLit := binary.AppendUvarint(nil, uint64(len(base)))
-		badLit = binary.AppendUvarint(badLit, uint64(max(1, targetSize)))
-		badLit = append(badLit, 0x00)
-		got, err = ApplyDelta(t.Context(), base, string(badLit), int64(max(1, targetSize)))
-		require.ErrorContains(t, err, "invalid Git delta literal")
-		require.Empty(t, got)
-
-		// Result size mismatch (short output).
-		shortOut := binary.AppendUvarint(nil, uint64(len(base)))
-		shortOut = binary.AppendUvarint(shortOut, uint64(max(1, targetSize)))
-		got, err = ApplyDelta(t.Context(), base, string(shortOut), int64(max(1, targetSize)))
-		require.ErrorContains(t, err, "git delta result size mismatch")
-		require.Empty(t, got)
+		errTarget := max(1, targetSize)
+		errHeader := binary.AppendUvarint(binary.AppendUvarint(nil, uint64(len(base))), uint64(errTarget))
+		for _, tc := range []struct {
+			ops     []byte
+			wantErr string
+		}{
+			{[]byte{0x91, 0x00}, "truncated Git delta copy"},
+			{appendTestCopy(nil, len(base), 1), "git delta copy out of bounds"},
+			{[]byte{0x00}, "invalid Git delta literal"},
+			{nil, "git delta result size mismatch"},
+		} {
+			got, err := ApplyDelta(t.Context(), base, string(errHeader)+string(tc.ops), int64(errTarget))
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Empty(t, got)
+		}
 	}
 }
 

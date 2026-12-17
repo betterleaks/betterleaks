@@ -70,56 +70,38 @@ func (s *DeltaChain) SniffPrefix(ctx context.Context, delta string, limit int64,
 	if err != nil {
 		return 0, 0, err
 	}
-	if len(dst) == 0 || p.target == 0 {
+	if len(dst) == 0 && p.target > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
 		return p.target, 0, nil
 	}
-	source := s.pieces
-	if len(source) == 0 {
-		source = []deltaPiece{{end: s.size, text: s.raw}}
-	}
 	n := 0
-	write := func(text string) error {
-		copied := copy(dst[n:], text)
-		n += copied
+	err = p.walk(ctx, s.raw, s.pieces, func(text string) error {
+		n += copy(dst[n:], text)
 		if n >= len(dst) {
 			return errSniffDone
 		}
 		return nil
-	}
-	err = p.walk(ctx, func(offset, count int, literal string) error {
-		if literal != "" {
-			return write(literal)
-		}
-		return visitRange(source, offset, count, write)
 	})
-	if errors.Is(err, errSniffDone) {
-		err = nil
+	if err != nil && !errors.Is(err, errSniffDone) {
+		return 0, 0, err
 	}
-	return p.target, n, err
+	return p.target, n, nil
 }
 
 // applyPieces leaves the previous version intact when a fragmented delta
 // exceeds the metadata budget. Apply can then copy from the original pieces.
 func (s *DeltaChain) applyPieces(ctx context.Context, p deltaProgram) error {
-	source := s.pieces
-	if len(source) == 0 {
-		source = []deltaPiece{{end: s.size, text: s.raw}}
-	}
 	out := s.scratch[:0]
 	size := 0
-	appendPiece := func(text string) error {
+	err := p.walk(ctx, s.raw, s.pieces, func(text string) error {
 		if len(out) >= 2048 {
 			return errFragmented
 		}
 		size += len(text)
 		out = append(out, deltaPiece{size, text})
 		return nil
-	}
-	err := p.walk(ctx, func(offset, n int, literal string) error {
-		if literal != "" {
-			return appendPiece(literal)
-		}
-		return visitRange(source, offset, n, appendPiece)
 	})
 	if err != nil {
 		clear(out)

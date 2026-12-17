@@ -2,6 +2,7 @@ package gogit
 
 import (
 	"context"
+	"errors"
 	"hash/maphash"
 	"maps"
 	"strings"
@@ -14,19 +15,15 @@ import (
 )
 
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
-	cloned := !cloneAttrs
-	ownedAttrs := func() map[string]string {
-		if !cloned {
-			attrs = maps.Clone(attrs)
-			cloned = true
-		}
-		return attrs
-	}
 	emit := func(raw string, line int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: ownedAttrs()}, nil)
+		if cloneAttrs {
+			attrs = maps.Clone(attrs)
+			cloneAttrs = false
+		}
+		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
 	}
 	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
 	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
@@ -55,7 +52,7 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 		if dst == "" {
 			return nil
 		}
-		return w.archive(ctx, c.To.Name, dst, ownedAttrs(), yield)
+		return w.archive(ctx, c.To.Name, dst, attrs, yield)
 	}
 	if c.From.Name == "" || kindChanged {
 		return emit(dst, 1)
@@ -171,18 +168,16 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	}
 	lines := &d.lines
 	lines.reset(oldCount)
-	linesReleased := false
-	releaseLines := func() {
-		if !linesReleased {
-			linesReleased = true
-			lines.release()
+	largeDiff := oldCount > 12288 || newCount > 12288
+	dropLarge := func() {
+		if largeDiff {
+			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
+			largeDiff = false
 		}
 	}
 	defer func() {
-		releaseLines()
-		if oldCount > 12288 || newCount > 12288 {
-			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
-		}
+		lines.release()
+		dropLarge()
 	}()
 	d.classes = resize(d.classes, oldCount+newCount)
 	oldClasses, newClasses := d.classes[:oldCount], d.classes[oldCount:]
@@ -265,22 +260,18 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	}
 	// Release line dictionary now that tokenization/pruning finished so
 	// references to src lines are cleared before edit search or blocking yield.
-	releaseLines()
+	lines.release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(current) == 0 {
-		if oldCount > 12288 || newCount > 12288 {
-			*d = lineDiffer{} //nolint:exhaustruct // Drop large scratch before blocking yield.
-		}
-		return add(dst, 1)
+	var edits []edit
+	var complete bool
+	if len(current) > 0 {
+		edits, complete = d.search.diff(ctx, old, current, diffTimeout)
 	}
-	edits, complete := d.search.diff(ctx, old, current, diffTimeout)
-	if oldCount > 12288 || newCount > 12288 {
-		// Drop large scratch arrays before calling potentially blocking yield().
-		// Local slices starts and positions remain valid for the emission loop.
-		*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
-	}
+	// Drop large scratch arrays before calling potentially blocking yield().
+	// Local slices starts and positions remain valid for the emission loop.
+	dropLarge()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -349,6 +340,9 @@ func (t *lineTable) reset(n int) {
 }
 
 func (t *lineTable) release() {
+	if len(t.used) == 0 {
+		return
+	}
 	t.count = 0
 	if len(t.slots) > 1<<16 {
 		// Retain only tables of moderate size between diffs.
@@ -540,8 +534,26 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool)
 		maxBlob = defaultMaxBlobBytes
 	}
 	checkArchive := isDest && w.source.MaxArchiveDepth > 0
-	allowEarlySkip := !checkArchive || w.source.BuiltinArchiveFormats
-	return w.store.readBlobForScan(e.TreeEntry.Hash, e.Name, maxBlob, checkArchive, allowEarlySkip)
+	skip := binarySkipPolicy{
+		path:         e.Name,
+		maxBlobBytes: maxBlob,
+		checkArchive: checkArchive,
+		enabled:      !checkArchive || w.source.BuiltinArchiveFormats,
+	}
+	obj, err := w.store.readWithOptions(e.TreeEntry.Hash, true, skip)
+	if errors.Is(err, errSkippedBinary) {
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if obj.kind != gitobj.BlobObject {
+		return "", false, gitobj.ErrObjectNotFound
+	}
+	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
+		return "", false, err
+	}
+	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
 }
 
 func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string]string, yield sources.FragmentsFunc) error {

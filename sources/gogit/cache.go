@@ -15,9 +15,9 @@ import (
 // reduce lock contention while strictly capping single-object size so multi-MB
 // files cannot evict active delta bases.
 type objectCache struct {
-	large        [4]*gitobj.ObjectCache
-	single       *gitobj.ObjectCache // fallback for tiny (<16 MiB) explicit budgets
-	small        [16]*gitobj.ObjectCache
+	small        []*gitobj.ObjectCache
+	large        []*gitobj.ObjectCache
+	maxSmallTree int64
 	maxLargeItem int64
 }
 
@@ -34,44 +34,48 @@ const (
 )
 
 func newObjectCache(budget gitobj.FileSize) *objectCache {
-	c := new(objectCache)
-	if budget >= 16<<20 {
-		smallBudget := min(budget*3/8, 64<<20)
-		smallShard := smallBudget / gitobj.FileSize(len(c.small))
-		for i := range c.small {
-			sh := gitobj.NewObjectCache(smallShard)
-			sh.EntryOverhead = cacheEntryOverhead
-			c.small[i] = sh
+	if budget < 16<<20 {
+		return &objectCache{
+			small:        nil,
+			large:        []*gitobj.ObjectCache{gitobj.NewObjectCache(budget)},
+			maxSmallTree: 0,
+			maxLargeItem: int64(budget),
 		}
-		budget -= smallShard * gitobj.FileSize(len(c.small))
-
-		largeShard := budget / gitobj.FileSize(len(c.large))
-		for i := range c.large {
-			sh := gitobj.NewObjectCache(largeShard)
-			sh.EntryOverhead = cacheEntryOverhead
-			c.large[i] = sh
-		}
-		c.maxLargeItem = min(int64(largeShard)/2, maxCachedObject)
-		return c
 	}
-	c.single = gitobj.NewObjectCache(budget)
-	return c
+	const smallShards, largeShards = 16, 4
+	smallBudget := min(budget*3/8, 64<<20)
+	smallShard := smallBudget / smallShards
+	small := make([]*gitobj.ObjectCache, smallShards)
+	for i := range small {
+		sh := gitobj.NewObjectCache(smallShard)
+		sh.EntryOverhead = cacheEntryOverhead
+		small[i] = sh
+	}
+	budget -= smallShard * smallShards
+
+	largeShard := budget / largeShards
+	large := make([]*gitobj.ObjectCache, largeShards)
+	for i := range large {
+		sh := gitobj.NewObjectCache(largeShard)
+		sh.EntryOverhead = cacheEntryOverhead
+		large[i] = sh
+	}
+	return &objectCache{
+		small:        small,
+		large:        large,
+		maxSmallTree: min(int64(small[0].MaxSize)-cacheEntryOverhead, maxSmallTreeBytes),
+		maxLargeItem: min(int64(largeShard)/2, maxCachedObject),
+	}
 }
 
 func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
-	if shard := c.small[int(id.Bytes()[0])%len(c.small)]; shard != nil {
-		if o, ok := shard.Get(id); ok {
+	if len(c.small) > 0 {
+		if o, ok := c.small[int(id.Bytes()[0])%len(c.small)].Get(id); ok {
 			return o, true
 		}
 	}
-	if shard := c.large[int(id.Bytes()[1])%len(c.large)]; shard != nil {
-		if o, ok := shard.Get(id); ok {
-			return o, true
-		}
-		return nil, false
-	}
-	if c.single != nil {
-		return c.single.Get(id)
+	if len(c.large) > 0 {
+		return c.large[int(id.Bytes()[1])%len(c.large)].Get(id)
 	}
 	return nil, false
 }
@@ -83,19 +87,12 @@ func (c *objectCache) Put(o gitobj.EncodedObject) {
 	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
 		work = stored.work
 	}
-	isSmallOrTree := size < smallObjectMaxBytes || (o.Type() == gitobj.TreeObject && size <= maxSmallTreeBytes)
-	if isSmallOrTree && c.small[0] != nil {
+	if len(c.small) > 0 && (size < smallObjectMaxBytes || (o.Type() == gitobj.TreeObject && size <= c.maxSmallTree)) {
 		c.small[int(id.Bytes()[0])%len(c.small)].Put(o, work)
 		return
 	}
-	if c.large[0] != nil {
-		if size <= c.maxLargeItem {
-			c.large[int(id.Bytes()[1])%len(c.large)].Put(o, work)
-		}
-		return
-	}
-	if c.single != nil {
-		c.single.Put(o, work)
+	if len(c.large) > 0 && size <= c.maxLargeItem {
+		c.large[int(id.Bytes()[1])%len(c.large)].Put(o, work)
 	}
 }
 
@@ -105,25 +102,11 @@ const inflateWork = 16
 
 func (c *objectCache) Clear() {
 	for _, s := range c.small {
-		if s != nil {
-			s.Clear()
-		}
+		s.Clear()
 	}
 	for _, l := range c.large {
-		if l != nil {
-			l.Clear()
-		}
+		l.Clear()
 	}
-	if c.single != nil {
-		c.single.Clear()
-	}
-}
-
-func (c *objectCache) Close() {
-	if c == nil {
-		return
-	}
-	c.Clear()
 }
 
 // Merge commits and branch histories often compare the same pair of blobs.

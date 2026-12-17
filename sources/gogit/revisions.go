@@ -27,18 +27,16 @@ func (r *repository) Config() (*config.Config, error) { return r.Storer.Config()
 func (r *repository) Head() (*gitobj.Reference, error) {
 	return gitobj.ResolveReference(r.Storer, gitobj.HEAD)
 }
-func commitCacheSlot(id gitobj.Hash) int {
-	b := id.Bytes()
-	return (int(b[0]) << 4) | int(b[1]>>4)
-}
-
 func (r *repository) CommitObject(id gitobj.Hash) (*gitobj.Commit, error) {
 	store, cached := r.Storer.(*objectStorage)
+	var slot int
 	if cached {
 		if err := store.ctx.Err(); err != nil {
 			return nil, err
 		}
-		if c := store.commits[commitCacheSlot(id)].Load(); c != nil && c.Hash == id {
+		b := id.Bytes()
+		slot = (int(b[0])<<8 | int(b[1])) & (len(store.commits) - 1)
+		if c := store.commits[slot].Load(); c != nil && c.Hash == id {
 			return c, nil
 		}
 	}
@@ -48,7 +46,7 @@ func (r *repository) CommitObject(id gitobj.Hash) (*gitobj.Commit, error) {
 	}
 	c, err := gitobj.DecodeCommit(r.Storer, o)
 	if cached && err == nil && o.Size() <= 4<<10 {
-		store.commits[commitCacheSlot(id)].Store(c)
+		store.commits[slot].Store(c)
 	}
 	return c, err
 }
