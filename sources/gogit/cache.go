@@ -23,16 +23,20 @@ type objectCache struct {
 
 const (
 	smallObjectMaxBytes = 8 << 10
+	// maxSmallTreeBytes routes directory trees up to 512 KiB into the dedicated
+	// 16-shard small/tree tier so multi-MB blobs cannot evict large monorepo
+	// directory trees (e.g., db/migrate/).
+	maxSmallTreeBytes = 512 << 10
 	// cacheEntryOverhead accounts for cacheEntry, map slot, and heap queue
 	// metadata so live Go heap stays proportional to the configured budget.
 	cacheEntryOverhead = 160
-	maxCachedObject    = 4 << 20
+	maxCachedObject    = 8 << 20
 )
 
 func newObjectCache(budget gitobj.FileSize) *objectCache {
 	c := new(objectCache)
 	if budget >= 16<<20 {
-		smallBudget := min(budget*3/8, 24<<20)
+		smallBudget := min(budget*3/8, 64<<20)
 		smallShard := smallBudget / gitobj.FileSize(len(c.small))
 		for i := range c.small {
 			sh := gitobj.NewObjectCache(smallShard)
@@ -79,7 +83,8 @@ func (c *objectCache) Put(o gitobj.EncodedObject) {
 	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
 		work = stored.work
 	}
-	if size < smallObjectMaxBytes && c.small[0] != nil {
+	isSmallOrTree := size < smallObjectMaxBytes || (o.Type() == gitobj.TreeObject && size <= maxSmallTreeBytes)
+	if isSmallOrTree && c.small[0] != nil {
 		c.small[int(id.Bytes()[0])%len(c.small)].Put(o, work)
 		return
 	}

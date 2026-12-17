@@ -17,8 +17,8 @@ func TestPackWindowsReadEvictAndFallback(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.pack")
 
-	// Create a 2 MiB patterned file across 512 blocks of 4 KiB.
-	const totalSize = 2 << 20
+	// Create a 6 MiB patterned file across 1536 blocks of 4 KiB.
+	const totalSize = 6 << 20
 	const blockSize = 4 << 10
 	data := make([]byte, totalSize)
 	for i := range data {
@@ -30,9 +30,9 @@ func TestPackWindowsReadEvictAndFallback(t *testing.T) {
 	require.NoError(t, err)
 	defer f.Close()
 
-	// 64 shards * 2 slots * 4 KiB = 512 KiB (smaller than the 2 MiB file,
-	// forcing CLOCK evictions across every shard).
-	pw := NewPackWindows(f, totalSize, blockSize, 128)
+	// 512 shards * 2 slots * 4 KiB = 4 MiB (< 6 MiB file), forcing CLOCK
+	// evictions across every shard while keeping 2*stride in bounds.
+	pw := NewPackWindows(f, totalSize, blockSize, packCacheShards*2)
 	require.NotNil(t, pw)
 	defer func() { require.NoError(t, pw.Close()) }()
 

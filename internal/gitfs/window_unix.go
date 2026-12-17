@@ -28,7 +28,7 @@ func (w *PackWindow) Release() {
 }
 
 const (
-	packCacheShards      = 64
+	packCacheShards      = 512
 	packMaxSlotsPerShard = 16
 )
 

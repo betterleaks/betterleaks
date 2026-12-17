@@ -99,10 +99,16 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 		for _, p := range reader.packs {
 			totalPackBytes += p.end
 		}
-		if totalPackBytes > 0 && totalPackBytes <= 24<<20 {
+		switch {
+		case totalPackBytes > 0 && totalPackBytes <= 24<<20:
 			budget = 24
-		} else {
+		case totalPackBytes <= 512<<20:
 			budget = 64
+		default:
+			// Scale smoothly for multi-GiB monorepos (e.g., 2.8 GiB -> 208 MiB)
+			// while remaining far below Baseline's 512 MiB + full pack mmap.
+			extra := int((totalPackBytes - (512 << 20)) >> 24)
+			budget = min(64+extra, 224)
 		}
 	}
 	reader.objects = newObjectCache(gitobj.FileSize(budget) << 20)

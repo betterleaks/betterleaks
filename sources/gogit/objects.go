@@ -33,8 +33,9 @@ type objectStorage struct {
 	objects    *objectCache
 	loads      [256]loadShard
 	// Cache decoded parents shared by the walk and its workers. Only commit
-	// bodies up to 16 KiB qualify, bounding their retained input to 4 MiB.
-	commits  [256]atomic.Pointer[gitobj.Commit]
+	// bodies up to 4 KiB qualify, bounding their retained input cleanly even on
+	// 600k-commit monorepos.
+	commits  [4096]atomic.Pointer[gitobj.Commit]
 	ctx      context.Context
 	limit    int64
 	packs    []*objectPack
@@ -45,7 +46,8 @@ type objectStorage struct {
 }
 
 const (
-	largeObjectGateBytes = 1 << 20
+	deltaSniffMinBytes   = 1 << 20
+	largeObjectGateBytes = 4 << 20
 	hugeObjectGateBytes  = 16 << 20
 )
 

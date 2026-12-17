@@ -68,7 +68,8 @@ type Source struct {
 	Workers int
 	// CacheMiB limits cached materialized content bytes, including per-entry
 	// cache metadata overhead. Zero selects a repository-aware default (24 MiB
-	// for repositories with <=24 MiB of packfiles, 64 MiB otherwise).
+	// for packs <=24 MiB, 64 MiB up to 512 MiB, scaling smoothly up to 224 MiB
+	// for multi-GiB packfiles).
 	CacheMiB int
 	// DiskCacheMiB enables a private temporary cache of large reconstructed
 	// objects, for repositories with deep delta chains of large files. The file

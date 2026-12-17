@@ -1,6 +1,7 @@
 package gogit
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -36,10 +37,13 @@ type objectPack struct {
 
 const (
 	directPackLimit       = 32
-	smallPackMmapMaxBytes = 24 << 20 // Directly mmap small packfiles <=24 MiB (e.g., Flask)
-	smallPackMmapTotalMax = 32 << 20 // Cap cumulative directly-mapped small packfiles
-	packWindowBytes       = 32 << 10 // 32 KiB sharded off-heap pread cache blocks (1024 blocks = 32 MiB max RSS)
-	packMaxWindows        = 1024
+	smallPackMmapMaxBytes = 24 << 20  // Directly mmap small packfiles <=24 MiB (e.g., Flask)
+	smallPackMmapTotalMax = 32 << 20  // Cap cumulative directly-mapped small packfiles
+	largePackThreshold    = 512 << 20 // Scale PackWindows to 64 MiB for multi-GiB packfiles
+	packWindowBytes       = 16 << 10  // 16 KiB off-heap blocks for ordinary packs (2048 = 32 MiB)
+	packMaxWindows        = 2048
+	packLargeWindowBytes  = 8 << 10 // 8 KiB off-heap blocks for >512 MiB packs (8192 = 64 MiB)
+	packLargeMaxWindows   = 8192
 )
 
 func (s *objectStorage) openPacks(fs readOnlyFS) error {
@@ -122,7 +126,11 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 		if mapped, ok := f.(interface{ Bytes() []byte }); ok && int64(len(mapped.Bytes())) == end {
 			p.data = mapped.Bytes()
 		} else if raw, ok := f.(interface{ RawFile() *os.File }); ok && raw.RawFile() != nil {
-			p.windows = gitfs.NewPackWindows(raw.RawFile(), end, packWindowBytes, packMaxWindows)
+			blockSize, maxWin := int64(packWindowBytes), packMaxWindows
+			if end > largePackThreshold {
+				blockSize, maxWin = int64(packLargeWindowBytes), packLargeMaxWindows
+			}
+			p.windows = gitfs.NewPackWindows(raw.RawFile(), end, blockSize, maxWin)
 		}
 		s.packs = append(s.packs, p)
 		var header [12]byte
@@ -402,10 +410,39 @@ func (r *windowReader) readHeader(offset int64, hashSize int, limit int64) (gitp
 	return gitpack.ReadHeader(r, offset, hashSize, limit)
 }
 
+// prefixReader drains an already-loaded byte prefix (e.g., remaining bytes in
+// the pinned PackWindow after readHeader) before streaming from r, avoiding a
+// redundant pread of the first block when inflating large records directly.
+type prefixReader struct {
+	prefix []byte
+	r      io.Reader
+}
+
+func (p *prefixReader) reset(prefix []byte, r io.Reader) {
+	p.prefix = prefix
+	p.r = r
+}
+
+func (p *prefixReader) clear() {
+	p.prefix = nil
+	p.r = nil
+}
+
+func (p *prefixReader) Read(dst []byte) (int, error) {
+	if len(p.prefix) > 0 {
+		n := copy(dst, p.prefix)
+		p.prefix = p.prefix[n:]
+		return n, nil
+	}
+	return p.r.Read(dst)
+}
+
 type packInflater struct {
 	wr     windowReader
 	pr     packReader
+	pref   prefixReader
 	mapped bytes.Reader
+	br     *bufio.Reader
 	reader io.ReadCloser
 	buffer [32 << 10]byte
 }
@@ -413,7 +450,40 @@ type packInflater struct {
 func (p *packInflater) reset() {
 	p.wr.clear()
 	p.pr.clear()
+	p.pref.clear()
 	p.mapped.Reset(nil)
+	if p.br != nil {
+		p.br.Reset(nil)
+	}
+}
+
+// bufferedStream wraps non-mmapped pack readers in a pooled 64 KiB *bufio.Reader
+// so klauspost/flate uses its specialized huffmanBufioReader instead of falling
+// back to byte-by-byte huffmanGenericReader. Large (>64 KiB) records drain any
+// remaining bytes already pinned in PackWindows and then stream directly from
+// pack.file via 64 KiB preads so multi-MB blobs do not pollute PackWindows.
+func (p *packInflater) bufferedStream(pack *objectPack, r io.Reader, size int) io.Reader {
+	if pack.data != nil {
+		return r
+	}
+	if p.br == nil {
+		p.br = bufio.NewReaderSize(nil, 64<<10)
+	}
+	if pack.windows != nil && size > 64<<10 {
+		off := p.wr.currentOffset()
+		if p.wr.pos < len(p.wr.slice) {
+			rem := p.wr.slice[p.wr.pos:]
+			p.pr.reset(pack.file, off+int64(len(rem)), pack.end)
+			p.pref.reset(rem, &p.pr)
+			p.br.Reset(&p.pref)
+			return p.br
+		}
+		p.pr.reset(pack.file, off, pack.end)
+		p.br.Reset(&p.pr)
+		return p.br
+	}
+	p.br.Reset(r)
+	return p.br
 }
 
 func (p *packInflater) bind(pack *objectPack, offset int64) interface {
@@ -455,11 +525,11 @@ func (p *packInflater) readHeader(pack *objectPack, offset int64, limit int64) (
 	return h, &p.pr, err
 }
 
-// inflateFrom inflates size bytes starting at r. When pack uses bounded
-// windows and the pinned block holds >=64 remaining bytes, it optimistically
-// feeds *bytes.Reader to klauspost/flate so SIMD huffmanBytesReader runs on
-// nearly all records (even large compressible blobs), transparently retrying
-// through *windowReader on the rare record spanning a block boundary.
+// inflateFrom inflates size bytes starting at r. For small records (<=64 KiB)
+// that plausibly fit in the currently pinned PackWindow slice, it feeds
+// *bytes.Reader directly to klauspost/flate (huffmanBytesReader, zero copy).
+// Larger or boundary-crossing records stream through a pooled *bufio.Reader
+// (huffmanBufioReader) without wasting a failed optimistic allocation.
 func (p *packInflater) inflateFrom(ctx context.Context, pack *objectPack, r interface {
 	io.Reader
 	io.ByteReader
@@ -468,8 +538,7 @@ func (p *packInflater) inflateFrom(ctx context.Context, pack *objectPack, r inte
 		if err := p.wr.ensure(); err == nil {
 			rem := p.wr.slice[p.wr.pos:]
 			atEnd := p.wr.off+int64(len(rem)) == p.wr.end
-			minNeed := min(max(size/16, 64), 2048)
-			if len(rem) >= minNeed || atEnd {
+			if atEnd || (size <= 64<<10 && len(rem) >= max(size/4+64, 128)) {
 				p.mapped.Reset(rem)
 				var err error
 				if p.reader == nil {
@@ -488,15 +557,16 @@ func (p *packInflater) inflateFrom(ctx context.Context, pack *objectPack, r inte
 				} else if atEnd {
 					return "", err
 				}
-				// Record crossed a block boundary; fall through to streaming windowReader.
+				// Record crossed a block boundary; fall through to buffered stream.
 			}
 		}
 	}
+	stream := p.bufferedStream(pack, r, size)
 	var err error
 	if p.reader == nil {
-		p.reader, err = zlib.NewReader(r)
+		p.reader, err = zlib.NewReader(stream)
 	} else {
-		err = p.reader.(zlib.Resetter).Reset(r, nil)
+		err = p.reader.(zlib.Resetter).Reset(stream, nil)
 	}
 	if err != nil {
 		return "", err
@@ -676,7 +746,7 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 		// On the final link of a huge blob delta, sniff only the leading 8 KiB
 		// before allocating the full target string so multi-MB deltified
 		// binaries (e.g., compiled test executables) never allocate their target.
-		if i == 0 && skip.enabled && base.kind == gitobj.BlobObject && (versions.Size() >= largeObjectGateBytes || l.size >= largeObjectGateBytes) {
+		if i == 0 && skip.enabled && base.kind == gitobj.BlobObject && (versions.Size() >= deltaSniffMinBytes || l.size >= deltaSniffMinBytes) {
 			var sniff [binarySniffBytes]byte
 			targetSize, n, serr := versions.SniffPrefix(s.ctx, deltaRaw, s.limit, sniff[:])
 			if errors.Is(serr, gitpack.ErrLimit) {
@@ -753,10 +823,11 @@ func (s *objectStorage) tryReadPackedBlobForScan(p *objectPack, offset int64, id
 		// Small blobs go through the shared singleflight read path.
 		return "", false, false, nil
 	}
+	stream := inflater.bufferedStream(p, r, int(header.Size))
 	if inflater.reader == nil {
-		inflater.reader, err = zlib.NewReader(r)
+		inflater.reader, err = zlib.NewReader(stream)
 	} else {
-		err = inflater.reader.(zlib.Resetter).Reset(r, nil)
+		err = inflater.reader.(zlib.Resetter).Reset(stream, nil)
 	}
 	if err != nil {
 		return "", false, true, err

@@ -180,7 +180,7 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	}
 	defer func() {
 		releaseLines()
-		if oldCount > 8192 || newCount > 8192 {
+		if oldCount > 12288 || newCount > 12288 {
 			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
 		}
 	}()
@@ -270,13 +270,13 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 		return err
 	}
 	if len(current) == 0 {
-		if oldCount > 8192 || newCount > 8192 {
+		if oldCount > 12288 || newCount > 12288 {
 			*d = lineDiffer{} //nolint:exhaustruct // Drop large scratch before blocking yield.
 		}
 		return add(dst, 1)
 	}
 	edits, complete := d.search.diff(ctx, old, current, diffTimeout)
-	if oldCount > 8192 || newCount > 8192 {
+	if oldCount > 12288 || newCount > 12288 {
 		// Drop large scratch arrays before calling potentially blocking yield().
 		// Local slices starts and positions remain valid for the emission loop.
 		*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
@@ -350,7 +350,7 @@ func (t *lineTable) reset(n int) {
 
 func (t *lineTable) release() {
 	t.count = 0
-	if len(t.slots) > 1<<15 {
+	if len(t.slots) > 1<<16 {
 		// Retain only tables of moderate size between diffs.
 		*t = lineTable{} //nolint:exhaustruct // Drop every buffer.
 		return
