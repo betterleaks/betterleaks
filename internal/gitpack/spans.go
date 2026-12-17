@@ -29,6 +29,13 @@ func (s *DeltaChain) Reset(base string) {
 // Size returns the byte length of the current version in the chain.
 func (s *DeltaChain) Size() int { return s.size }
 
+// TargetSize validates delta's header against the current chain size and limit
+// and returns the declared reconstructed target size in bytes.
+func (s *DeltaChain) TargetSize(delta string, limit int64) (int, error) {
+	p, err := parseDelta(s.size, delta, limit)
+	return p.target, err
+}
+
 // Text returns the materialized version when available. Passing true to
 // Apply guarantees that this method returns the complete new contents.
 func (s *DeltaChain) Text() (string, bool) { return s.raw, len(s.pieces) == 0 }

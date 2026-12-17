@@ -383,6 +383,26 @@ func TestDeltaChainSniffPrefix(t *testing.T) {
 	require.Zero(t, n)
 }
 
+func TestDeltaChainTargetSize(t *testing.T) {
+	var chain DeltaChain
+	chain.Reset("hello world") // 11 bytes
+
+	valid := binary.AppendUvarint(binary.AppendUvarint(nil, 11), 4<<20)
+	got, err := chain.TargetSize(string(valid), 8<<20)
+	require.NoError(t, err)
+	require.Equal(t, 4<<20, got)
+
+	_, err = chain.TargetSize(string(valid), 1<<20)
+	require.ErrorIs(t, err, ErrLimit)
+
+	wrongBase := binary.AppendUvarint(binary.AppendUvarint(nil, 12), 16)
+	_, err = chain.TargetSize(string(wrongBase), 1<<20)
+	require.ErrorContains(t, err, "base size mismatch")
+
+	_, err = chain.TargetSize("\x80", 1<<20)
+	require.ErrorContains(t, err, "invalid Git delta size")
+}
+
 func TestApplyDeltaSinglePassAndPrevalidateValidation(t *testing.T) {
 	// Exercise exact boundary at 256 KiB (single-pass) and 256 KiB + 1 (pre-validated).
 	for _, targetSize := range []int{0, 64, 16 << 10, 256 << 10, 256<<10 + 1} {

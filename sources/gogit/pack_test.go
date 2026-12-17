@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"context"
+	"crypto/sha1" //nolint:gosec // Git SHA-1 pack trailer for test fixture.
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -22,6 +24,7 @@ import (
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/format/packfile"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 )
 
 type packBytes struct{ *bytes.Reader }
@@ -457,4 +460,169 @@ func TestPackWindowsIntegration(t *testing.T) {
 	// Closing PackWindows explicitly verifies zero leaked window pins.
 	require.NoError(t, p.windows.Close())
 	p.windows = nil
+}
+
+// Verify that small bases expanding through tiny repeated-copy deltas still
+// acquire largeSem based on the reconstructed target size (for both final and
+// intermediate links) and still trigger binary/maxBlobBytes checks before gating.
+func TestDeltaTargetGatingAndSniffing(t *testing.T) {
+	encodeObjHeader := func(kind byte, size int) []byte {
+		var out []byte
+		b := (kind << 4) | byte(size&0x0f)
+		size >>= 4
+		for size > 0 {
+			out = append(out, b|0x80)
+			b = byte(size & 0x7f)
+			size >>= 7
+		}
+		return append(out, b)
+	}
+	encodeOfsDist := func(dist int64) []byte {
+		var rev []byte
+		rev = append(rev, byte(dist&0x7f))
+		for dist >>= 7; dist > 0; dist >>= 7 {
+			dist--
+			rev = append(rev, byte(dist&0x7f)|0x80)
+		}
+		for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+			rev[i], rev[j] = rev[j], rev[i]
+		}
+		return rev
+	}
+	zlibCompress := func(raw []byte) []byte {
+		var buf bytes.Buffer
+		w := zlib.NewWriter(&buf)
+		_, err := w.Write(raw)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		return buf.Bytes()
+	}
+	repeatCopyDelta := func(baseSize, copySize, count int) []byte {
+		delta := binary.AppendUvarint(nil, uint64(baseSize))
+		delta = binary.AppendUvarint(delta, uint64(copySize*count))
+		// Copy from offset 0 with 2-byte size (0x80 | 0x10 | 0x20).
+		for range count {
+			delta = append(delta, 0xb0, byte(copySize), byte(copySize>>8))
+		}
+		return delta
+	}
+
+	const chunk = 16 << 10
+	baseText := bytes.Repeat([]byte("A"), chunk)
+	baseBin := append([]byte{0x7f, 'E', 'L', 'F', 0x00}, bytes.Repeat([]byte("B"), chunk-5)...)
+	gateCopies := int(largeObjectGateBytes) / chunk
+	midDelta := repeatCopyDelta(chunk, chunk, gateCopies)               // 16 KiB -> 4 MiB
+	leafSmallDelta := repeatCopyDelta(int(largeObjectGateBytes), 64, 1) // 4 MiB -> 64 B
+	bigBinDelta := repeatCopyDelta(chunk, chunk, gateCopies)            // 16 KiB -> 4 MiB binary
+
+	var pack bytes.Buffer
+	pack.WriteString("PACK")
+	pack.Write([]byte{0, 0, 0, 2}) // version 2
+	pack.Write([]byte{0, 0, 0, 5}) // 5 objects
+
+	baseTextOff := int64(pack.Len())
+	pack.Write(encodeObjHeader(3, len(baseText)))
+	pack.Write(zlibCompress(baseText))
+
+	baseBinOff := int64(pack.Len())
+	pack.Write(encodeObjHeader(3, len(baseBin)))
+	pack.Write(zlibCompress(baseBin))
+
+	midOff := int64(pack.Len())
+	pack.Write(encodeObjHeader(6, len(midDelta)))
+	pack.Write(encodeOfsDist(midOff - baseTextOff))
+	pack.Write(zlibCompress(midDelta))
+
+	leafSmallOff := int64(pack.Len())
+	pack.Write(encodeObjHeader(6, len(leafSmallDelta)))
+	pack.Write(encodeOfsDist(leafSmallOff - midOff))
+	pack.Write(zlibCompress(leafSmallDelta))
+
+	bigBinOff := int64(pack.Len())
+	pack.Write(encodeObjHeader(6, len(bigBinDelta)))
+	pack.Write(encodeOfsDist(bigBinOff - baseBinOff))
+	pack.Write(zlibCompress(bigBinDelta))
+
+	sum := sha1.Sum(pack.Bytes()) //nolint:gosec // Git SHA-1 packfile trailer.
+	pack.Write(sum[:])
+
+	dir := t.TempDir()
+	packPath := filepath.Join(dir, "pack-test.pack")
+	require.NoError(t, os.WriteFile(packPath, pack.Bytes(), 0600))
+	gitFixture(t, dir, "index-pack", packPath)
+
+	idxFile, err := os.Open(filepath.Join(dir, "pack-test.idx"))
+	require.NoError(t, err)
+	defer idxFile.Close()
+	idx, err := gitobj.OpenIndex(t.Context(), idxFile, nil, gitobj.NewHash(fmt.Sprintf("%x", sum)))
+	require.NoError(t, err)
+	defer idx.Close()
+
+	hashBlob := func(raw []byte) gitobj.Hash {
+		h := gitobj.NewHasher(format.SHA1, gitobj.BlobObject, int64(len(raw)))
+		_, _ = h.Write(raw)
+		return h.Sum()
+	}
+	midID := hashBlob(bytes.Repeat(baseText, gateCopies))
+	leafSmallID := hashBlob(baseText[:64])
+	bigBinID := hashBlob(bytes.Repeat(baseBin, gateCopies))
+
+	p := &objectPack{
+		index:    idx,
+		file:     packBytes{bytes.NewReader(pack.Bytes())},
+		end:      int64(pack.Len() - 20),
+		hashSize: 20,
+	}
+	store := &objectStorage{
+		ctx:      t.Context(),
+		objects:  newObjectCache(8 << 20),
+		limit:    16 << 20,
+		largeSem: semaphore.NewWeighted(2),
+		packs:    []*objectPack{p},
+	}
+
+	// Hold all largeSem weight so any gated reconstruction blocks until deadline.
+	require.NoError(t, store.largeSem.Acquire(t.Context(), 2))
+
+	// 1. Final 4 MiB target from 16 KiB base + tiny delta must wait on largeSem.
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	store.ctx = ctx1
+	_, err = store.readPacked(p, midOff, midID, false, binarySkipPolicy{})
+	cancel1()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// 2. Intermediate 4 MiB target beneath a 64-byte leaf must also wait on largeSem.
+	store.objects.Clear()
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	store.ctx = ctx2
+	_, err = store.readPacked(p, leafSmallOff, leafSmallID, false, binarySkipPolicy{})
+	cancel2()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// 3. Small binary base expanding to 4 MiB binary must sniff and skip BEFORE gating.
+	store.objects.Clear()
+	store.ctx = t.Context()
+	_, err = store.readPacked(p, bigBinOff, bigBinID, false, binarySkipPolicy{
+		path: "gen.bin", maxBlobBytes: 8 << 20, enabled: true,
+	})
+	require.ErrorIs(t, err, errSkippedBinary)
+
+	// 4. Target exceeding maxBlobBytes must fail BEFORE gating or allocating.
+	store.objects.Clear()
+	_, err = store.readPacked(p, bigBinOff, bigBinID, false, binarySkipPolicy{
+		path: "gen.bin", maxBlobBytes: 2 << 20, enabled: true,
+	})
+	require.True(t, isLimit(err), "expected limit error, got %v", err)
+
+	// Release largeSem and verify both gated objects reconstruct cleanly.
+	store.largeSem.Release(2)
+	store.objects.Clear()
+	gotMid, err := store.readPacked(p, midOff, midID, false, binarySkipPolicy{})
+	require.NoError(t, err)
+	require.Len(t, gotMid.raw, int(largeObjectGateBytes))
+
+	store.objects.Clear()
+	gotLeaf, err := store.readPacked(p, leafSmallOff, leafSmallID, false, binarySkipPolicy{})
+	require.NoError(t, err)
+	require.Equal(t, strings.Repeat("A", 64), gotLeaf.raw)
 }

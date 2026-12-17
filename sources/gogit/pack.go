@@ -774,24 +774,36 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 		if err != nil {
 			return nil, fmt.Errorf("pack object %s: %w", l.id, err)
 		}
-		// On the final link of a huge blob delta, sniff only the leading 8 KiB
-		// before allocating the full target string so multi-MB deltified
-		// binaries (e.g., compiled test executables) never allocate their target.
-		if i == 0 && skip.enabled && base.kind == gitobj.BlobObject && (versions.Size() >= deltaSniffMinBytes || l.size >= deltaSniffMinBytes) {
-			var sniff [binarySniffBytes]byte
-			targetSize, n, serr := versions.SniffPrefix(s.ctx, deltaRaw, s.limit, sniff[:])
-			if errors.Is(serr, gitpack.ErrLimit) {
-				return nil, fmt.Errorf("delta %s: %w", l.id, limitf("%s", serr))
-			}
-			if serr != nil {
-				return nil, fmt.Errorf("delta %s: %w", l.id, serr)
-			}
+		targetSize, err := versions.TargetSize(deltaRaw, s.limit)
+		if errors.Is(err, gitpack.ErrLimit) {
+			return nil, fmt.Errorf("delta %s: %w", l.id, limitf("%s", err))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("delta %s: %w", l.id, err)
+		}
+		// On the final link of a huge blob delta, check maxBlobBytes and sniff
+		// only the leading 8 KiB before gating or allocating the full target so
+		// multi-MB deltified binaries never allocate their target.
+		if i == 0 && skip.enabled && base.kind == gitobj.BlobObject {
 			if skip.maxBlobBytes > 0 && int64(targetSize) > skip.maxBlobBytes {
 				return nil, limitf("blob %s size %d exceeds limit %d", l.id, targetSize, skip.maxBlobBytes)
 			}
-			if skip.skipBinary(sniff[:n]) {
-				return nil, errSkippedBinary
+			if targetSize >= deltaSniffMinBytes {
+				var sniff [binarySniffBytes]byte
+				_, n, serr := versions.SniffPrefix(s.ctx, deltaRaw, s.limit, sniff[:])
+				if errors.Is(serr, gitpack.ErrLimit) {
+					return nil, fmt.Errorf("delta %s: %w", l.id, limitf("%s", serr))
+				}
+				if serr != nil {
+					return nil, fmt.Errorf("delta %s: %w", l.id, serr)
+				}
+				if skip.skipBinary(sniff[:n]) {
+					return nil, errSkippedBinary
+				}
 			}
+		}
+		if err := gateLarge(int64(targetSize)); err != nil {
+			return nil, err
 		}
 		// Materializing every large intermediate can evict the very bases
 		// neighboring commits need. Bound borrowed inputs to eight deltas.
