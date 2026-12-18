@@ -130,6 +130,7 @@ type textAddition struct {
 type cachedPatch struct {
 	key       patchKey
 	additions []textAddition
+	context   string
 	bytes     int
 }
 
@@ -139,23 +140,27 @@ const (
 	patchOverhead    = 384 // Key copies, map slots, list node and cachedPatch.
 )
 
-func (c *patchCache) get(key patchKey) ([]textAddition, bool) {
+func (c *patchCache) get(key patchKey) ([]textAddition, string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.entries[key]; e != nil {
 		c.hits++
 		c.lru.MoveToFront(e)
-		return e.Value.(*cachedPatch).additions, true
+		p := e.Value.(*cachedPatch)
+		return p.additions, p.context, true
 	}
 	c.misses++
-	return nil, false
+	return nil, "", false
 }
 
 // put takes ownership of additions. Its slice and strings must remain immutable.
-func (c *patchCache) put(key patchKey, additions []textAddition) {
+func (c *patchCache) put(key patchKey, additions []textAddition, context string) {
 	size := patchOverhead + cap(additions)*24
 	for _, a := range additions {
 		size += (len(a.raw) + 15) &^ 15
+	}
+	if context != "" {
+		size += (len(context) + 15) &^ 15
 	}
 	if size > maxCachedPatch {
 		return
@@ -168,7 +173,7 @@ func (c *patchCache) put(key patchKey, additions []textAddition) {
 	if c.entries[key] != nil {
 		return
 	}
-	c.entries[key] = c.lru.PushFront(&cachedPatch{key, additions, size})
+	c.entries[key] = c.lru.PushFront(&cachedPatch{key, additions, context, size})
 	c.bytes += size
 	for c.bytes > patchCacheBudget {
 		e := c.lru.Back()

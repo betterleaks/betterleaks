@@ -15,6 +15,12 @@ type Fragment struct {
 	// source line. Zero means the fragment starts at the beginning of that line.
 	StartColumnOffset int
 
+	// ComponentContext holds optional wider source text (starting at line 1,
+	// column 0) used only to resolve multi-part rule components when Raw is a
+	// partial slice of a file (such as a Git diff hunk). Primary rules still
+	// scan Raw only.
+	ComponentContext string
+
 	// Attributes holds source metadata, including the optional path at AttrPath.
 	Attributes map[string]string
 }
