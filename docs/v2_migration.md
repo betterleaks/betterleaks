@@ -1,85 +1,93 @@
 # Migrating to Betterleaks v2
 
-This guide covers migration from Betterleaks v1.8.1 to v2. Earlier v1 releases
-may require additional changes. Use the [scanning guide](scanning.md) for source
-options and the [configuration reference](config.md) for the complete rule and
-expression contracts.
+This guide covers upgrades from Betterleaks v1.8.1 through v1.10.1 to v2.
+Earlier v1 releases may require additional changes. See the
+[scanning guide](scanning.md) for source options and the
+[configuration reference](config.md) for rule and expression details.
 
-The most important changes are:
+**Remove `-v` from scripts and CI jobs before your first v2 scan.** In v1 it
+enabled verbose output. In v2 it enables live validation, which can send
+detected credentials to providers. Findings now print by default.
 
-- **CLI scans detect secrets without provider requests by default.** Use
-  `-v` / `--validate` for validation, or `-a` / `--analyze` for validation and analysis.
-  SDK scanners still make no provider requests.
-- **Select custom configs explicitly.** Target-local `.betterleaks.toml` files
-  are no longer discovered automatically.
-- **Update report consumers.** JSON has a new envelope and finding schema;
-  JSONL includes a final scan summary.
-- **Update SDK imports and construction.** The module is now
-  `github.com/betterleaks/betterleaks/v2`; `scan.Scanner` replaces `detect.Detector`.
+- **[Select custom configs and ignore files explicitly](#configuration-changes).** Pass `--config` and
+  `--ignore-file` with paths to trusted files.
+- **[Update report consumers](#report-changes).** JSON has a new envelope and finding schema.
+  Scan JSONL includes a final summary.
+- **[Update Go imports and construction](#go-sdk-changes).** The module is now
+  `github.com/betterleaks/betterleaks/v2`. Use `scan.Scanner` in place of `detect.Detector`.
 
-## Trying the release candidate
+## Installing v2
 
-Release candidates are tagged `v2.0.0-rc.N`; the
-[releases page](https://github.com/betterleaks/betterleaks/releases) lists the
-newest one along with release archives. Until v2.0.0 is released, Go's `@latest`
-selects the newest candidate. Container images use the exact candidate tag:
+Download a binary from the
+[releases page](https://github.com/betterleaks/betterleaks/releases) or install
+v2 with a package manager, Docker, or Go.
 
 ```sh
+# Package managers (choose one)
+brew install betterleaks
+pip install betterleaks-cli
+mise use betterleaks@latest
+
+# Container
+docker pull ghcr.io/betterleaks/betterleaks:v2
+
+# Go
 go install github.com/betterleaks/betterleaks/v2@latest
 betterleaks version
-
-# Or use a candidate container; substitute the newest rc tag
-docker pull ghcr.io/betterleaks/betterleaks:v2.0.0-rc.13
 ```
 
-Candidates do not update the Docker `latest` or `v2` tags, the Homebrew
-cask, or GitHub's latest release. Stable v2 releases update these channels;
-v1 maintenance releases continue to use Docker `:v1` and the
-`betterleaks/tap/betterleaks@1` cask (command: `betterleaks-v1`).
+Stable v2 releases update the Docker tags `:v2` and `:latest`. Pin a release tag
+such as `:v2.0.3` to keep a CI job on a specific version.
 
-Start with your existing configuration and a local, detection-only scan:
+| Package | CLI | In-process SDK | SDK only |
+| :--- | :--- | :--- | :--- |
+| [`pip install betterleaks`](../bindings/python/README.md) | macOS, Linux, Windows | macOS 12+ and glibc Linux | `betterleaks-sdk` |
+| [`npm install betterleaks`](../bindings/node/README.md) | Linux, Windows | Linux with glibc 2.35+ | `@betterleaks/sdk` |
+
+These packages target x86-64 and ARM64. macOS npm publishing is paused.
+See the [local macOS build instructions](../examples/README.md#nodejs-on-macos)
+and the [experimental C and Rust bindings](../bindings/README.md).
+
+Check your existing configuration before running a local, detection-only scan.
 
 ```sh
 betterleaks config check --config .betterleaks.toml
-betterleaks fs . --config .betterleaks.toml --redact -o results.json
+betterleaks fs . --config .betterleaks.toml --validate=false --analyze=false --redact -o results.json
 ```
 
-Omit `--config` when using the embedded defaults. `config check` compiles regexes
-and all expression blocks without executing provider requests. Fix its errors
-before comparing findings with v1. Scans return exit code `1` for findings by
-default; `--exit-code` changes that findings exit code.
+Use `betterleaks config path` with the same config flags and environment as your
+scan to see which config is selected. `config check` compiles regexes and
+expressions and runs embedded `[[rules.tests]]` without
+contacting providers. You can also pass a directory to check each `.toml` file
+directly inside it. Fix any errors before comparing findings with v1. Scans
+return exit code `1` for findings by default. To distinguish findings from an
+incomplete scan in CI, use [`--exit-code=10`](scanning.md#finding-output).
 
 ## CLI changes
 
 ### Provider requests are opt-in
 
-In v1, scanning required `--validation` to contact credential providers. In v2:
+In v1, scanning required `--validation` to contact credential providers.
+In v2, choose a mode for each scan.
 
 | Scan mode | Behavior |
 | :--- | :--- |
-| Default | Detect and filter locally; do not validate or analyze credentials. |
+| Default | Detect and filter locally without credential validation or analysis. |
 | `-v`, `--validate` | Validate supported credentials. |
 | `-a`, `--analyze` | Validate, then analyze valid credentials when the rule supports it. |
 
 Analysis implies validation. `BETTERLEAKS_VALIDATE=true` and
 `BETTERLEAKS_ANALYZE=true` enable the corresponding stages through the environment.
-Explicit flags override the corresponding variable; both default to `false`
-when unset. Use `--analyze=false --validate=false` to force detection only.
-`--status` requires validation or analysis to be enabled.
-The earlier v2 flags `--offline` and `--no-analysis` have been removed. With both
-environment variables unset, omit both new flags for detection only, or use
-`--validate` for validation only.
+Both default to `false`. Explicit flags override the corresponding variable.
+Use `--analyze=false --validate=false` to force detection only or
+`--analyze=false --validate` for validation alone. `--status` requires validation
+or analysis. Earlier v2 flags `--offline`, `--no-validation`, and `--no-analysis`
+are no longer accepted.
+
 Source downloads can still use the network. Use a local filesystem, local Git
 repository, or stdin when no source network access is wanted.
-Revocation is separate: only an explicit `revoke` command runs a rule's `revoke`
-expression. Scans never revoke credentials.
-
-Use this command in pre-commit hooks:
-
-```sh
-set -o pipefail
-git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --redact
-```
+Only the explicit [`revoke` command](scanning.md#revoke) runs a rule's `revoke`
+expression.
 
 ### Commands and flags
 
@@ -90,19 +98,21 @@ git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-p
 | `detect --no-git --source PATH` | `fs PATH` |
 | `detect --pipe` | `stdin` |
 | `protect --source PATH`, `git --pre-commit PATH` | Pipe `git diff` into `betterleaks stdin --git-diff` |
-| `protect --staged --source PATH` | Pipe `git diff --cached` into `betterleaks stdin --git-diff` |
-| `--validation` | `--validate` / `-v`; use `--analyze` / `-a` to also analyze identity and permissions. |
+| `protect --staged --source PATH`, `git --staged PATH` | Pipe `git diff --cached` into `betterleaks stdin --git-diff` |
+| `--validation` | `--validate` / `-v`. Use `--analyze` / `-a` to also analyze identity and permissions. |
 | `--validation-status` | `--status` |
 | `--validation-workers`, `--validation-timeout`, `--validation-debug` | `--provider-workers`, `--provider-timeout`, `--provider-debug` |
 | `--validation-max-requests`, `--validation-rps`, `--validation-rps-rule`, `--validation-env-vars` | Corresponding `--provider-*` flags. |
-| `--git-workers` | Removed; the Git source chooses its own read concurrency. `--jobs` / `-j` controls detection. |
+| `--git-workers`, `s3 --workers` | Each source chooses its read concurrency. Use `--jobs` / `-j` for detection. |
+| `--unsafe-auto-load-config` | Pass `--config PATH` explicitly. |
+| `--trust-local-git-config` | Remove this flag. Git scans run in process. |
 | `--enable-rule` | `--isolate-rule` |
 | `--ignore-gitleaks-allow` | `--no-allow-signatures` |
 | `--gitleaks-ignore-path` / `-i` | `--ignore-file PATH` (or `BETTERLEAKS_IGNORE_FILE`), naming the file itself. Ignore files are no longer auto-loaded. |
-| `--report-path` / `-r` | `--output` / `-o` |
+| `--report-path` / `-r` | `--output` / `-o` on scans. Direct credential commands write to stdout. |
 | `--report-format=json` | `--output report.json`, or `--output -` for stdout. |
 | `--report-format=jsonl` on `validate` | `--jsonl` |
-| `--verbose` / `-v` | Remove: findings print by default. `-v` now enables validation; `-V` / `--version` prints the version. |
+| `--verbose` / `-v` | Remove this flag. `-v` now enables validation. Use `-V` / `--version` for the version. |
 | `validate --rule-id ID` | `validate --rule ID` |
 | `validate --list` | `config show ids --validation` |
 
@@ -114,20 +124,37 @@ requests, not the entire scan. Use `--silent` / `-s` to suppress terminal findin
 and the banner while still writing an explicitly requested report. The old
 `-s` source-path shorthand is not retained.
 
-Git history is read in-process; Betterleaks no longer runs `git`.
-`--log-opts`, `--staged`, `--unstaged`, `--pre-receive`, and
-`--pre-receive-error-message` are removed:
+### Git history and patches
+
+Betterleaks reads Git history in process without running the `git` executable.
+Replace uses of `--log-opts`, `--pre-commit`, and `--staged` in scripts and hooks.
 
 - For a commit range, use `--revision=A..B` (for example `origin/main..HEAD`).
 - For staged or unstaged changes, pre-receive hooks, or any other Git selection,
-  pipe a patch into `stdin --git-diff`. See [Git scanning](scanning.md#git).
+  pipe a patch into [`stdin --git-diff`](scanning.md#caller-supplied-patches).
+- `github`, `gitlab`, and `huggingface` also dropped `--log-opts`. Use
+  `betterleaks git` with a repository path or HTTP(S) URL for commit selection.
 
-Remote Git scans now fetch only branches, tags, and notes by default. This applies
-to `git` HTTP(S) URLs and Git history fetched by `github`, `gitlab`, and `huggingface`.
-Earlier versions mirrored every advertised ref, including pull requests and
-other host review refs. Findings reachable only through those refs no longer
-appear in default remote scans. To retain that scope, add `--clone-all-refs`
-to `git`, `github`, `gitlab`, or `huggingface`.
+For example, a Bash pre-commit hook can scan the staged diff with the following
+pipeline. `pipefail` ensures a failed `git diff` fails the hook.
+
+```sh
+set -o pipefail
+git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ |
+  betterleaks stdin --git-diff --redact
+```
+
+Git scans skip blobs larger than 64 MiB with a warning. Use `--git-max-blob-mib`
+to raise that limit. Repositories using shared object stores may need
+[`--allow-external-objects`](scanning.md#storage-outside-the-repository).
+Enable it only for trusted repositories.
+
+In v1, `github`, `gitlab`, and `huggingface` mirrored every advertised Git ref.
+In v2, these sources and the new HTTP(S) support in `git` fetch branches, tags,
+and notes by default. Findings reachable only through pull request or other
+review refs can disappear from default scans. Add `--clone-all-refs` to retain
+the previous scope.
+
 `--revision` selects available history and does not fetch excluded refs. To add
 a single PR from a fork, use `--clone-ref=refs/pull/123/head`; see
 [Scanning a pull request](scanning.md#scanning-a-pull-request).
@@ -141,10 +168,11 @@ removes them: `--include=commit-messages,notes` adds messages and notes,
 `--include=commit-messages --exclude=history` scans only messages.
 `--include=reflogs` still scans reflog entries and the commits they remember.
 
-Merge commits are no longer diffed by default. Earlier versions scanned each
-merge's patch against its first parent, which repeats changes its branch's
-commits already added. Add `--include=merges` to scan conflict resolutions and
-edits made in merge commits.
+By default, v2 skips merge patches. Add `--include=merges` to compare each merge
+against its first parent. This catches conflict resolutions and edits made
+during a merge and can repeat changes already found on the merged branch.
+
+### Automatic source selection
 
 You can now omit the command for a path or supported remote URL:
 
@@ -159,9 +187,17 @@ and the new `url` command, see [automatic source selection](scanning.md#automati
 
 ### New capabilities and scan coverage
 
+- [`container`](scanning.md#container) scans images in registries, local Docker
+  or Podman daemons, saved archives, and OCI layouts. It includes files that
+  later layers deleted or replaced. Use the explicit command for image inputs.
+- [`redact`](scanning.md#redact) writes sanitized input to stdout. The
+  `--redact` scan flag masks secrets in findings, including JSON and JSONL
+  reports. Neither edits the original file.
+- [`stdin`](scanning.md#stdin) reads a plain stream or a Git patch. Unpack
+  archives first or use `fs` to scan an archive directly.
 - `analyze` validates a known credential and resolves supported identity and
-  permissions. `revoke` explicitly invalidates a credential when its rule supports
-  revocation. Find supporting rules with `config show ids --analysis` or
+  permissions. `revoke` requests revocation for a supplied credential.
+  Find supporting rules with `config show ids --analysis` or
   `config show ids --revocation`.
 - `config hash` identifies the resolved configuration or an individual rule;
   reports include these hashes for comparison.
@@ -181,7 +217,7 @@ GitHub, GitLab, Hugging Face, and S3 sources already existed in v1. See the
 
 ### Config selection is explicit
 
-The CLI resolves one configuration for the entire invocation, in this order:
+Scans resolve one configuration for the entire invocation in this order.
 
 1. `--config` / `-c`.
 2. `BETTERLEAKS_CONFIG` (a file path).
@@ -191,7 +227,10 @@ The CLI resolves one configuration for the entire invocation, in this order:
 Rename `GITLEAKS_CONFIG` and `GITLEAKS_CONFIG_TOML` environment variables to their
 `BETTERLEAKS_*` equivalents. Neither `.betterleaks.toml` nor `.gitleaks.toml` is
 automatically loaded from a target or the working directory. If different targets
-need different configs, scan them in separate invocations.
+need different configs, scan them in separate invocations. v1.10.1 allowed
+discovery with `--unsafe-auto-load-config`. v2 removes that option. For
+`config check`, `config show`, `config show ids`, and `config hash`, a positional
+config path takes precedence over `--config`.
 
 ### Legacy fields are rejected
 
@@ -207,10 +246,8 @@ Remove compatibility fields rather than leaving them alongside their replacement
 | `[[rules.required]]` with `withinLines` / `withinColumns` | `components = [{ id = "other-rule", within = "5L,100C" }]` for those example bounds. |
 | `betterleaksMinVersion` | `minVersion`, now a minimum **Betterleaks** version. |
 
-Do not carry over a Gitleaks `minVersion = "8.x.y"`: it now means Betterleaks
-8.x.y. To require any v2 build, including release candidates, use
-`minVersion = "2.0.0-rc.1"`. `2.0.0` requires the final release and excludes its
-release candidates.
+`minVersion` now refers to the Betterleaks version. Replace a Gitleaks minimum
+such as `8.x.y` with `minVersion = "2.0.0"` to require stable v2 or later.
 
 A filter returning `true` **discards** the input. Combine skip conditions with
 `||`, preserving any existing filter. For example, replace this v1 rule:
@@ -245,10 +282,10 @@ Omitting `specificity` now means `0`, matching the zero value of Go's
 `Rule.Specificity`. Negative values lower a rule's precedence; positive values
 raise it. Higher values still win when findings compete.
 
-Earlier v2 TOML configs used a default of `100`. To preserve their relative
-priorities, subtract `100` from explicitly configured values: `0` becomes
+v1 and early v2 builds used a default of `100`. To preserve their relative
+priorities, subtract `100` from explicitly configured values. `0` becomes
 `-100`, `50` becomes `-50`, and `110` becomes `10`. Omitted values remain omitted.
-This is a config migration, not an automatic conversion performed by the loader.
+The loader leaves explicit values unchanged.
 Built-in rules have already been adjusted to preserve their ordering.
 Rule and config hashes change because they include specificity.
 
@@ -395,17 +432,18 @@ patched Go release to receive security fixes. The Git source uses stable go-git 
 go get github.com/betterleaks/betterleaks/v2@latest
 ```
 
-The Git source's public options are unchanged by the v5 port. If an integration
-compares Git errors against go-git v6 sentinels, update those imports to v5
+If you tried a v2 build that used go-git v6 and compare Git errors against
+its sentinels, update your imports to v5
 (for example, `plumbing.ErrReferenceNotFound` or `git.ErrRepositoryNotExists`).
 Sentinels from different major-version packages do not match with `errors.Is`.
 
 ### Replace Detector with Scanner and explicit sources
 
-`detect.Detector`, its mutable runtime/reporting fields, and its channel-based
-`Run` API are removed. Construct a scanner with options, supply a source, and
-consume findings with a callback. This complete example scans memory without
-provider requests and reports scan errors:
+Replace `detect.NewDetector(cfg)` with `scan.New(cfg, options...)` and check its
+error. Pass detection options at construction. Replace the v1 `Detector.Run`
+iterator or `DetectSource` call with `Scanner.Scan`, which delivers findings to
+a callback and returns a summary and an error. This example scans memory
+without provider requests.
 
 ```go
 package main
@@ -455,30 +493,39 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Inspected %d bytes; found %d secrets\n", summary.BytesInspected, summary.Findings)
+	fmt.Printf("Bytes inspected: %d, findings: %d\n", summary.BytesInspected, summary.Findings)
 	return nil
 }
 ```
 
-Source prefilters are explicit: compile `cfg.PrefilterExpr` and set the source's
-`Prefilter`. The scanner does not apply it for you. Archive depth, file-size
-limits, and symlink handling belong to sources; detection options belong to
-`scan.New`. Use `gogit.Source{RepoPath: "."}` for repository history.
+Replace `Detector.SkipFunc()` by compiling `cfg.PrefilterExpr` and setting the
+source's `Prefilter`. The scanner does not apply it for you. Archive depth,
+file-size limits, and symlink handling belong to sources. Use
+`&gogit.Source{RepoPath: "."}` for repository history.
 For staged changes, supply a caller-produced patch stream to
-`gitpatch.GitDiff{Content: reader}`; Betterleaks does not execute Git.
+`&gitpatch.GitDiff{Content: reader}`.
 
 GitHub, GitLab, and Hugging Face resource selection uses `Include`/`Exclude`;
 the derived resource map is private. Configure a fresh source for each scan.
 Configure remote Git scans through `gogit.Source.URL`, `Token`, `CloneRefs`,
 and `CloneAllRefs`. By default, fetching includes branches, tags, and notes.
 Provider sources expose `CloneAllRefs`.
-`File` manages its own read buffer; callers no longer supply `File.Buffer`.
+`filesystem.File` manages its own read buffer. Remove `File.Buffer` from
+initializers.
 
-Callbacks are serialized within a scan; returning an error stops it. Finding
-order is not guaranteed. Reuse scanners across concurrent calls with independent
-sources. `ScanString` remains convenient for small strings, but cannot return
-scan errors; use `Scan` when failures must be observable. Callers own
+Callbacks run serially within a scan. Returning an error stops the scan.
+Finding order is not guaranteed. Reuse scanners across concurrent calls with
+independent sources. `Scanner.ScanString` replaces `Detector.DetectString` for
+small strings. Use `Scan` when you need errors or a summary. Callers own
 `sources.Reader.Content` and must close or cancel it to interrupt a blocked read.
+
+For highlighting, [`Scanner.ScanSpans(ctx, fragment)`](../scan/spans.go) returns
+zero-based byte ranges in the original input. Each range covers
+`fragment.Raw[span.Start:span.End]`. A decoded match covers the full encoded
+segment. `ScanSpanValues` also returns the plaintext value, so treat its output
+as sensitive. Both methods apply finding filters, allow markers, and minimum
+confidence. They skip fingerprint generation, ignore-file checks, and provider
+requests. The source is responsible for prefiltering.
 
 ### Source package layout
 
@@ -487,30 +534,47 @@ The `sources` package contains `Source`, `Fragment`, `FragmentsFunc`,
 dependencies. Import concrete implementations separately; all paths below are
 relative to `github.com/betterleaks/betterleaks/v2`.
 
-| Earlier v2 API | Current API | Import path |
+| v1 or early v2 API | Current API | Import path |
 | :--- | :--- | :--- |
 | `sources.File`, `sources.Files` | `filesystem.File`, `filesystem.Files` | `sources/filesystem` |
+| `sources.Stdin` | `sources.Reader` for plain input, `filesystem.File` for archives | `sources`, `sources/filesystem` |
+| `sources.Git` | `gogit.Source` | `sources/gogit` |
+| `sources.GitHub` | `github.Source` | `sources/github` |
+| `sources.GitLab` | `gitlab.Source` | `sources/gitlab` |
+| `sources.HuggingFace` | `huggingface.Source` | `sources/huggingface` |
+| `sources.S3` | `s3.Source` | `sources/s3` |
 | `sources.URL` | `web.URL` | `sources/web` |
 | `sources.GitDiff` | `gitpatch.GitDiff` | `sources/gitpatch` |
 | `sources.Auto`, `Kind`, `AutoOption`, and kind constants | Same names in `auto` | `sources/auto` |
 | `sources.WithAutoHTTPClient`, `sources.WithAutoLogger` | Same names in `auto` | `sources/auto` |
 | `scm.Platform`, platform constants, and remote URL helpers from `sources/scm` | Same names in `scm` | `scm` |
 
-Update imports and package qualifiers; there are no compatibility aliases at
-the old locations. Custom source implementations keep the same
-`Fragments(context.Context, sources.FragmentsFunc) error` contract. Shared
-attribute constants and their serialized values are unchanged. Platform types
-and remote URL helpers now live in the top-level `scm` package, without Git
-transport imports. `gogit.Source.Platform` still accepts `scm.Platform`;
-update the import to `github.com/betterleaks/betterleaks/v2/scm`.
+Rename `sources.SkipFunc` to `sources.PrefilterFunc` and `ShouldSkip` fields to
+`Prefilter`. For images, use [`container.Source`](scanning.md#container-sdk)
+from `sources/container`.
+
+Provider-specific attribute and resource constants moved to each source
+package. For example, `sources.AttrGitHubRepo` became `github.AttrRepo` and
+`sources.AttrS3Bucket` became `s3.AttrBucket`. Their serialized keys remain
+`github.repo` and `s3.bucket`.
+
+Custom sources still implement
+`Fragments(context.Context, sources.FragmentsFunc) error`. Put content in
+`Fragment.Raw`. The `Bytes` and `InheritedFromFinding` fields are gone. For a
+fragment starting mid-line, set `StartColumnOffset` to the zero-based byte
+offset on its first line. Stop and return the callback error if it fails.
+Leave the fragment and its attributes unchanged after handing them off.
+
+Platform types and remote URL helpers now live in the top-level `scm` package.
+`gogit.Source.Platform` accepts `scm.Platform` from
+`github.com/betterleaks/betterleaks/v2/scm`.
 
 The former public cloning helpers (`scm.CloneOptions`, `CloneAuthed`,
 `CloneToTempDir`, and `SanitizeOutput`, later in `sources/scm/clone`) are now
 implementation details in `internal/gitclone`. SDK callers configure remote
 scans through Git-capable sources instead of calling cloning helpers directly.
-The CLI commands and source behavior are unchanged.
 
-### Config is data; engines own execution
+### Config and engine construction
 
 `Config.Rules` is now `[]config.Rule`, not a map. `Rule.RuleID` becomes `Rule.ID`;
 `Rule.Regex` and `Rule.Path` are pattern strings, not compiled regex objects.
@@ -553,9 +617,15 @@ Configure detection workers with `scan.WithWorkers`, and provider workers and
 request limits with `analyze` options. Sources choose their own concurrency
 limits; only `gogit.Source` keeps a `Workers` field, for tuning Git history reads.
 See [parallel jobs](scanning.md#parallel-jobs).
-Scanners and analyzers are silent by default; inject `*slog.Logger` through their
-`WithLogger` options. Reporting and redaction belong to your application; use
-`Finding.RedactedCopy` when exporting findings that should hide credentials.
+Scanners and analyzers are silent by default. Supply a `*slog.Logger` through
+their `WithLogger` options.
+
+For redacted reports, construct the scanner with `scan.WithRedaction(100)` to
+mask credentials that appear in other findings' text in the same fragment.
+Add `scan.WithRedactedMetadata()` to extend that masking to paths and source
+attributes. The scanner retains values and captures for validation, so export
+`finding.RedactedCopy(100)` from the callback. To redact the input itself, use
+the [`redact` package](scanning.md#redact).
 
 See the runnable [detection-only](../examples/without_analysis.go),
 [analysis pipeline](../examples/with_analysis.go), and

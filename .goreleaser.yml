@@ -62,24 +62,6 @@ dockers_v2:
       "org.opencontainers.image.created": "{{ .Date }}"
       "org.opencontainers.image.revision": "{{ .FullCommit }}"
 
-homebrew_casks:
-  - name: betterleaks
-    binaries:
-      - betterleaks
-    homepage: "https://github.com/betterleaks/betterleaks"
-    description: "Secrets scanner built on the legacy of gitleaks"
-    skip_upload: auto
-    repository:
-      owner: betterleaks
-      name: homebrew-tap
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    hooks:
-      post:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/betterleaks"]
-          end
-
 signs:
   - id: checksum
     cmd: cosign
@@ -103,6 +85,5 @@ docker_signs:
       - "--yes"
 
 release:
-  # Restore automatic release classification after publishing v2.0.0.
-  prerelease: "true"
-  make_latest: "false"
+  prerelease: auto
+  make_latest: "{{ and (not .Prerelease) (not .IsNightly) }}"

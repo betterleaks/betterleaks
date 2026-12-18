@@ -18,8 +18,8 @@ class NoRedirect(HTTPRedirectHandler):
 def check_published(root, version, index):
     host = {"pypi": "pypi.org", "testpypi": "test.pypi.org"}[index]
     number = r"(?:0|[1-9][0-9]*)"
-    if not re.fullmatch(rf"2\.{number}\.{number}(?:rc{number})?", version):
-        raise ValueError(f"Expected a v2 release or release candidate version, got {version!r}")
+    if not re.fullmatch(rf"2\.{number}\.{number}", version):
+        raise ValueError(f"Expected a stable v2 version, got {version!r}")
     opener = build_opener(NoRedirect)
     projects = ("betterleaks-cli", "betterleaks-sdk", "betterleaks")
     if {path.name for path in root.iterdir()} != set(projects):
