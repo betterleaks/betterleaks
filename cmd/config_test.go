@@ -342,6 +342,7 @@ func TestConfigShowIDsBuiltinRevocation(t *testing.T) {
 	require.NoError(t, root.Execute())
 	want := []string{
 		"buildkite-user-access-token",
+		"cadence-ci-token",
 		"github-fine-grained-pat", "github-oauth", "github-pat", "github-refresh-token",
 		"gitlab-pat", "gitlab-pat-routable", "gitlab-pat-routable-versioned",
 		"huggingface-access-token", "huggingface-organization-api-token",
