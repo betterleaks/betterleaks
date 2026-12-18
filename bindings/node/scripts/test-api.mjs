@@ -150,6 +150,16 @@ if (process.platform === "win32") {
   assert.equal((await running).findings.length, 10);
   assert.equal(createRedactor, require(packageName).createRedactor);
   assert.equal(await redactText(token + " # betterleaks:allow"), "GITHUB_TOKEN=[REDACTED] # betterleaks:allow");
+  const curlCred = "admin:" + "Hunter2Secret99";
+  const curlBearer = "cfcabd11c7ed9a41" + "b1a3e063c32d5114";
+  assert.equal(
+    await redactText(`PASS=${curlCred} && curl -u ${curlCred} https://example.com`),
+    "PASS=[REDACTED] && curl -u [REDACTED] https://example.com",
+  );
+  assert.equal(
+    await redactText(`TOKEN=${curlBearer} && curl -H "Authorization: Bearer ${curlBearer}" https://example.com`),
+    'TOKEN=[REDACTED] && curl -H "Authorization: Bearer [REDACTED]" https://example.com',
+  );
   const redactor = await createRedactor({ configToml: inlineConfig, replacement: "<{n}>" });
   const pending = redactor.redactText("ñ\0INLINE_ABCDEF INLINE_QWERTY INLINE_ABCDEF");
   redactor.close();
@@ -178,10 +188,11 @@ if (process.platform === "win32") {
   await assert.rejects(redactText("x".repeat((8 << 20) + 1)), { name: "RangeError", status: 4 });
   const shared = await createScanner({ configToml: inlineConfig, redact: true });
   const multiple = await shared.scanText("INLINE_ABCDEF INLINE_QWERTY", {
-    path: "INLINE_QWERTY", INLINE_ABCDEF: "INLINE_QWERTY",
+    path: "INLINE_QWERTY", note: "INLINE_ABCDEF INLINE_QWERTY",
   });
   assert.equal(multiple.summary.findings, 2);
   assert.doesNotMatch(JSON.stringify(multiple), /INLINE_ABCDEF|INLINE_QWERTY/);
+  assert.ok(multiple.findings.every(f => f.attributes.note === "REDACTED REDACTED"));
   shared.close();
   await assert.rejects(createScanner({ workers: 1.5 }), TypeError);
   await assert.rejects(createRedactor({ configToml: "[" }), { status: 2 });

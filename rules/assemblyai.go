@@ -17,4 +17,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("Too short", "assemblyai = fa0ed91518b345468f9df757"),
 		rulebuilder.NoMatch("All same chars (low entropy)", "assemblyai = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 	},
+	ValidateExpr: `let r = http.get("https://api.assemblyai.com/v2/transcript/00000000-0000-0000-0000-000000000000", {"Authorization": finding["secret"]});
+(r.status in [409] && (string(r.json?.error ?? "") contains "disabled or deleted")) ? {"result": "revoked"} :
+(r.status in [400] && (string(r.json?.error ?? "") contains "transcript id not found")) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
 })

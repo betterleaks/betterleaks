@@ -19,6 +19,18 @@ def test_redact_messages():
         sdk.redact_string(token + " # betterleaks:allow")
         == "[REDACTED] # betterleaks:allow"
     )
+    curl_cred = "admin:" + "Hunter2Secret99"
+    curl_bearer = "cfcabd11c7ed9a41" + "b1a3e063c32d5114"
+    assert (
+        sdk.redact_string(f"PASS={curl_cred} && curl -u {curl_cred} https://example.com")
+        == "PASS=[REDACTED] && curl -u [REDACTED] https://example.com"
+    )
+    assert (
+        sdk.redact_string(
+            f'TOKEN={curl_bearer} && curl -H "Authorization: Bearer {curl_bearer}" https://example.com'
+        )
+        == 'TOKEN=[REDACTED] && curl -H "Authorization: Bearer [REDACTED]" https://example.com'
+    )
     with sdk.create_redactor(config_toml=CONFIG, replacement="<{n}>") as redactor:
         assert (
             redactor.redact_string("é\0INLINE_ABCDEF INLINE_QWERTY INLINE_ABCDEF")

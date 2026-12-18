@@ -497,3 +497,25 @@ func TestStdinGitDiff(t *testing.T) {
 	require.Equal(t, "file", findings[0].Location.Path)
 	require.Equal(t, 2, findings[0].Location.StartLine)
 }
+
+func TestGitJobsPropagatesToSourceWorkers(t *testing.T) {
+	repo := t.TempDir()
+	for _, tc := range []struct {
+		jobs int
+		want int
+	}{
+		{jobs: 0, want: 0},
+		{jobs: 1, want: 1},
+		{jobs: 4, want: 4},
+		{jobs: 64, want: 16},
+	} {
+		var cmd GitCmd
+		cmd.Repo = repo
+		cmd.GitMaxBlobMiB = 64
+		cmd.Jobs = tc.jobs
+		src, err := cmd.gitSource()
+		require.NoError(t, err)
+		require.Equal(t, tc.want, src.Workers, "jobs=%d", tc.jobs)
+		require.NoError(t, src.Validate())
+	}
+}

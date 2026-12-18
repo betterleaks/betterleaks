@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"hash/maphash"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -11,15 +12,18 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/mholt/archives"
 )
 
-func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, yield sources.FragmentsFunc) error {
+func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
 	emit := func(raw string, line int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return yield(sources.Fragment{Raw: raw, StartLine: line, Attributes: attrs}, nil)
+		if cloneAttrs {
+			attrs = maps.Clone(attrs)
+			cloneAttrs = false
+		}
+		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
 	}
 	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
 	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
@@ -40,17 +44,20 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 			return ctx.Err()
 		}
 	}
-	dst, binary, err := w.content(ctx, c.To)
+	dst, binary, err := w.content(ctx, c.To, true)
 	if err != nil {
 		return err
 	}
 	if binary {
+		if dst == "" {
+			return nil
+		}
 		return w.archive(ctx, c.To.Name, dst, attrs, yield)
 	}
 	if c.From.Name == "" || kindChanged {
 		return emit(dst, 1)
 	}
-	src, binary, err := w.content(ctx, c.From)
+	src, binary, err := w.content(ctx, c.From, false)
 	if err != nil {
 		return err
 	}
@@ -161,12 +168,16 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	}
 	lines := &d.lines
 	lines.reset(oldCount)
-	defer func() {
-		if oldCount > 65536 || newCount > 65536 {
+	largeDiff := oldCount > 12288 || newCount > 12288
+	dropLarge := func() {
+		if largeDiff {
 			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
-			return
+			largeDiff = false
 		}
+	}
+	defer func() {
 		lines.release()
+		dropLarge()
 	}()
 	d.classes = resize(d.classes, oldCount+newCount)
 	oldClasses, newClasses := d.classes[:oldCount], d.classes[oldCount:]
@@ -247,13 +258,20 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 			positions = append(positions, pos)
 		}
 	}
+	// Release line dictionary now that tokenization/pruning finished so
+	// references to src lines are cleared before edit search or blocking yield.
+	lines.release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(current) == 0 {
-		return add(dst, 1)
+	var edits []edit
+	var complete bool
+	if len(current) > 0 {
+		edits, complete = d.search.diff(ctx, old, current, diffTimeout)
 	}
-	edits, complete := d.search.diff(ctx, old, current, diffTimeout)
+	// Drop large scratch arrays before calling potentially blocking yield().
+	// Local slices starts and positions remain valid for the emission loop.
+	dropLarge()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -322,8 +340,11 @@ func (t *lineTable) reset(n int) {
 }
 
 func (t *lineTable) release() {
+	if len(t.used) == 0 {
+		return
+	}
 	t.count = 0
-	if len(t.slots) > 1<<18 {
+	if len(t.slots) > 1<<16 {
 		// Retain only tables of moderate size between diffs.
 		*t = lineTable{} //nolint:exhaustruct // Drop every buffer.
 		return
@@ -501,14 +522,28 @@ func searchable(classes []byte, i int) bool {
 	return common*4 >= common+before+after
 }
 
-func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry) (string, bool, error) {
+func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool) (string, bool, error) {
 	if e.TreeEntry.Mode == filemode.Submodule {
 		return "Subproject commit " + e.TreeEntry.Hash.String() + "\n", false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	obj, err := w.store.read(e.TreeEntry.Hash)
+	maxBlob := w.source.MaxBlobBytes
+	if maxBlob == 0 {
+		maxBlob = defaultMaxBlobBytes
+	}
+	checkArchive := isDest && w.source.MaxArchiveDepth > 0
+	skip := binarySkipPolicy{
+		path:         e.Name,
+		maxBlobBytes: maxBlob,
+		checkArchive: checkArchive,
+		enabled:      !checkArchive || w.source.BuiltinArchiveFormats,
+	}
+	obj, err := w.store.readWithOptions(e.TreeEntry.Hash, true, skip)
+	if errors.Is(err, errSkippedBinary) {
+		return "", true, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
@@ -525,17 +560,17 @@ func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string
 	if w.source.MaxArchiveDepth <= 0 {
 		return nil
 	}
-	format, _, err := archives.Identify(ctx, path, nil)
-	if errors.Is(err, archives.NoMatch) {
+	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
 		return nil
 	}
-	if err != nil {
-		return err
+	source := filesystem.File{
+		Logger:                w.source.Logger,
+		Content:               contextReader{ctx, strings.NewReader(raw)},
+		Path:                  path,
+		Attributes:            attrs,
+		Prefilter:             w.source.Prefilter,
+		MaxArchiveDepth:       w.source.MaxArchiveDepth,
+		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
-	if format == nil {
-		return nil
-	}
-	// Match filesystem scans: damaged archives warn without failing history traversal.
-	source := filesystem.File{Logger: w.source.Logger, Content: contextReader{ctx, strings.NewReader(raw)}, Path: path, Attributes: attrs, Prefilter: w.source.Prefilter, MaxArchiveDepth: w.source.MaxArchiveDepth, StrictArchives: false, Symlink: "", DetectArchive: false}
-	return source.Fragments(ctx, yield)
+	return source.ArchiveFragments(ctx, yield)
 }

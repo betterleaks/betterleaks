@@ -126,7 +126,7 @@ def test_report_fields_survive_conversion():
     with betterleaks_sdk.create_scanner() as scanner:
         report = scanner.scan_string_report("token = " + GH_TOKEN)
     version = betterleaks_sdk.__version__
-    expected = "dev" if ".dev" in version else version.replace("rc", "-rc.")
+    expected = "dev" if ".dev" in version else version
     assert report["engine_version"] == expected
     assert report["config_hash"]
     assert report["summary"]["findings"] == 1

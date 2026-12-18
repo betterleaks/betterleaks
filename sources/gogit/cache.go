@@ -10,61 +10,90 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 )
 
-// Keep frequently accessed small objects in independent shards. Large blob
-// chains share the rest of the budget, and cannot displace the metadata needed
-// to traverse the same commits. Each tier favors objects that took the most
-// work to reconstruct for their size, such as the deep ends of delta chains.
+// Keep small objects (trees, small blobs) in 16 dedicated shards so large blobs
+// cannot flush directory trees, and spread larger blobs across 4 GDS shards to
+// reduce lock contention while strictly capping single-object size so multi-MB
+// files cannot evict active delta bases.
 type objectCache struct {
-	large [4]*gitobj.ObjectCache
-	small [16]*gitobj.ObjectCache
+	small        []*gitobj.ObjectCache
+	large        []*gitobj.ObjectCache
+	maxSmallTree int64
+	maxLargeItem int64
 }
+
+const (
+	smallObjectMaxBytes = 8 << 10
+	// maxSmallTreeBytes routes directory trees up to 512 KiB into the dedicated
+	// 16-shard small/tree tier so multi-MB blobs cannot evict large monorepo
+	// directory trees (e.g., db/migrate/).
+	maxSmallTreeBytes = 512 << 10
+	// cacheEntryOverhead accounts for cacheEntry, map slot, and heap queue
+	// metadata so live Go heap stays proportional to the configured budget.
+	cacheEntryOverhead = 160
+	maxCachedObject    = 8 << 20
+)
 
 func newObjectCache(budget gitobj.FileSize) *objectCache {
-	c := new(objectCache)
-	if budget >= 16<<20 {
-		shardSize := budget / 4 / gitobj.FileSize(len(c.small))
-		for i := range c.small {
-			c.small[i] = gitobj.NewObjectCache(shardSize)
+	if budget < 16<<20 {
+		return &objectCache{
+			small:        nil,
+			large:        []*gitobj.ObjectCache{gitobj.NewObjectCache(budget)},
+			maxSmallTree: 0,
+			maxLargeItem: int64(budget),
 		}
-		budget -= shardSize * gitobj.FileSize(len(c.small))
 	}
-	if budget >= 256<<20 {
-		shardSize := budget / gitobj.FileSize(len(c.large))
-		for i := range c.large {
-			c.large[i] = gitobj.NewObjectCache(shardSize)
-		}
-	} else {
-		c.large[0] = gitobj.NewObjectCache(budget)
+	const smallShards, largeShards = 16, 4
+	smallBudget := min(budget*3/8, 64<<20)
+	smallShard := smallBudget / smallShards
+	small := make([]*gitobj.ObjectCache, smallShards)
+	for i := range small {
+		sh := gitobj.NewObjectCache(smallShard)
+		sh.EntryOverhead = cacheEntryOverhead
+		small[i] = sh
 	}
-	return c
-}
+	budget -= smallShard * smallShards
 
-func (c *objectCache) largeShard(id gitobj.Hash) *gitobj.ObjectCache {
-	if c.large[1] == nil {
-		return c.large[0]
+	largeShard := budget / largeShards
+	large := make([]*gitobj.ObjectCache, largeShards)
+	for i := range large {
+		sh := gitobj.NewObjectCache(largeShard)
+		sh.EntryOverhead = cacheEntryOverhead
+		large[i] = sh
 	}
-	return c.large[int(id.Bytes()[1])%len(c.large)]
+	return &objectCache{
+		small:        small,
+		large:        large,
+		maxSmallTree: min(int64(small[0].MaxSize)-cacheEntryOverhead, maxSmallTreeBytes),
+		maxLargeItem: min(int64(largeShard)/2, maxCachedObject),
+	}
 }
 
 func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
-	if shard := c.small[int(id.Bytes()[0])%len(c.small)]; shard != nil {
-		if o, ok := shard.Get(id); ok {
+	if len(c.small) > 0 {
+		if o, ok := c.small[int(id.Bytes()[0])%len(c.small)].Get(id); ok {
 			return o, true
 		}
 	}
-	return c.largeShard(id).Get(id)
+	if len(c.large) > 0 {
+		return c.large[int(id.Bytes()[1])%len(c.large)].Get(id)
+	}
+	return nil, false
 }
 
 func (c *objectCache) Put(o gitobj.EncodedObject) {
-	work := inflateWork * float64(o.Size())
-	if s, ok := o.(*storedObject); ok && s.work > 0 {
-		work = s.work
+	id := o.Hash()
+	size := o.Size()
+	work := inflateWork * float64(size)
+	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
+		work = stored.work
 	}
-	if o.Size() < 32<<10 && c.small[0] != nil {
-		c.small[int(o.Hash().Bytes()[0])%len(c.small)].Put(o, work)
+	if len(c.small) > 0 && (size < smallObjectMaxBytes || (o.Type() == gitobj.TreeObject && size <= c.maxSmallTree)) {
+		c.small[int(id.Bytes()[0])%len(c.small)].Put(o, work)
 		return
 	}
-	c.largeShard(o.Hash()).Put(o, work)
+	if len(c.large) > 0 && size <= c.maxLargeItem {
+		c.large[int(id.Bytes()[1])%len(c.large)].Put(o, work)
+	}
 }
 
 // Reconstruction work is counted in bytes copied. Inflating costs about
@@ -73,14 +102,10 @@ const inflateWork = 16
 
 func (c *objectCache) Clear() {
 	for _, s := range c.small {
-		if s != nil {
-			s.Clear()
-		}
+		s.Clear()
 	}
 	for _, l := range c.large {
-		if l != nil {
-			l.Clear()
-		}
+		l.Clear()
 	}
 }
 
@@ -109,7 +134,7 @@ type cachedPatch struct {
 }
 
 const (
-	patchCacheBudget = 32 << 20
+	patchCacheBudget = 4 << 20
 	maxCachedPatch   = 256 << 10
 	patchOverhead    = 384 // Key copies, map slots, list node and cachedPatch.
 )

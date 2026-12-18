@@ -71,7 +71,27 @@ func readahead(content io.Reader) (*os.File, bool) {
 func Read(ctx context.Context, content io.Reader, yield func(string, int, int, error) error) error {
 	buffer := chunkpool.Get()
 	defer chunkpool.Put(buffer)
-	return read(ctx, content, *buffer, yield)
+	return read(ctx, content, *buffer, 0, false, yield)
+}
+
+// ReadPreloaded is like Read, starting from n bytes already read into buf
+// (acquired from chunkpool.Get) before continuing from content when !eof.
+// ReadPreloaded takes ownership of buf and returns it to chunkpool.
+func ReadPreloaded(ctx context.Context, content io.Reader, buf *[]byte, n int, eof bool, yield func(string, int, int, error) error) error {
+	defer chunkpool.Put(buf)
+	if eof {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if n == 0 {
+			return nil
+		}
+		if err := yield(string((*buf)[:n]), 1, 0, nil); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	return read(ctx, content, *buf, n, true, yield)
 }
 
 // smallChunkCopyThreshold is the minimum chunk size for zero-copy pooled
@@ -84,17 +104,53 @@ const smallChunkCopyThreshold = 8192
 // When ownedBuf != nil, ownership transfers to yield, which must call
 // chunkpool.Put(ownedBuf) after no string derived from raw can be read.
 func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byte, int, int, error) error) error {
-	reader := getReader(content)
-	defer putReader(reader)
+	return readOwned(ctx, content, nil, 0, false, yield)
+}
 
-	var buf *[]byte
+// ReadOwnedPreloaded is like ReadOwned, starting from n bytes already read into
+// buf (acquired from chunkpool.Get) before continuing from content when !eof.
+// ReadOwnedPreloaded takes ownership of buf and either transfers it to yield or
+// returns it to chunkpool.
+func ReadOwnedPreloaded(ctx context.Context, content io.Reader, buf *[]byte, n int, eof bool, yield func(string, *[]byte, int, int, error) error) error {
+	return readOwned(ctx, content, buf, n, eof, yield)
+}
+
+func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int, preEOF bool, yield func(string, *[]byte, int, int, error) error) error {
+	buf := preBuf
 	defer func() {
 		chunkpool.Put(buf)
 	}()
 
+	if preBuf != nil && preEOF {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if preN == 0 {
+			return nil
+		}
+		chunk := (*buf)[:preN]
+		var raw string
+		var owned *[]byte
+		if len(chunk) >= smallChunkCopyThreshold {
+			raw = unsafe.String(unsafe.SliceData(chunk), len(chunk))
+			owned = buf
+			buf = nil
+		} else {
+			raw = string(chunk)
+		}
+		if err := yield(raw, owned, 1, 0, nil); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+
+	reader := getReader(content)
+	defer putReader(reader)
+
 	nextLine := 1
 	nextColumnOffset := 0
 	firstRead := true
+	hasPreload := preBuf != nil && preN > 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -104,7 +160,14 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 			buf = chunkpool.Get()
 		}
 		buffer := *buf
-		n, readErr := reader.Read(buffer)
+		var n int
+		var readErr error
+		if hasPreload {
+			n = preN
+			hasPreload = false
+		} else {
+			n, readErr = reader.Read(buffer)
+		}
 		if n == 0 {
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return yield("", nil, nextLine, 0, readErr)
@@ -168,7 +231,7 @@ func ReadOwned(ctx context.Context, content io.Reader, yield func(string, *[]byt
 	}
 }
 
-func read(ctx context.Context, content io.Reader, buffer []byte, yield func(string, int, int, error) error) error {
+func read(ctx context.Context, content io.Reader, buffer []byte, preN int, hasPreload bool, yield func(string, int, int, error) error) error {
 	if len(buffer) == 0 {
 		return errors.New("reader buffer is empty")
 	}
@@ -179,12 +242,20 @@ func read(ctx context.Context, content io.Reader, buffer []byte, yield func(stri
 	nextLine := 1
 	nextColumnOffset := 0
 	firstRead := true
+	hasPreload = hasPreload && preN > 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 
-		n, readErr := reader.Read(buffer)
+		var n int
+		var readErr error
+		if hasPreload {
+			n = preN
+			hasPreload = false
+		} else {
+			n, readErr = reader.Read(buffer)
+		}
 		if n == 0 {
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
 				return yield("", nextLine, 0, readErr)
