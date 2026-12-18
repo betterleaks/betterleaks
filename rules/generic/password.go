@@ -74,6 +74,12 @@ let isSignatureType = finding["secret"] == "string" && matchesAny(linePrefix, [
   ` + "`" + `['"][\w\\:]+['"][ \t]*=>[ \t]*\[[ \t]*['"](?:` + phpType + `(?:\|` + phpType + `)*)?['"][ \t]*,[^\]\r\n]*$` + "`" + `
 ]);
 
+// Laravel's "hashed" attribute cast names a cast type in a PHP array entry.
+// A plain assignment of the same literal remains reportable.
+let isHashedCast = finding["secret"] == "hashed" && matchesAny(finding["match"], [
+  ` + "`" + `^(?i:passw(?:or)?d)['"][ \t]*=>` + "`" + `
+]);
+
 // Package manifests and lockfiles key dependencies by package name, so
 // "@inquirer/password": "^5.2.2" pins a version rather than assigning a password.
 let isPackageVersion = matchesAny(linePrefix, [
@@ -219,6 +225,7 @@ matchesAny(finding["secret"], [
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))
 || isEncryptedValue
 || isSignatureType
+|| isHashedCast
 || isPackageVersion
 || isCryptographicAlgorithm
 || isContextualAlgorithmName
