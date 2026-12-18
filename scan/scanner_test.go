@@ -335,6 +335,32 @@ func TestSourcePrefilter(t *testing.T) {
 	assert.False(t, skip(map[string]string{sources.AttrPath: "kept.txt"}))
 }
 
+// CommitsScanned is zero unless the scanner was built WithCommitCount.
+func TestCommitCountIsOptIn(t *testing.T) {
+	patch := func(sha string) sources.Fragment {
+		return sources.Fragment{Raw: "secret-alpha", Attributes: map[string]string{
+			sources.AttrResource: sources.ResourceGitPatchContent,
+			sources.AttrGitSHA:   sha,
+		}}
+	}
+	source := fragmentSource{fragments: []sources.Fragment{patch("aaa"), patch("aaa"), patch("bbb")}}
+	for _, tc := range []struct {
+		name    string
+		options []Option
+		want    int
+	}{
+		{name: "default", want: 0},
+		{name: "with commit count", options: []Option{WithCommitCount()}, want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scanner := mustNew(t, testConfig(), tc.options...)
+			summary, err := scanner.Scan(t.Context(), source, func(report.Finding) error { return nil })
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, summary.CommitsScanned)
+		})
+	}
+}
+
 func TestScannerRequiresConstruction(t *testing.T) {
 	var output bytes.Buffer
 	previousLogger := slog.Default()
