@@ -2760,7 +2760,8 @@ keywords = ["curl"]
 filter = '''
 entropy(finding["secret"]) <= 2.75
 || matchesAny(finding["secret"], [
-  `(?i)^(?:aws4-hmac-sha256|scram-sha-(?:1|256|512))$`
+  `(?i)^(?:aws4-hmac-sha256|scram-sha-(?:1|256|512))$`,
+  `(?i)^your[a-z0-9_-]*(?:key|token)(?:[_-]?here)?$`
 ])
 '''
 
