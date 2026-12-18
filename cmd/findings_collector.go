@@ -156,15 +156,16 @@ func (c *findingCollector) Add(finding report.Finding) error {
 		delivered = delivered || c.stdoutErr == nil
 	}
 
+	reportFinding := finding
 	if c.redact > 0 && (c.stdoutWriter != nil || c.reportWriter != nil) {
-		finding = finding.RedactedCopy(c.redact)
+		reportFinding = finding.RedactedCopy(c.redact)
 	}
 	if c.stdoutWriter != nil {
-		c.stdoutErr = c.stdoutWriter.WriteFinding(finding)
+		c.stdoutErr = c.stdoutWriter.WriteFinding(reportFinding)
 		delivered = delivered || c.stdoutErr == nil
 	}
 	if c.reportWriter != nil {
-		c.reportErr = c.reportWriter.WriteFinding(finding)
+		c.reportErr = c.reportWriter.WriteFinding(reportFinding)
 		delivered = delivered || c.reportErr == nil
 	}
 	if delivered {
