@@ -11275,6 +11275,40 @@ entropy(finding["secret"]) <= 3.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# stackradar-api-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "stackradar-api-token"
+description = "Detected a StackRadar API token, which can read the data of every StackRadar organization its owner belongs to."
+regex = '''\b(sr_api_[0-9A-Za-z]{43})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["sr_api_"]
+validate = '''
+let r = http.get("https://stackradar.com/api/v1/organizations?per_page=1", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+r.status == 200 && type(r.json) == "map" && type(r.json?.data) == "array" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "invalid",
+    "reason": "Unauthorized"
+  } : validate.unknown(r)
+'''
+revoke = '''
+let r = http.post("https://stackradar.com/api/v1/auth/logout", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  }, "");
+r.status == 204 ? {
+    "result": "revoked"
+  } : revoke.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) < 3.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # stripe-access-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
