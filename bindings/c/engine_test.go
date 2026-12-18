@@ -257,6 +257,21 @@ func TestNativeRedactor(t *testing.T) {
 			t.Fatalf("got %q, %v", got, err)
 		}
 	}
+	repeatOpts, err := json.Marshal(map[string]any{
+		"config_toml": "[[rules]]\nid = 'kv'\nregex = 'KEY=([A-Za-z0-9:]+)'\n",
+		"replacement": "secret-{n}",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr, err := newRedactor(repeatOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRepeat, err := rr.process([]byte("Bearer admin:Hunter2Secret99 && KEY=admin:Hunter2Secret99"), nil)
+	if err != nil || string(gotRepeat) != "Bearer secret-1 && KEY=secret-1" {
+		t.Fatalf("repeat redaction got %q, %v", gotRepeat, err)
+	}
 	for _, input := range [][]byte{{0xff}, []byte(testToken + "x")} {
 		if out, err := r.process(input, nil); out != nil || err == nil {
 			t.Fatal("invalid input did not fail")
@@ -286,13 +301,14 @@ func TestReportMasksSharedMetadataAcrossFragments(t *testing.T) {
 }
 
 func TestRedactorLimitsAndReuse(t *testing.T) {
-	for _, tc := range []struct{ name, replacement, input string }{
-		{"output", strings.Repeat("a", 1<<20), strings.Repeat("x", 65)},
-		{"spans", "*", strings.Repeat("x", maxRedactionMatches+1)},
-		{"numbered", "{n}", strings.Repeat("x", maxRedactionMatches+1)},
+	for _, tc := range []struct{ name, cfg, replacement, input, reuseInput string }{
+		{"output", "[[rules]]\nid='dense'\nregex='x'", strings.Repeat("a", 1<<20), strings.Repeat("x", 65), "x"},
+		{"spans", "[[rules]]\nid='dense'\nregex='x'", "*", strings.Repeat("x", maxRedactionMatches+1), "x"},
+		{"numbered", "[[rules]]\nid='dense'\nregex='x'", "{n}", strings.Repeat("x", maxRedactionMatches+1), "x"},
+		{"repeats", "[[rules]]\nid='single'\nregex='key=(x)'", "*", "key=x " + strings.Repeat("x", maxRedactionMatches), "key=x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, err := json.Marshal(map[string]any{"config_toml": "[[rules]]\nid='dense'\nregex='x'", "replacement": tc.replacement, "max_decode_depth": 0})
+			opts, err := json.Marshal(map[string]any{"config_toml": tc.cfg, "replacement": tc.replacement, "max_decode_depth": 0})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,9 +321,10 @@ func TestRedactorLimitsAndReuse(t *testing.T) {
 			if !errors.As(err, &api) || api.status != statusLimit || out != nil {
 				t.Fatalf("got %d bytes, error %v", len(out), err)
 			}
-			out, err = r.process([]byte("x"), nil)
-			if err != nil || string(out) != strings.ReplaceAll(tc.replacement, "{n}", "1") {
-				t.Fatalf("reuse got %d bytes, error %v", len(out), err)
+			out, err = r.process([]byte(tc.reuseInput), nil)
+			wantReuse := strings.Replace(tc.reuseInput, "x", strings.ReplaceAll(tc.replacement, "{n}", "1"), 1)
+			if err != nil || string(out) != wantReuse {
+				t.Fatalf("reuse got %q, error %v", out, err)
 			}
 		})
 	}

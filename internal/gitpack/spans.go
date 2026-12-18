@@ -26,6 +26,16 @@ func (s *DeltaChain) Reset(base string) {
 	s.raw, s.size = base, len(base)
 }
 
+// Size returns the byte length of the current version in the chain.
+func (s *DeltaChain) Size() int { return s.size }
+
+// TargetSize validates delta's header against the current chain size and limit
+// and returns the declared reconstructed target size in bytes.
+func (s *DeltaChain) TargetSize(delta string, limit int64) (int, error) {
+	p, err := parseDelta(s.size, delta, limit)
+	return p.target, err
+}
+
 // Text returns the materialized version when available. Passing true to
 // Apply guarantees that this method returns the complete new contents.
 func (s *DeltaChain) Text() (string, bool) { return s.raw, len(s.pieces) == 0 }
@@ -37,7 +47,7 @@ func (s *DeltaChain) Apply(ctx context.Context, delta string, limit int64, mater
 	if err != nil {
 		return err
 	}
-	if !materialize && s.size >= 256<<10 && len(delta) <= 64<<10 {
+	if !materialize && s.size >= 64<<10 && len(delta) <= 64<<10 {
 		err := s.applyPieces(ctx, p)
 		switch {
 		case err == nil:
@@ -57,29 +67,48 @@ func (s *DeltaChain) Apply(ctx context.Context, delta string, limit int64, mater
 }
 
 var errFragmented = errors.New("too many Git delta spans")
+var errSniffDone = errors.New("delta prefix sniff complete")
+
+// SniffPrefix parses delta against the current chain state and copies up to
+// len(dst) leading bytes of the reconstructed target into dst without
+// materializing the full target object.
+func (s *DeltaChain) SniffPrefix(ctx context.Context, delta string, limit int64, dst []byte) (int, int, error) {
+	p, err := parseDelta(s.size, delta, limit)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(dst) == 0 && p.target > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
+		}
+		return p.target, 0, nil
+	}
+	n := 0
+	err = p.walk(ctx, s.raw, s.pieces, func(text string) error {
+		n += copy(dst[n:], text)
+		if n >= len(dst) {
+			return errSniffDone
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errSniffDone) {
+		return 0, 0, err
+	}
+	return p.target, n, nil
+}
 
 // applyPieces leaves the previous version intact when a fragmented delta
 // exceeds the metadata budget. Apply can then copy from the original pieces.
 func (s *DeltaChain) applyPieces(ctx context.Context, p deltaProgram) error {
-	source := s.pieces
-	if len(source) == 0 {
-		source = []deltaPiece{{end: s.size, text: s.raw}}
-	}
 	out := s.scratch[:0]
 	size := 0
-	appendPiece := func(text string) error {
+	err := p.walk(ctx, s.raw, s.pieces, func(text string) error {
 		if len(out) >= 2048 {
 			return errFragmented
 		}
 		size += len(text)
 		out = append(out, deltaPiece{size, text})
 		return nil
-	}
-	err := p.walk(ctx, func(offset, n int, literal string) error {
-		if literal != "" {
-			return appendPiece(literal)
-		}
-		return visitRange(source, offset, n, appendPiece)
 	})
 	if err != nil {
 		clear(out)

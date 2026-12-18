@@ -66,8 +66,10 @@ type Source struct {
 	MaxCount int
 	// Workers defaults to GOMAXPROCS, at most 16.
 	Workers int
-	// CacheMiB defaults to 512 and limits cached materialized content bytes,
-	// excluding object overhead. Parsed trees have a separate 32 MiB budget.
+	// CacheMiB limits cached materialized content bytes, including per-entry
+	// cache metadata overhead. Zero selects a repository-aware default (24 MiB
+	// for packs <=24 MiB, 64 MiB up to 512 MiB, scaling smoothly up to 224 MiB
+	// for multi-GiB packfiles).
 	CacheMiB int
 	// DiskCacheMiB enables a private temporary cache of large reconstructed
 	// objects, for repositories with deep delta chains of large files. The file
@@ -91,7 +93,10 @@ type Source struct {
 	// MaxArchiveDepth controls nested archive expansion; zero disables it.
 	// The CLI uses 8 by default.
 	MaxArchiveDepth int
-	Logger          *slog.Logger
+	// BuiltinArchiveFormats enables faster probing for the formats bundled with
+	// Betterleaks. Leave it false when using additional archives.RegisterFormat matchers.
+	BuiltinArchiveFormats bool
+	Logger                *slog.Logger
 	// Platform and RemoteURL control finding links. By default they are resolved
 	// from the local repository's fetch remote without invoking Git. NoPlatform
 	// disables links; RemoteURL overrides the configured remote.
@@ -264,6 +269,9 @@ func (s *Source) Fragments(ctx context.Context, yield sources.FragmentsFunc) err
 		if err := resolved.commits(ctx, r, walk, sel, yield); err != nil {
 			return err
 		}
+		if sel.tags || sel.notes || sel.objects || sel.unreachable {
+			r.Storer.(*objectStorage).objects.Clear()
+		}
 	}
 	if sel.tags {
 		if err := resolved.tagMessages(ctx, r, yield); err != nil {
@@ -395,25 +403,35 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	attrs := commitAttributes(c)
-	if w.source.RemoteURL != "" {
-		attrs[sources.AttrGitRemoteURL] = w.source.RemoteURL
-		attrs[sources.AttrGitPlatform] = w.source.Platform.String()
+	var attrs map[string]string
+	ensureAttrs := func() map[string]string {
+		if attrs == nil {
+			attrs = commitAttributes(c)
+			if w.source.RemoteURL != "" {
+				attrs[sources.AttrGitRemoteURL] = w.source.RemoteURL
+				attrs[sources.AttrGitPlatform] = w.source.Platform.String()
+			}
+		}
+		return attrs
 	}
+	parents := w.store.parents(c)
+	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges)
 	if w.scope&scanMessages != 0 {
-		messageAttrs := maps.Clone(attrs)
+		messageAttrs := ensureAttrs()
+		if scanPatch {
+			messageAttrs = maps.Clone(messageAttrs)
+		}
 		messageAttrs[sources.AttrResource] = sources.ResourceGitCommitMessage
 		if w.source.Prefilter == nil || !w.source.Prefilter(messageAttrs) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, Attributes: messageAttrs}, nil); err != nil {
+			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, StartColumnOffset: 0, Attributes: messageAttrs}, nil); err != nil {
 				return err
 			}
 		}
 	}
-	parents := w.store.parents(c)
-	if w.scope&scanPatches == 0 || (len(parents) > 1 && !w.merges) {
+	if !scanPatch {
 		return nil
 	}
 	var parent gitobj.Hash
@@ -428,6 +446,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if err != nil {
 		return err
 	}
+	var baseAttrs map[string]string
 	for i, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -435,19 +454,18 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		if change.To.Name == "" {
 			continue
 		}
-		// Earlier paths own separate maps. The final path can take ownership
-		// of the original commit attributes.
-		fileAttrs := attrs
-		if i+1 < len(changes) {
-			fileAttrs = maps.Clone(attrs)
+		if baseAttrs == nil {
+			baseAttrs = ensureAttrs()
+			baseAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
 		}
-		fileAttrs[sources.AttrPath] = change.To.Name
-		fileAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
-		fileAttrs[sources.AttrGitBlobSHA] = change.To.TreeEntry.Hash.String()
-		if w.source.Prefilter != nil && w.source.Prefilter(fileAttrs) {
+		// Mutate baseAttrs in place for prefiltering and zero-addition diffs;
+		// clone only when a fragment is actually yielded and later paths remain.
+		baseAttrs[sources.AttrPath] = change.To.Name
+		baseAttrs[sources.AttrGitBlobSHA] = change.To.TreeEntry.Hash.String()
+		if w.source.Prefilter != nil && w.source.Prefilter(baseAttrs) {
 			continue
 		}
-		err := w.change(ctx, change, fileAttrs, yield)
+		err := w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
 		if isLimit(err) {
 			w.source.skip(err, "commit %s path %q", c.Hash, change.To.Name)
 			continue

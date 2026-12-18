@@ -10,7 +10,7 @@ import betterleaks
 
 def test_version():
     assert re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+|\.dev[0-9]+)?", betterleaks.__version__
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?", betterleaks.__version__
     )
     assert importlib.metadata.version("betterleaks") == betterleaks.__version__
     assert importlib.metadata.version("betterleaks-cli") == betterleaks.__version__
@@ -28,7 +28,7 @@ def test_cli_entrypoint():
         check=True,
     )
     version = betterleaks.__version__
-    expected = "dev" if ".dev" in version else version.replace("rc", "-rc.")
+    expected = "dev" if ".dev" in version else version
     assert proc.stdout.strip() == expected
 
 

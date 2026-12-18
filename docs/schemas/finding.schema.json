@@ -180,7 +180,7 @@
         },
         "debug": {
           "$ref": "#/$defs/metadata",
-          "description": "Optional sanitized provider diagnostics, grouped by validation and analysis Expr stage."
+          "description": "Optional sanitized provider diagnostics grouped by stage. The keys are validation, analysis, and revocation."
         },
         "status_reason": {
           "type": "string",
@@ -258,16 +258,9 @@
             "array",
             "null"
           ],
-          "description": "One credential combination. Normally an array of component findings; nil SDK slices and pointers serialize as null.",
+          "description": "One credential combination. A nil SDK slice serializes as null.",
           "items": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/componentFinding"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/$defs/componentFinding"
           }
         },
         "analysis": {
@@ -340,8 +333,8 @@
         },
         "fingerprint": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$",
-          "description": "SHA-256 of the original match.value bytes as 64 lowercase hexadecimal characters without a prefix, using the .betterleaksignore format. The value may be a secret or a non-secret component, such as an account ID. Preserved through redaction and analysis. Supplied by Scanner for non-empty primary and component values; may be absent on externally constructed matches."
+          "pattern": "^(hmac-sha256:)?[0-9a-f]{64}$",
+          "description": "Digest of the original match.value bytes in .betterleaksignore format. SHA-256 uses 64 lowercase hexadecimal characters. With a fingerprint key, HMAC-SHA-256 uses the same encoding with the prefix hmac-sha256:. The scanner fingerprints non-empty primary and component values before redaction or analysis. Externally constructed matches may omit this field."
         },
         "captures": {
           "$ref": "#/$defs/stringMap",
@@ -376,10 +369,11 @@
       "confidence": "high",
       "match": {
         "full": "REDACTED",
-        "value": "REDACTED"
+        "value": "REDACTED",
+        "fingerprint": "hmac-sha256:0e3fbf133f078a258a32c766338f82afa9528f6f55950ebfc1d7f29083901f1c"
       },
       "attributes": {
-        "resource": "file"
+        "resource": "fs.content"
       },
       "location": {
         "start_line": 12,

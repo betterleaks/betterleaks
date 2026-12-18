@@ -3,13 +3,12 @@ package cmd
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/scan"
+	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 )
 
@@ -54,47 +53,53 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 		summary           pipeline.ScanSummary
 		validationEnabled bool
 		scanErrs          []error
-		runner            *pipeline.Pipeline
-		ignored           []fingerprint.Hash
 	)
 
-	for _, source := range sourcesList {
-		// Once output is open, setup failures must also reach report finalization.
-		filters, err := loadScanFilters(runtime, cfg, options.IgnoreFile, source)
+	// Once output is open, setup failures must also reach report finalization.
+	hashes, _, err := readIgnoreFile(runtime, options.IgnoreFile, "")
+	if err != nil {
+		err = fmt.Errorf("unable to load ignore file: %w", err)
+		scanErrs = append(scanErrs, err)
+		runtime.Logger().Error("unable to prepare scan", "error", err)
+	}
+	var baseSkip sources.PrefilterFunc
+	if len(scanErrs) == 0 {
+		baseSkip, err = compileScanPrefilter(runtime, cfg, nil)
 		if err != nil {
 			scanErrs = append(scanErrs, err)
-			runtime.Logger().Error("unable to prepare source", "path", source, "error", err)
-			break
+			runtime.Logger().Error("unable to prepare scan", "error", err)
 		}
-		// Reuse the compiled rules across paths while retaining per-source ignore
-		// discovery and prefilters. Keep only the current pipeline so memory stays
-		// bounded when targets have many different ignore policies.
-		if runner == nil || !slices.Equal(ignored, filters.fingerprints) {
-			runner, err = newScanPipeline(runtime, globals, &options.ScanFlags, cfg, scan.WithIgnoredFingerprints(filters.fingerprints...))
-			if err != nil {
-				scanErrs = append(scanErrs, err)
-				runtime.Logger().Error("unable to prepare scan", "error", err)
-				break
+	}
+	var runner *pipeline.Pipeline
+	if len(scanErrs) == 0 {
+		runner, err = newScanPipeline(runtime, globals, &options.ScanFlags, cfg, scan.WithIgnoredFingerprints(hashes...))
+		if err != nil {
+			scanErrs = append(scanErrs, err)
+			runtime.Logger().Error("unable to prepare scan", "error", err)
+		}
+	}
+
+	if runner != nil {
+		validationEnabled = runner.ValidationEnabled()
+		for _, source := range sourcesList {
+			shouldSkip := composeExcludedPaths(baseSkip, ignoreFileExclusions(options.IgnoreFile, source))
+			s := &filesystem.Files{
+				Logger:                runtime.Logger(),
+				Prefilter:             findings.FilePrefilterFunc(shouldSkip),
+				FollowSymlinks:        options.FollowSymlinks,
+				MaxFileSize:           options.MaxTargetMegabytes * 1_000_000,
+				Path:                  source,
+				MaxArchiveDepth:       options.MaxArchiveDepth,
+				BuiltinArchiveFormats: true,
 			}
-			ignored = filters.fingerprints
-		}
-		validationEnabled = validationEnabled || runner.ValidationEnabled()
 
-		s := &filesystem.Files{
-			Logger:          runtime.Logger(),
-			Prefilter:       findings.FilePrefilterFunc(filters.shouldSkip),
-			FollowSymlinks:  options.FollowSymlinks,
-			MaxFileSize:     options.MaxTargetMegabytes * 1_000_000,
-			Path:            source,
-			MaxArchiveDepth: options.MaxArchiveDepth,
-		}
-
-		findings.startScan(runtime)
-		nextSummary, scanErr := runner.Scan(runtime.Context, s, findings.Add)
-		addScanSummary(&summary, nextSummary)
-		if scanErr != nil {
-			scanErrs = append(scanErrs, scanErr)
-			runtime.Logger().Error("error scanning source", "error", scanErr)
+			findings.startScan(runtime)
+			nextSummary, scanErr := runner.Scan(runtime.Context, s, findings.Add)
+			addScanSummary(&summary, nextSummary)
+			if scanErr != nil {
+				scanErrs = append(scanErrs, scanErr)
+				runtime.Logger().Error("error scanning source", "error", scanErr)
+			}
 		}
 	}
 

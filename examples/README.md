@@ -5,22 +5,25 @@ Run these commands from the repository root. Start with a [Python or Node.js exa
 
 ## Python and Node.js
 
-Choose one language and install its v2 SDK on macOS or glibc Linux (x86-64 or
-ARM64). The commands below allow prerelease builds. Each script stands alone.
+Choose one language and install its v2 SDK. Each script stands alone.
 If a release lacks an API used here, check out the matching release tag or use
 a local SDK build.
 
-**[Python SDK](../bindings/python/sdk/README.md)**
+**[Python SDK](../bindings/python/sdk/README.md)** (macOS and glibc Linux)
 
 ```sh
-python -m pip install --pre betterleaks-sdk
+python -m pip install betterleaks-sdk
 python examples/python/scan.py
 ```
 
-**[Node.js SDK](../bindings/node/sdk/README.md)**
+**[Node.js SDK](../bindings/node/sdk/README.md)** (glibc Linux 2.35+ on x64 and arm64)
+
+> [!NOTE]
+> On macOS, skip the npm install below and [build the examples locally](#nodejs-on-macos).
+> The Homebrew cask provides the CLI. The Node.js examples need the native SDK addon.
 
 ```sh
-npm install --prefix examples/node --no-save --package-lock=false @betterleaks/sdk@next
+npm install --prefix examples/node --no-save --package-lock=false @betterleaks/sdk
 node examples/node/scan.mjs
 ```
 
@@ -31,6 +34,24 @@ and line number. To scan a file with the built-in rules, append its path.
 Findings 1
 demo <text> 1
 ```
+
+### Node.js on macOS
+
+We've paused npm publishing for macOS pending
+[our appeal of the malware classifications](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
+To build the addon locally, use macOS 12+ with Xcode Command Line Tools,
+Go 1.26.x and an official Node.js installation with C headers.
+
+Run these commands from the repository root.
+
+```sh
+node bindings/node/scripts/setup-local.mjs
+node examples/node/scan.mjs
+```
+
+Setup builds and tests the SDK locally and links it into `examples/node/node_modules/`.
+It leaves existing npm packages alone. Run any example below directly, and repeat
+setup after changing the SDK or native code.
 
 ### Try with sample data
 

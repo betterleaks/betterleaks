@@ -21,8 +21,6 @@ You can install either component individually.
 pip install betterleaks
 ```
 
-Use `pip install --pre betterleaks` to include release candidates when pip chooses a version.
-
 ### Platform Support
 
 | Platform | Architecture | CLI (`betterleaks`) | Python API (`scan_string` / `scan_file`) |

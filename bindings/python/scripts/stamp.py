@@ -9,9 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def python_version(tag):
     number = r"(?:0|[1-9][0-9]*)"
-    if not re.fullmatch(rf"v2\.{number}\.{number}(?:-rc\.{number})?", tag):
-        raise ValueError(f"Expected a v2 release or release candidate tag, got {tag!r}")
-    return tag[1:].replace("-rc.", "rc")
+    if not re.fullmatch(rf"v2\.{number}\.{number}", tag):
+        raise ValueError(f"Expected a stable v2 tag, got {tag!r}")
+    return tag[1:]
 
 
 def stamp(tag):
@@ -22,8 +22,11 @@ def stamp(tag):
     project = ROOT / "pyproject.toml"
     source = project.read_text(encoding="utf-8")
     for component in ("cli", "sdk"):
-        source, count = re.subn(rf'("betterleaks-{component}==)[0-9.rcdev]+(?=[";])',
-                                rf"\g<1>{version}", source)
+        source, count = re.subn(
+            rf'("betterleaks-{component}==)[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?(?=[";])',
+            rf"\g<1>{version}",
+            source,
+        )
         if count != 1:
             raise ValueError(f"Missing exact dependency on betterleaks-{component}")
     project.write_text(source, encoding="utf-8")

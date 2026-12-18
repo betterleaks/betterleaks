@@ -6,14 +6,16 @@ Try the [runnable examples](https://github.com/betterleaks/betterleaks/tree/main
 
 ## Try it in a new project
 
+The npm package currently supports glibc Linux 2.35+ on x64 and arm64.
+On macOS, [build the SDK examples locally](https://github.com/betterleaks/betterleaks/tree/main/examples#nodejs-on-macos).
+We've paused npm publishing for macOS pending [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
+
 ```sh
 mkdir secret-scanner
 cd secret-scanner
 npm init -y
 npm install @betterleaks/sdk
 ```
-
-Use `npm install @betterleaks/sdk@next` for the release candidate, including before the first stable v2 release.
 
 Save the following as `scan.mjs`.
 
@@ -71,7 +73,7 @@ try {
 
 Reuse a scanner for concurrent text and file scans. Call `close()` when finished to release the native scanner as soon as pending scans complete. Each scanner has its own rules. The top-level `scanText` and `scanFile` functions always use the built-in rules.
 
-The native addon supports macOS 12+ and glibc Linux 2.35+ on x64 and arm64. Keep optional dependencies enabled and install them for the platform where Node will run. Installation works with `--ignore-scripts`.
+Keep optional dependencies enabled and install them for the platform where Node will run. Installation works with `--ignore-scripts`.
 
 For remote repository cloning, archive expansion, or the `betterleaks` command, install the [combined CLI and SDK package](https://www.npmjs.com/package/betterleaks).
 
@@ -89,11 +91,12 @@ try {
 }
 ```
 
-Redactors return text and ignore inline allow markers. The default replacement is
+Redactors return text, ignore inline allow markers, and also mask literal
+repetitions of detected values within the same message. The default replacement is
 `[REDACTED]`. An empty string removes each value. Numbering restarts per message.
 Inputs excluded by a prefilter pass through unchanged.
-Redaction fails with status 4 if a call exceeds 100,000 regex matches across
-rules and decoding passes or produces more than 64 MiB of output.
+Redaction fails with status 4 if a call exceeds 100,000 matches across
+rules, decoding passes, and repeated occurrences, or produces more than 64 MiB of output.
 
 Both factories accept `configPath`, `configToml`, `workers`, `maxInputBytes`
 (default 8 MiB, maximum 64 MiB) and `maxDecodeDepth` (default five for redaction,

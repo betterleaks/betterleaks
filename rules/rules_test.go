@@ -23,13 +23,18 @@ import (
 
 var engines = []regexp.Engine{regexp.Stdlib{}, re2.RE2{}}
 
+// Keep the validated registry read-only for individual provider fixtures.
+var fixtureConfig *config.Config
+
 // TestMain reports an invalid rule, such as an unfinished make newrule
 // scaffold, once instead of in every test that loads the rules.
 func TestMain(m *testing.M) {
-	if _, err := rulebuilder.Config(); err != nil {
+	cfg, err := rulebuilder.Config()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	fixtureConfig = cfg
 	os.Exit(m.Run())
 }
 
@@ -136,23 +141,10 @@ func TestCompile(t *testing.T) {
 	}
 }
 
-// testConfig returns the default config narrowed to the rules ids, in order.
-func testConfig(t testing.TB, ids ...string) *config.Config {
-	t.Helper()
-	cfg, err := rulebuilder.Config()
-	require.NoError(t, err)
-	rules := cfg.Rules
-	cfg.Rules = nil
-	for _, id := range ids {
-		i := slices.IndexFunc(rules, func(rule config.Rule) bool { return rule.ID == id })
-		require.NotEqual(t, -1, i, "no registered rule %q", id)
-		cfg.Rules = append(cfg.Rules, rules[i])
-	}
-	return cfg
-}
-
 // testRule returns a copy of a registered rule.
 func testRule(t testing.TB, id string) *config.Rule {
 	t.Helper()
-	return &testConfig(t, id).Rules[0]
+	rule, ok := fixtureConfig.Rule(id)
+	require.True(t, ok, "no registered rule %q", id)
+	return &rule
 }
