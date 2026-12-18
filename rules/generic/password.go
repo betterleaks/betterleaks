@@ -74,11 +74,18 @@ let isSignatureType = finding["secret"] == "string" && matchesAny(linePrefix, [
   ` + "`" + `['"][\w\\:]+['"][ \t]*=>[ \t]*\[[ \t]*['"](?:` + phpType + `(?:\|` + phpType + `)*)?['"][ \t]*,[^\]\r\n]*$` + "`" + `
 ]);
 
-// Laravel's "hashed" attribute cast names a cast type in a PHP array entry.
-// A plain assignment of the same literal remains reportable.
-let isHashedCast = finding["secret"] == "hashed" && matchesAny(finding["match"], [
-  ` + "`" + `^(?i:passw(?:or)?d)['"][ \t]*=>` + "`" + `
-]);
+// Laravel's "hashed" attribute cast names a cast type in a model's casts:
+// an entry on its own line inside "protected $casts = [" or "function casts()".
+// A plain assignment or a credential array holding the same literal remains reportable.
+let isHashedCast = finding["secret"] == "hashed"
+  && matchesAny(finding["match"], [
+    ` + "`" + `^(?i:passw(?:or)?d)['"][ \t]*=>` + "`" + `
+  ])
+  && matchesAny(linePrefix, [` + "`" + `^[ \t]*['"]$` + "`" + `])
+  && matchesAny(nearbyContext, [
+    ` + "`" + `\$casts[ \t]*=[ \t]*\[` + "`" + `,
+    ` + "`" + `function[ \t]+casts[ \t]*\(` + "`" + `
+  ]);
 
 // Package manifests and lockfiles key dependencies by package name, so
 // "@inquirer/password": "^5.2.2" pins a version rather than assigning a password.
