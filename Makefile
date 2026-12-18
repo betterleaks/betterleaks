@@ -1,7 +1,7 @@
 .PHONY: test test-cover failfast profile clean format build config newrule
 
 PKG=github.com/betterleaks/betterleaks/v2
-VERSION ?= $(shell git describe --tags --match 'v2.*' --always --dirty 2>/dev/null || echo "dev")
+VERSION ?= $(shell tag=$$(git describe --tags --exact-match --match 'v2.*' 2>/dev/null); if [ -n "$$tag" ] && [ -z "$$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then printf '%s\n' "$$tag" | sed 's/^v//'; else echo dev; fi)
 LDFLAGS=-ldflags "-X=github.com/betterleaks/betterleaks/v2/version.Version=$(VERSION)"
 COVER=--cover --coverprofile=cover.out
 

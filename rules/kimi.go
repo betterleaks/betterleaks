@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "kimi-api-key",
 	Confidence:  "high",
 	Description: "Detected a Kimi API key, which may expose Moonshot AI model access and usage to unauthorized parties.",
-	Regex:       rulebuilder.Assignment([]string{"kimi", "moonshot"}, `(?i)sk-[A-Za-z0-9_-]{48}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"kimi", "moonshot"}, `(?i)sk-[A-Za-z0-9_-]{48}`),
 	Keywords:    []string{"kimi", "moonshot"},
 	ValidateExpr: `let r = http.get("https://api.moonshot.ai/v1/models", {
     "Authorization": "Bearer " + finding["secret"],

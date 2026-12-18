@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "gumroad-access-token",
 	Confidence:  "high",
 	Description: "Detected a Gumroad access token, which may expose Gumroad account and product data.",
-	Regex:       rulebuilder.Assignment([]string{"gumroad"}, `(?i)(?:[a-f0-9]{64}|[A-Za-z0-9-]{43})`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"gumroad"}, `(?i)(?:[a-f0-9]{64}|[A-Za-z0-9-]{43})`),
 	Keywords:    []string{"gumroad"},
 	ValidateExpr: `let r = http.get("https://api.gumroad.com/v2/user?access_token=" + finding["secret"], {
     "Accept": "application/json"

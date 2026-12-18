@@ -2,6 +2,7 @@ package exprruntime
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -270,6 +271,39 @@ func TestIntersectsStringOrList(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := intersects(tt.values, tt.candidates); got != tt.want {
 				t.Errorf("intersects(%v, %v) = %v, want %v", tt.values, tt.candidates, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFilterLiteralBacktick(t *testing.T) {
+	env, err := New(nil)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name    string
+		literal string
+	}{
+		{name: "literal", literal: "\"`\""},
+		{name: "Unicode escape", literal: `"\u0060"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expression := fmt.Sprintf(`len(finding.secret) > 2
+&& finding.secret startsWith %s
+&& finding.secret endsWith %s`, tt.literal, tt.literal)
+			program, err := env.CompileFilter(expression, nil)
+			require.NoError(t, err)
+
+			for value, want := range map[string]bool{
+				"`example`": true,
+				"example":   false,
+				"`example":  false,
+				"example`":  false,
+				"``":        false,
+			} {
+				skip, err := env.EvalFilter(program, map[string]any{"secret": value}, nil)
+				require.NoError(t, err)
+				require.Equal(t, want, skip, "finding value %q", value)
 			}
 		})
 	}

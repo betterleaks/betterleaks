@@ -3,24 +3,27 @@ package gogit
 import (
 	"context"
 	"errors"
+	"hash/maphash"
+	"maps"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/mholt/archives"
-	"github.com/sergi/go-diff/diffmatchpatch"
 )
 
-func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, yield sources.FragmentsFunc) error {
+func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
 	emit := func(raw string, line int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return yield(sources.Fragment{Raw: raw, StartLine: line, Attributes: attrs}, nil)
+		if cloneAttrs {
+			attrs = maps.Clone(attrs)
+			cloneAttrs = false
+		}
+		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
 	}
 	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
 	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
@@ -41,17 +44,20 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 			return ctx.Err()
 		}
 	}
-	dst, binary, err := w.content(ctx, c.To)
+	dst, binary, err := w.content(ctx, c.To, true)
 	if err != nil {
 		return err
 	}
 	if binary {
+		if dst == "" {
+			return nil
+		}
 		return w.archive(ctx, c.To.Name, dst, attrs, yield)
 	}
 	if c.From.Name == "" || kindChanged {
 		return emit(dst, 1)
 	}
-	src, binary, err := w.content(ctx, c.From)
+	src, binary, err := w.content(ctx, c.From, false)
 	if err != nil {
 		return err
 	}
@@ -87,12 +93,13 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 // Each worker reuses its line bookkeeping, but releases unusually large diffs
 // and clears dictionary keys so scratch space never keeps old blobs alive.
 type lineDiffer struct {
-	ids          map[string]rune
+	lines        lineTable
 	old, current []rune
 	positions    []int
+	starts       []int // destination line offsets
 	inOld, inNew []int32
 	classes      []byte
-	added        []bool
+	search       editSearch
 }
 
 func resize[T any](s []T, n int) []T {
@@ -125,6 +132,9 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	suffix := commonLineSuffix(src, dst)
 	src, dst = src[:len(src)-suffix], dst[:len(dst)-suffix]
 	add := func(raw string, line int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Clone parts so a small queued addition cannot keep a large blob alive.
 		if len(raw) < len(whole) {
 			raw = strings.Clone(raw)
@@ -137,16 +147,14 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	if src == "" {
 		return add(dst, 1)
 	}
-	// Tokens must fit the edit engine's Unicode alphabet. This also bounds the
-	// bookkeeping allocated for a diff independently of its input byte limit.
-	// Larger changes are scanned whole, which can only add findings.
+	// Bound the bookkeeping allocated for a diff independently of its input
+	// byte limit. Larger changes are scanned whole, which can only add findings.
 	oldBreaks, newBreaks := strings.Count(src, "\n"), strings.Count(dst, "\n")
 	if oldBreaks+newBreaks+2 > maxDiffLines {
 		return add(dst, 1)
 	}
 	// Tokenize parent lines once; destination-only lines need neither IDs nor
-	// strings in the dictionary. Use valid Unicode tokens because the edit
-	// engine serializes rune sequences as strings.
+	// strings in the dictionary.
 	lineCount := func(text string, n int) int {
 		if len(text) > 0 && text[len(text)-1] != '\n' {
 			n++
@@ -158,21 +166,18 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 		// Identical lines were removed by the prefix/suffix trim.
 		return add(dst, 1)
 	}
-	if d.ids == nil {
-		d.ids = make(map[string]rune, min(oldCount, 65536))
+	lines := &d.lines
+	lines.reset(oldCount)
+	largeDiff := oldCount > 12288 || newCount > 12288
+	dropLarge := func() {
+		if largeDiff {
+			*d = lineDiffer{} //nolint:exhaustruct // Drop scratch space after a large diff.
+			largeDiff = false
+		}
 	}
-	ids := d.ids
 	defer func() {
-		if len(ids) > 4096 {
-			// Clearing a large map visits its whole capacity, even for the many
-			// tiny files that follow it. Retain only the common small dictionaries.
-			d.ids = nil
-		} else {
-			clear(ids)
-		}
-		if oldCount > 65536 || newCount > 65536 {
-			*d = lineDiffer{} //nolint:exhaustruct // Drop every retained buffer after a large diff.
-		}
+		lines.release()
+		dropLarge()
 	}()
 	d.classes = resize(d.classes, oldCount+newCount)
 	oldClasses, newClasses := d.classes[:oldCount], d.classes[oldCount:]
@@ -191,28 +196,22 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 			end += offset + 1
 		}
 		line := src[offset:end]
-		id, ok := ids[line]
-		if !ok {
-			id = rune(len(ids) + 1)
-			if id >= 0xd800 {
-				id += 0x800
-			}
-			ids[line] = id
-		}
-		oldClasses[len(a)] = blankFlag(line)
+		id := lines.insert(line)
+		oldClasses[len(a)] = lines.blank[id]
 		a = append(a, id)
 		offset = end
 	}
 	// Count every line in both versions. Destination-only lines get ID 0.
-	d.inOld, d.inNew = resize(d.inOld, len(ids)+1), resize(d.inNew, len(ids)+1)
+	d.inOld, d.inNew = resize(d.inOld, lines.count+1), resize(d.inNew, lines.count+1)
 	inOld, inNew := d.inOld, d.inNew
 	clear(inOld)
 	clear(inNew)
 	for _, id := range a {
-		inOld[slot(id)]++
+		inOld[id]++
 	}
 	d.current = resize(d.current, newCount)
-	b := d.current
+	d.starts = resize(d.starts, newCount)
+	b, starts := d.current, d.starts
 	for offset, pos := 0, 0; offset < len(dst); pos++ {
 		if pos%checkEvery == 0 {
 			if err := ctx.Err(); err != nil {
@@ -225,9 +224,11 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 		} else {
 			end += offset + 1
 		}
-		b[pos] = ids[dst[offset:end]]
-		inNew[slot(b[pos])]++
-		newClasses[pos] = blankFlag(dst[offset:end])
+		starts[pos] = offset
+		id := lines.find(dst[offset:end])
+		b[pos] = id
+		inNew[id]++
+		newClasses[pos] = lines.blank[id]
 		offset = end
 	}
 	classifyLines(oldClasses, a, inNew)
@@ -257,81 +258,149 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 			positions = append(positions, pos)
 		}
 	}
+	// Release line dictionary now that tokenization/pruning finished so
+	// references to src lines are cleared before edit search or blocking yield.
+	lines.release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(current) == 0 {
-		return add(dst, 1)
+	var edits []edit
+	var complete bool
+	if len(current) > 0 {
+		edits, complete = d.search.diff(ctx, old, current, diffTimeout)
 	}
-	d.added = resize(d.added, newCount)
-	added := d.added
-	for i := range added {
-		added[i] = true
-	}
-	// The edit engine has no context hook. Bound its synchronous search rather
-	// than leaving a background goroutine running after cancellation. A search
-	// that runs out of time returns an approximate edit script, so scan the
-	// whole change instead: that can repeat findings but never drops any.
-	dmp := diffmatchpatch.New()
-	dmp.DiffTimeout = diffTimeout
-	if deadline, ok := ctx.Deadline(); ok {
-		dmp.DiffTimeout = min(dmp.DiffTimeout, max(time.Until(deadline), time.Nanosecond))
-	}
-	started := time.Now()
-	chunks := dmp.DiffMainRunes(old, current, false)
+	// Drop large scratch arrays before calling potentially blocking yield().
+	// Local slices starts and positions remain valid for the emission loop.
+	dropLarge()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if time.Since(started) >= dmp.DiffTimeout {
+	if !complete {
 		return add(dst, 1)
 	}
-	at := 0
-	for _, chunk := range chunks {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		n := utf8.RuneCountInString(chunk.Text)
-		switch chunk.Type {
-		case diffmatchpatch.DiffEqual:
-			for _, pos := range positions[at : at+n] {
-				added[pos] = false
+	// Emit gaps between matched destination lines directly. Pruned lines in
+	// those gaps belong to the same addition as explicit insertions.
+	at, next := 0, 0
+	for _, e := range edits {
+		switch e.op {
+		case editEqual:
+			for _, pos := range positions[at : at+e.n] {
+				if next < pos {
+					if err := add(dst[starts[next]:starts[pos]], next+1); err != nil {
+						return err
+					}
+				}
+				next = pos + 1
 			}
-			at += n
-		case diffmatchpatch.DiffInsert:
-			at += n
+			at += e.n
+		case editInsert:
+			at += e.n
 		}
 	}
-	// Slice original bytes directly. No equal/deleted contents are reconstructed,
-	// and the final unterminated line retains its original bytes.
-	offset, begin, first := 0, -1, 0
-	for i, yes := range added {
-		if yes && begin < 0 {
-			begin = offset
-			first = i + 1
-		}
-		if !yes && begin >= 0 {
-			if err := add(dst[begin:offset], first); err != nil {
-				return err
-			}
-			begin = -1
-		}
-		end := strings.IndexByte(dst[offset:], '\n')
-		if end < 0 {
-			offset = len(dst)
-		} else {
-			offset += end + 1
-		}
-	}
-	if begin >= 0 {
-		return add(dst[begin:offset], first)
+	if next < newCount {
+		return add(dst[starts[next]:], next+1)
 	}
 	return ctx.Err()
+}
+
+// lineTable assigns dense IDs to distinct parent lines in first-seen order.
+// Each slot packs the upper half of a line's hash with its ID, so probes touch
+// eight bytes and compare text only for a likely match. Lines are kept by ID,
+// which destination lookups visit in nearly parent order. Slots are reused
+// across diffs, and release clears the used ones and the lines so scratch
+// space never keeps an old blob alive.
+type lineTable struct {
+	slots []uint64 // hash tag | ID; zero is free because IDs start at one
+	lines []string // by ID
+	blank []byte   // blankFlag by ID
+	used  []int32  // slot index by ID
+	mask  int
+	count int
+}
+
+const lineTagMask = uint64(0xffffffff) << 32
+
+var lineSeed = maphash.MakeSeed()
+
+// reset prepares for at most n distinct lines at a load factor of one half.
+func (t *lineTable) reset(n int) {
+	size := 16
+	for size < 2*n {
+		size <<= 1
+	}
+	if len(t.slots) < size {
+		t.slots = make([]uint64, size)
+	}
+	t.mask = len(t.slots) - 1
+	t.count = 0
+	// Reserve space for every parent line. ID zero is the permanent sentinel.
+	t.lines = resize(t.lines, n+1)[:1]
+	t.blank = resize(t.blank, n+1)[:1]
+	t.used = resize(t.used, n+1)[:1]
+}
+
+func (t *lineTable) release() {
+	if len(t.used) == 0 {
+		return
+	}
+	t.count = 0
+	if len(t.slots) > 1<<16 {
+		// Retain only tables of moderate size between diffs.
+		*t = lineTable{} //nolint:exhaustruct // Drop every buffer.
+		return
+	}
+	for _, i := range t.used[1:] {
+		t.slots[i] = 0
+	}
+	clear(t.lines)
+	t.lines, t.blank, t.used = t.lines[:0], t.blank[:0], t.used[:0]
+}
+
+// insert returns line's ID, assigning the next one to a new line.
+func (t *lineTable) insert(line string) rune {
+	h := maphash.String(lineSeed, line)
+	tag := h & lineTagMask
+	for i := int(h) & t.mask; ; i = (i + 1) & t.mask {
+		s := t.slots[i]
+		if s == 0 {
+			t.count++
+			t.slots[i] = tag | uint64(t.count)
+			t.lines = append(t.lines, line)
+			t.blank = append(t.blank, blankFlag(line))
+			t.used = append(t.used, int32(i))
+			return rune(t.count)
+		}
+		if s&lineTagMask == tag && t.lines[uint32(s)] == line {
+			return rune(uint32(s))
+		}
+	}
+}
+
+// find returns line's ID, or zero for a line the parent does not contain.
+func (t *lineTable) find(line string) rune {
+	if len(t.slots) == 0 {
+		return 0
+	}
+	h := maphash.String(lineSeed, line)
+	tag := h & lineTagMask
+	for i := int(h) & t.mask; ; i = (i + 1) & t.mask {
+		s := t.slots[i]
+		if s == 0 {
+			return 0
+		}
+		if s&lineTagMask == tag && t.lines[uint32(s)] == line {
+			return rune(uint32(s))
+		}
+	}
 }
 
 // commonLinePrefix returns the length of the longest common prefix of a and b
 // that ends at a line boundary.
 func commonLinePrefix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
+	for i+4096 <= n && a[i:i+4096] == b[i:i+4096] {
+		i += 4096
+	}
 	for i+64 <= n && a[i:i+64] == b[i:i+64] {
 		i += 64
 	}
@@ -345,6 +414,9 @@ func commonLinePrefix(a, b string) int {
 // that starts a line in both.
 func commonLineSuffix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
+	for i+4096 <= n && a[len(a)-i-4096:len(a)-i] == b[len(b)-i-4096:len(b)-i] {
+		i += 4096
+	}
 	for i+64 <= n && a[len(a)-i-64:len(a)-i] == b[len(b)-i-64:len(b)-i] {
 		i += 64
 	}
@@ -361,14 +433,6 @@ func commonLineSuffix(a, b string) int {
 	return 0
 }
 
-// slot maps a line token to a dense index; tokens skip the surrogate range.
-func slot(id rune) int {
-	if id >= 0xe000 {
-		return int(id - 0x800)
-	}
-	return int(id)
-}
-
 // Line classes, as in Git's xdl_cleanup_records: a line absent from the other
 // version, one that occurs there, and one that occurs there too often to be a
 // meaningful match, such as a blank line or a closing brace.
@@ -378,8 +442,23 @@ const (
 	lineCommon
 )
 
-// blankFlag marks whitespace-only lines for classifyLines.
+// blankFlag marks whitespace-only lines for classifyLines. Most lines have a
+// visible byte after their indentation; only non-ASCII input needs TrimSpace.
 func blankFlag(line string) byte {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ', '\t', '\n', '\v', '\f', '\r':
+			continue
+		}
+		if line[i] < utf8.RuneSelf {
+			return 0
+		}
+		return blankFlagUnicode(line)
+	}
+	return 1
+}
+
+func blankFlagUnicode(line string) byte {
 	if strings.TrimSpace(line) == "" {
 		return 1
 	}
@@ -398,7 +477,7 @@ func classifyLines(classes []byte, lines []rune, other []int32) {
 	}
 	limit = min(limit, 1024)
 	for i, id := range lines {
-		switch n := int(other[slot(id)]); {
+		switch n := int(other[id]); {
 		case n == 0:
 			classes[i] = lineAbsent
 		case n >= limit || classes[i] == 1:
@@ -443,22 +522,36 @@ func searchable(classes []byte, i int) bool {
 	return common*4 >= common+before+after
 }
 
-func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry) (string, bool, error) {
+func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool) (string, bool, error) {
 	if e.TreeEntry.Mode == filemode.Submodule {
 		return "Subproject commit " + e.TreeEntry.Hash.String() + "\n", false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	obj, err := w.store.read(e.TreeEntry.Hash)
+	maxBlob := w.source.MaxBlobBytes
+	if maxBlob == 0 {
+		maxBlob = defaultMaxBlobBytes
+	}
+	checkArchive := isDest && w.source.MaxArchiveDepth > 0
+	skip := binarySkipPolicy{
+		path:         e.Name,
+		maxBlobBytes: maxBlob,
+		checkArchive: checkArchive,
+		enabled:      !checkArchive || w.source.BuiltinArchiveFormats,
+	}
+	obj, err := w.store.readWithOptions(e.TreeEntry.Hash, true, skip)
+	if errors.Is(err, errSkippedBinary) {
+		return "", true, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
 	if obj.kind != gitobj.BlobObject {
 		return "", false, gitobj.ErrObjectNotFound
 	}
-	if obj.Size() > w.maxBlob {
-		return "", false, limitf("blob %s size %d exceeds limit %d", e.TreeEntry.Hash, obj.Size(), w.maxBlob)
+	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
+		return "", false, err
 	}
 	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
 }
@@ -467,17 +560,17 @@ func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string
 	if w.source.MaxArchiveDepth <= 0 {
 		return nil
 	}
-	format, _, err := archives.Identify(ctx, path, nil)
-	if errors.Is(err, archives.NoMatch) {
+	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
 		return nil
 	}
-	if err != nil {
-		return err
+	source := filesystem.File{
+		Logger:                w.source.Logger,
+		Content:               contextReader{ctx, strings.NewReader(raw)},
+		Path:                  path,
+		Attributes:            attrs,
+		Prefilter:             w.source.Prefilter,
+		MaxArchiveDepth:       w.source.MaxArchiveDepth,
+		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
-	if format == nil {
-		return nil
-	}
-	// Match filesystem scans: damaged archives warn without failing history traversal.
-	source := filesystem.File{Logger: w.source.Logger, Content: contextReader{ctx, strings.NewReader(raw)}, Path: path, Attributes: attrs, Prefilter: w.source.Prefilter, MaxArchiveDepth: w.source.MaxArchiveDepth, StrictArchives: false, Symlink: "", DetectArchive: false}
-	return source.Fragments(ctx, yield)
+	return source.ArchiveFragments(ctx, yield)
 }

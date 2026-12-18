@@ -23,6 +23,7 @@ const (
 type scannerOptions struct {
 	regexEngine         regexp.Engine
 	workers             int
+	maxSpanMatches      int
 	maxDecodeDepth      int
 	matchContext        contextwindow.Spec
 	minimumConfidence   string
@@ -30,6 +31,8 @@ type scannerOptions struct {
 	ignoredFingerprints []fingerprint.Hash
 	fingerprintKey      []byte
 	precompile          bool
+	redact              uint
+	redactMetadata      bool
 	logger              *slog.Logger
 }
 
@@ -96,7 +99,20 @@ func WithWorkers(workers int) Option {
 	}}
 }
 
-// WithMaxDecodeDepth limits recursive decoding passes. Zero disables decoding.
+// WithMaxSpanMatches bounds regex matches examined per fragment during span
+// collection, across rules, components, and decoding passes. Zero is unlimited.
+func WithMaxSpanMatches(limit int) Option {
+	return Option{apply: func(options *scannerOptions) error {
+		if limit < 0 {
+			return errors.New("maximum span matches must be non-negative")
+		}
+		options.maxSpanMatches = limit
+		return nil
+	}}
+}
+
+// WithMaxDecodeDepth limits recursive decoding passes. The default is zero,
+// which scans only the original text.
 func WithMaxDecodeDepth(depth int) Option {
 	return Option{apply: func(options *scannerOptions) error {
 		if depth < 0 {
@@ -118,6 +134,31 @@ func WithMatchContext(spec string) Option {
 			return fmt.Errorf("match context: %w", err)
 		}
 		options.matchContext = parsed
+		return nil
+	}}
+}
+
+// WithRedaction masks, at percent, every credential value reported from a
+// fragment wherever it appears in the source text of that fragment's findings:
+// each full match, line, and context. A finding's text can contain other
+// findings' values. Values and captures are kept for validation; mask them with
+// [report.Finding.RedactedCopy] at the same percent before output. Zero
+// disables masking.
+func WithRedaction(percent uint) Option {
+	return Option{apply: func(options *scannerOptions) error {
+		if percent > 100 {
+			return fmt.Errorf("redaction percent %d exceeds 100", percent)
+		}
+		options.redact = percent
+		return nil
+	}}
+}
+
+// WithRedactedMetadata extends WithRedaction to shared source attributes and
+// paths before findings from a fragment are delivered to the handler.
+func WithRedactedMetadata() Option {
+	return Option{apply: func(options *scannerOptions) error {
+		options.redactMetadata = true
 		return nil
 	}}
 }

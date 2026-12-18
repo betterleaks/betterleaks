@@ -201,6 +201,7 @@
                 "gitlab",
                 "huggingface",
                 "s3",
+                "container",
                 "stdin"
               ]
             },
@@ -264,10 +265,10 @@
       "schema_version": "1",
       "scan": {
         "state": "complete",
-        "betterleaks_version": "v2.0.0-rc.1",
-        "started": "2026-09-23T17:00:00Z",
-        "finished": "2026-09-23T17:00:01Z",
-        "config_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "betterleaks_version": "2.0.3",
+        "started": "2026-12-16T17:00:00Z",
+        "finished": "2026-12-16T17:00:01Z",
+        "config_hash": "ffcfc54b042bbad8dd2e9022697c6432825590d72229a76c4c337235cd3c7b9e",
         "bytes_scanned": 0,
         "confidence_counts": {
           "high": 0,

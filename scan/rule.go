@@ -14,16 +14,21 @@ import (
 // compiledRule owns the runtime regexes for an immutable snapshot of a rule.
 // Regex backends are initialized lazily, unless precompilation is requested.
 type compiledRule struct {
-	hash          string
-	guard         *assignmentGuard
-	span          *regexspan.Plan
-	searchAnchors []string
-	rule          config.Rule
-	regex         *regexp.Regexp
-	path          *regexp.Regexp
-	pathSuffixes  []string
-	filter        exprruntime.Program
-	components    []compiledComponent
+	hash           string
+	guard          keywordGuard
+	anchorGuard    *contextGuard
+	literalGuard   *literalGuard
+	span           *regexspan.Plan
+	searchAnchors  []string
+	requiredByte   byte
+	requiredExact  []string
+	requiredFolded []string
+	rule           config.Rule
+	regex          *regexp.Regexp
+	path           *regexp.Regexp
+	pathSuffixes   []string
+	filter         exprruntime.Program
+	components     []compiledComponent
 }
 
 type compiledComponent struct {
@@ -52,4 +57,22 @@ func compilePrefixWindows(re *syntax.Regexp, keywords []string) (*regexspan.Plan
 		return nil, nil
 	}
 	return plan, prefixes
+}
+
+// Context keywords need not occur in a match (e.g. "resend" for re_...), so
+// they cannot bound it. A literal that every match contains can. Keywords
+// still decide eligibility; without them nothing would register the anchors.
+func compileLiteralWindows(re *syntax.Regexp, keywords []string) (*regexspan.Plan, []string) {
+	if len(keywords) == 0 {
+		return nil, nil
+	}
+	anchors := regexspan.Anchors(re)
+	if anchors == nil {
+		return nil, nil
+	}
+	plan := regexspan.Compile(re, anchors)
+	if plan == nil {
+		return nil, nil
+	}
+	return plan, anchors
 }

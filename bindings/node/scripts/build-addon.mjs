@@ -10,8 +10,10 @@ const target = catalog.find(({ goos, goarch }) =>
 if (!target) throw new Error(`Unsupported native target ${process.platform}/${process.arch}`);
 
 const archive = join(root, "dist/native", target.target);
-execFileSync("go", ["run", "./bindings/cmd/build-native", "-target", target.target], { cwd: root, stdio: "inherit" });
+export const manifestPath = join(archive, "lib/betterleaks-native.json");
 const out = join(root, "dist/node-addons");
+export const addonPath = join(out, `betterleaks-${process.platform}-${process.arch}.node`);
+execFileSync("go", ["run", "./bindings/cmd/build-native", "-target", target.target], { cwd: root, stdio: "inherit" });
 await mkdir(out, { recursive: true });
 const libraries = target.libraries.flatMap((name) => {
   if (name.startsWith("framework=")) return ["-framework", name.slice("framework=".length)];
@@ -25,5 +27,5 @@ execFileSync(process.env.CC || "cc", [
   "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-fvisibility=hidden",
   "-I", join(dirname(process.execPath), "../include/node"), "-I", join(archive, "include"),
   ...linker, "bindings/node/native/addon.c", join(archive, "lib/libbetterleaks.a"), ...libraries,
-  "-o", join(out, `betterleaks-${process.platform}-${process.arch}.node`),
+  "-o", addonPath,
 ], { cwd: root, stdio: "inherit" });

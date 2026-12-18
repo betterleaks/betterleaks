@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 type ReadAtCloser interface {
@@ -25,6 +27,7 @@ type ReadAtCloser interface {
 type Index struct {
 	ctx                      context.Context
 	idx, rev                 ReadAtCloser
+	idxData, revData         []byte
 	id                       Hash
 	count                    uint32
 	fanout                   [256]uint32
@@ -32,12 +35,61 @@ type Index struct {
 	once                     sync.Once
 	order                    []uint32
 	err                      error
+	// Every sampleStride-th entry's hash prefix (in hash order) and offset (in
+	// pack order). Searching these in memory leaves one short run of the
+	// mapped index to read, instead of a cache miss at every bisection step.
+	hashOnce, offsetOnce       sync.Once
+	hashLookups, offsetLookups atomic.Uint32
+	hashSamples                []uint64
+	offsetSamples              []int64
+	hashErr, offsetErr         error
+}
+
+const sampleStride = 16
+
+// Sampling costs one read per stride. Use ordinary binary searches until
+// enough lookups have accumulated to amortize building each table. In
+// particular, a detached HEAD or a short commit list may need very few reads.
+func useSamples(lookups *atomic.Uint32, objects uint32) bool {
+	threshold := objects / (sampleStride * sampleStride)
+	return lookups.Load() >= threshold || lookups.Add(1) >= threshold
+}
+
+func sampleCount(objects uint32) uint32 {
+	return uint32((uint64(objects) + sampleStride - 1) / sampleStride)
+}
+
+func readBytes(data []byte, r io.ReaderAt, buf []byte, off int64, n int) ([]byte, error) {
+	if data != nil {
+		if off < 0 || off > int64(len(data))-int64(n) {
+			return nil, io.EOF
+		}
+		return data[off : off+int64(n)], nil
+	}
+	if _, err := r.ReadAt(buf[:n], off); err != nil {
+		return nil, err
+	}
+	return buf[:n], nil
+}
+
+func fileSize(data []byte, s io.Seeker) (int64, error) {
+	if data != nil {
+		return int64(len(data)), nil
+	}
+	return s.Seek(0, io.SeekEnd)
 }
 
 func OpenIndex(ctx context.Context, idx, rev ReadAtCloser, id Hash) (*Index, error) {
 	i := &Index{ctx: ctx, idx: idx, rev: rev, id: id}
-	var header [1032]byte
-	if _, err := idx.ReadAt(header[:], 0); err != nil {
+	if bf, ok := idx.(interface{ Bytes() []byte }); ok {
+		i.idxData = bf.Bytes()
+	}
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, 1032)
+	}
+	header, err := readBytes(i.idxData, idx, buf, 0, 1032)
+	if err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(header[:4], []byte{255, 't', 'O', 'c'}) || binary.BigEndian.Uint32(header[4:8]) != 2 {
@@ -52,7 +104,7 @@ func OpenIndex(ctx context.Context, idx, rev ReadAtCloser, id Hash) (*Index, err
 	i.count = i.fanout[255]
 	i.offsets = 1032 + int64(i.count)*int64(id.Size()+4)
 	i.large = i.offsets + int64(i.count)*4
-	size, err := idx.Seek(0, io.SeekEnd)
+	size, err := fileSize(i.idxData, idx)
 	if err != nil {
 		return nil, err
 	}
@@ -60,37 +112,45 @@ func OpenIndex(ctx context.Context, idx, rev ReadAtCloser, id Hash) (*Index, err
 	if i.largeEnd < i.large || (i.largeEnd-i.large)%8 != 0 {
 		return nil, errors.New("invalid Git index size")
 	}
-	var checksum [32]byte
-	if _, err := idx.ReadAt(checksum[:id.Size()], i.largeEnd); err != nil {
+	checksum, err := readBytes(i.idxData, idx, buf, i.largeEnd, id.Size())
+	if err != nil {
 		return nil, err
 	}
-	if id.Compare(checksum[:id.Size()]) != 0 {
+	if id.Compare(checksum) != 0 {
 		return nil, errors.New("git index pack checksum mismatch")
 	}
 	if rev != nil {
-		var header [12]byte
-		if _, err := rev.ReadAt(header[:], 0); err != nil {
+		if bf, ok := rev.(interface{ Bytes() []byte }); ok {
+			i.revData = bf.Bytes()
+		}
+		var revBuf []byte
+		if i.revData == nil {
+			revBuf = make([]byte, 32)
+		}
+		revHeader, err := readBytes(i.revData, rev, revBuf, 0, 12)
+		if err != nil {
 			return nil, err
 		}
 		algo := uint32(1)
 		if id.Size() == 32 {
 			algo = 2
 		}
-		if string(header[:4]) != "RIDX" || binary.BigEndian.Uint32(header[4:8]) != 1 || binary.BigEndian.Uint32(header[8:]) != algo {
+		if string(revHeader[:4]) != "RIDX" || binary.BigEndian.Uint32(revHeader[4:8]) != 1 || binary.BigEndian.Uint32(revHeader[8:12]) != algo {
 			return nil, errors.New("invalid Git reverse index header")
 		}
-		size, err := rev.Seek(0, io.SeekEnd)
+		revSize, err := fileSize(i.revData, rev)
 		if err != nil {
 			return nil, err
 		}
 		end := 12 + int64(i.count)*4
-		if size != end+int64(id.Size()*2) {
+		if revSize != end+int64(id.Size()*2) {
 			return nil, errors.New("invalid Git reverse index size")
 		}
-		if _, err := rev.ReadAt(checksum[:id.Size()], end); err != nil {
+		revChecksum, err := readBytes(i.revData, rev, revBuf, end, id.Size())
+		if err != nil {
 			return nil, err
 		}
-		if id.Compare(checksum[:id.Size()]) != 0 {
+		if id.Compare(revChecksum) != 0 {
 			return nil, errors.New("git reverse index pack checksum mismatch")
 		}
 	}
@@ -103,30 +163,44 @@ func (i *Index) Close() error {
 	if i.rev != nil {
 		err = errors.Join(err, i.rev.Close())
 	}
+	i.idxData = nil
+	i.revData = nil
 	return err
 }
 func (i *Index) hash(n uint32) (Hash, error) {
 	if n >= i.count {
 		return Hash{}, errors.New("git index position out of bounds")
 	}
-	id := i.id
-	id.data = [32]byte{}
-	_, err := i.idx.ReadAt(id.data[:id.Size()], 1032+int64(n)*int64(id.Size()))
-	return id, err
+	size := i.id.Size()
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, size)
+	}
+	raw, err := readBytes(i.idxData, i.idx, buf, 1032+int64(n)*int64(size), size)
+	if err != nil {
+		return Hash{}, err
+	}
+	id := Hash{sha256: i.id.sha256}
+	copy(id.data[:size], raw)
+	return id, nil
 }
 func (i *Index) offset(n uint32) (int64, error) {
-	var b [8]byte
-	return i.readOffset(n, b[:])
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, 8)
+	}
+	return i.readOffset(n, buf)
 }
 
 func (i *Index) readOffset(n uint32, b []byte) (int64, error) {
 	if n >= i.count {
 		return 0, errors.New("git index position out of bounds")
 	}
-	if _, err := i.idx.ReadAt(b[:4], i.offsets+int64(n)*4); err != nil {
+	raw, err := readBytes(i.idxData, i.idx, b, i.offsets+int64(n)*4, 4)
+	if err != nil {
 		return 0, err
 	}
-	v := binary.BigEndian.Uint32(b[:4])
+	v := binary.BigEndian.Uint32(raw)
 	if v&0x80000000 == 0 {
 		return int64(v), nil
 	}
@@ -134,16 +208,20 @@ func (i *Index) readOffset(n uint32, b []byte) (int64, error) {
 	if off+8 > i.largeEnd {
 		return 0, errors.New("git large offset out of bounds")
 	}
-	if _, err := i.idx.ReadAt(b[:], off); err != nil {
+	raw, err = readBytes(i.idxData, i.idx, b, off, 8)
+	if err != nil {
 		return 0, err
 	}
-	n64 := binary.BigEndian.Uint64(b[:])
+	n64 := binary.BigEndian.Uint64(raw)
 	if n64 > math.MaxInt64 {
 		return 0, errors.New("git pack offset overflow")
 	}
 	return int64(n64), nil
 }
 func (i *Index) FindOffset(id Hash) (int64, error) {
+	if err := i.ctx.Err(); err != nil {
+		return 0, err
+	}
 	if id.Size() != i.id.Size() {
 		return 0, ErrObjectNotFound
 	}
@@ -152,29 +230,63 @@ func (i *Index) FindOffset(id Hash) (int64, error) {
 		lo = i.fanout[id.data[0]-1]
 	}
 	hi := i.fanout[id.data[0]]
-	// Reuse one scratch buffer across the search. Passing a fresh Hash to
-	// ReaderAt at each step would allocate once per comparison on the heap.
-	var buf [32]byte
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		if _, err := i.idx.ReadAt(buf[:id.Size()], 1032+int64(mid)*int64(id.Size())); err != nil {
+	if hi-lo > sampleStride && useSamples(&i.hashLookups, i.count) {
+		if err := i.loadHashSamples(); err != nil {
 			return 0, err
 		}
-		switch c := bytes.Compare(buf[:id.Size()], id.data[:id.Size()]); {
+		// Search only samples in this fanout bucket. Equal prefixes can
+		// straddle a sample, so exclude only strictly smaller/larger ones.
+		first := sampleCount(lo)
+		samples := i.hashSamples[first:sampleCount(hi)]
+		prefix := binary.BigEndian.Uint64(id.data[:8])
+		k, found := slices.BinarySearch(samples, prefix)
+		if k > 0 {
+			lo = (first+uint32(k-1))*sampleStride + 1
+		}
+		if found {
+			if prefix == math.MaxUint64 {
+				k = len(samples)
+			} else {
+				next, _ := slices.BinarySearch(samples[k+1:], prefix+1)
+				k += 1 + next
+			}
+		}
+		if k < len(samples) {
+			hi = (first + uint32(k)) * sampleStride
+		}
+	}
+	size := id.Size()
+	target := id.data[:size]
+	// Reuse one scratch buffer across the search when reading via ReaderAt.
+	// Only allocate when unmapped so mapped lookups stay at 0 allocs/op.
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, size)
+	}
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		raw, err := readBytes(i.idxData, i.idx, buf, 1032+int64(mid)*int64(size), size)
+		if err != nil {
+			return 0, err
+		}
+		switch c := bytes.Compare(raw, target); {
 		case c < 0:
 			lo = mid + 1
 		case c > 0:
 			hi = mid
 		default:
-			return i.offset(mid)
+			return i.readOffset(mid, buf)
 		}
 	}
 	return 0, ErrObjectNotFound
 }
 func (i *Index) reverse(n uint32, b []byte) (uint32, error) {
 	if i.rev != nil {
-		_, err := i.rev.ReadAt(b[:4], 12+int64(n)*4)
-		return binary.BigEndian.Uint32(b[:]), err
+		raw, err := readBytes(i.revData, i.rev, b, 12+int64(n)*4, 4)
+		if err != nil {
+			return 0, err
+		}
+		return binary.BigEndian.Uint32(raw), nil
 	}
 	i.once.Do(func() { i.err = i.buildReverse() })
 	if i.err != nil {
@@ -195,7 +307,10 @@ func (i *Index) buildReverse() error {
 		order[n] = uint32(n)
 	}
 	scratch := make([]uint32, len(order))
-	var buf [8]byte
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, 8)
+	}
 	passes := 4
 	if i.largeEnd > i.large {
 		passes = 8
@@ -208,7 +323,7 @@ func (i *Index) buildReverse() error {
 					return err
 				}
 			}
-			off, err := i.readOffset(pos, buf[:])
+			off, err := i.readOffset(pos, buf)
 			if err != nil {
 				return err
 			}
@@ -224,7 +339,7 @@ func (i *Index) buildReverse() error {
 					return err
 				}
 			}
-			off, err := i.readOffset(pos, buf[:])
+			off, err := i.readOffset(pos, buf)
 			if err != nil {
 				return err
 			}
@@ -238,15 +353,36 @@ func (i *Index) buildReverse() error {
 	return nil
 }
 func (i *Index) FindHash(off int64) (Hash, error) {
+	if err := i.ctx.Err(); err != nil {
+		return Hash{}, err
+	}
 	lo, hi := uint32(0), i.count
-	var buf [8]byte
+	if hi > sampleStride && useSamples(&i.offsetLookups, i.count) {
+		if err := i.loadOffsetSamples(); err != nil {
+			return Hash{}, err
+		}
+		// Offsets are unique and ascend in pack order, so one run holds off.
+		k, found := slices.BinarySearch(i.offsetSamples, off)
+		if !found {
+			k--
+		}
+		if k < 0 {
+			return Hash{}, ErrObjectNotFound
+		}
+		lo = uint32(k) * sampleStride
+		hi = lo + min(sampleStride, hi-lo)
+	}
+	var buf []byte
+	if i.idxData == nil || (i.rev != nil && i.revData == nil) {
+		buf = make([]byte, 8)
+	}
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		n, err := i.reverse(mid, buf[:])
+		n, err := i.reverse(mid, buf)
 		if err != nil {
 			return Hash{}, err
 		}
-		pos, err := i.readOffset(n, buf[:])
+		pos, err := i.readOffset(n, buf)
 		if err != nil {
 			return Hash{}, err
 		}
@@ -259,6 +395,65 @@ func (i *Index) FindHash(off int64) (Hash, error) {
 		}
 	}
 	return Hash{}, ErrObjectNotFound
+}
+
+// loadHashSamples reads only the sorted hash table, so forward lookups never
+// build the reverse order that a missing .rev file would require.
+func (i *Index) loadHashSamples() error {
+	i.hashOnce.Do(func() {
+		if i.hashErr = i.ctx.Err(); i.hashErr != nil {
+			return
+		}
+		samples := make([]uint64, sampleCount(i.count))
+		stride := sampleStride * int64(i.id.Size())
+		var buf []byte
+		if i.idxData == nil {
+			buf = make([]byte, 8)
+		}
+		for k := range samples {
+			if k%4096 == 0 {
+				if i.hashErr = i.ctx.Err(); i.hashErr != nil {
+					return
+				}
+			}
+			var raw []byte
+			if raw, i.hashErr = readBytes(i.idxData, i.idx, buf, 1032+int64(k)*stride, 8); i.hashErr != nil {
+				return
+			}
+			samples[k] = binary.BigEndian.Uint64(raw)
+		}
+		i.hashSamples = samples
+	})
+	return i.hashErr
+}
+
+func (i *Index) loadOffsetSamples() error {
+	i.offsetOnce.Do(func() {
+		if i.offsetErr = i.ctx.Err(); i.offsetErr != nil {
+			return
+		}
+		samples := make([]int64, sampleCount(i.count))
+		var buf []byte
+		if i.idxData == nil || (i.rev != nil && i.revData == nil) {
+			buf = make([]byte, 8)
+		}
+		for k := range samples {
+			if k%4096 == 0 {
+				if i.offsetErr = i.ctx.Err(); i.offsetErr != nil {
+					return
+				}
+			}
+			var n uint32
+			if n, i.offsetErr = i.reverse(uint32(k)*sampleStride, buf); i.offsetErr != nil {
+				return
+			}
+			if samples[k], i.offsetErr = i.readOffset(n, buf); i.offsetErr != nil {
+				return
+			}
+		}
+		i.offsetSamples = samples
+	})
+	return i.offsetErr
 }
 
 type IndexEntry struct {
@@ -345,14 +540,20 @@ func (i *Index) ForEachHashWithPrefix(prefix string, yield func(Hash) bool) erro
 	}
 	// The index is sorted by object ID. Seek directly to the first possible
 	// match, including all bits of an odd-length prefix.
-	var buf [32]byte
 	end := hi
+	size := i.id.Size()
+	target := first.data[:size]
+	var buf []byte
+	if i.idxData == nil {
+		buf = make([]byte, size)
+	}
 	for lo < hi {
 		mid := lo + (hi-lo)/2
-		if _, err := i.idx.ReadAt(buf[:i.id.Size()], 1032+int64(mid)*int64(i.id.Size())); err != nil {
+		raw, err := readBytes(i.idxData, i.idx, buf, 1032+int64(mid)*int64(size), size)
+		if err != nil {
 			return err
 		}
-		if bytes.Compare(buf[:i.id.Size()], first.data[:i.id.Size()]) < 0 {
+		if bytes.Compare(raw, target) < 0 {
 			lo = mid + 1
 		} else {
 			hi = mid

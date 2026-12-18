@@ -13,6 +13,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/go-git/go-billy/v5"
+	"golang.org/x/sync/semaphore"
 )
 
 //nolint:exhaustruct // Unspecified storage options and cache bookkeeping use their zero values.
@@ -76,12 +77,7 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	budget := s.CacheMiB
-	if budget == 0 {
-		budget = 256
-	}
-	objects := newObjectCache(gitobj.FileSize(budget) << 20)
-	reader := &objectStorage{fs: fs, objects: objects, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow}
+	reader := &objectStorage{fs: fs, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow, largeSem: semaphore.NewWeighted(2)}
 	if err := reader.loadConfig(); err != nil {
 		return nil, nil, err
 	}
@@ -98,6 +94,25 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 		reader.closePacks()
 		return nil, nil, err
 	}
+	budget := s.CacheMiB
+	if budget == 0 {
+		var totalPackBytes int64
+		for _, p := range reader.packs {
+			totalPackBytes += p.end
+		}
+		switch {
+		case totalPackBytes > 0 && totalPackBytes <= 24<<20:
+			budget = 24
+		case totalPackBytes <= 512<<20:
+			budget = 64
+		default:
+			// Scale smoothly for multi-GiB monorepos (e.g., 2.8 GiB -> 208 MiB)
+			// while remaining far below Baseline's 512 MiB + full pack mmap.
+			extra := int((totalPackBytes - (512 << 20)) >> 24)
+			budget = min(64+extra, 224)
+		}
+	}
+	reader.objects = newObjectCache(gitobj.FileSize(budget) << 20)
 	return &repository{Storer: reader}, reader.closePacks, nil
 }
 
@@ -143,10 +158,11 @@ func readLimited(fs billy.Filesystem, path string, limit int64) (string, error) 
 	return string(data), nil
 }
 
-// Read-only mappings remove random pack/index read syscalls. Resident mapped
-// pages count toward RSS separately from the bounded object caches; the OS can
-// reclaim clean pages. This wrapper preserves upstream's commondir/alternate
-// routing and forbids repository mutations.
+// Read-only mappings remove random index read syscalls on compact .idx/.rev
+// files and small .pack files. Larger packfiles are read via bounded off-heap
+// PackWindows (or pread) so multi-hundred-MiB contents do not charge their
+// full size to process RSS. This wrapper preserves upstream's
+// commondir/alternate routing and forbids repository mutations.
 type readOnlyFS struct {
 	billy.Filesystem
 	objectRoot string
@@ -154,9 +170,22 @@ type readOnlyFS struct {
 }
 
 func (f readOnlyFS) Open(path string) (billy.File, error) {
+	return f.openPack(path, true, false)
+}
+
+func (f readOnlyFS) openPack(path string, usePool, mmapPack bool) (billy.File, error) {
 	fs := f.Filesystem
-	if strings.HasPrefix(filepath.ToSlash(path), "objects/pack/") && (strings.HasSuffix(path, ".idx") || strings.HasSuffix(path, ".rev") || strings.HasSuffix(path, ".pack")) {
-		fs = gitfs.New(f.objectRoot, gitfs.WithMmap(), gitfs.WithFilePool(f.pool))
+	slash := filepath.ToSlash(path)
+	isIndex := strings.HasSuffix(slash, ".idx") || strings.HasSuffix(slash, ".rev")
+	if strings.HasPrefix(slash, "objects/pack/") && (isIndex || strings.HasSuffix(slash, ".pack")) {
+		var opts []gitfs.Option
+		if isIndex || mmapPack {
+			opts = append(opts, gitfs.WithMmap())
+		}
+		if (isIndex || usePool) && f.pool != nil {
+			opts = append(opts, gitfs.WithFilePool(f.pool))
+		}
+		fs = gitfs.New(f.objectRoot, opts...)
 		if _, alternate := f.Filesystem.(objectDirectoryFS); alternate {
 			path = objectPath(path)
 		}

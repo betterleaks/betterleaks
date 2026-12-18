@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scm"
@@ -152,6 +153,32 @@ func shannonEntropy(data string) (entropy float64) {
 		return 0
 	}
 
+	var counts [utf8.RuneSelf]uint32
+	var seen [utf8.RuneSelf]byte
+	nSeen := 0
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if b >= utf8.RuneSelf {
+			return shannonEntropyUnicode(data)
+		}
+		if counts[b] == 0 {
+			seen[nSeen] = b
+			nSeen++
+		}
+		counts[b]++
+	}
+
+	invLength := 1.0 / float64(len(data))
+	for _, b := range seen[:nSeen] {
+		freq := float64(counts[b]) * invLength
+		entropy -= freq * math.Log2(freq)
+	}
+
+	return entropy
+}
+
+func shannonEntropyUnicode(data string) float64 {
+	var entropy float64
 	charCounts := make(map[rune]int)
 	for _, char := range data {
 		charCounts[char]++
@@ -219,6 +246,23 @@ func (index *findingIndex) add(i int) {
 	}
 }
 
+func (index *findingIndex) findSamePrimary(f report.Finding, limit int) int {
+	candidates := index.byLine[f.Location.StartLine]
+	if max(f.Location.StartLine, f.Location.EndLine)-f.Location.StartLine >= findingLineBlockSize {
+		candidates = index.byBlock[f.Location.StartLine/findingLineBlockSize]
+	}
+	for _, i := range candidates {
+		if i >= limit {
+			continue
+		}
+		existing := &index.findings[i]
+		if existing.RuleID == f.RuleID && existing.Location == f.Location && existing.Match.Value == f.Match.Value {
+			return i
+		}
+	}
+	return -1
+}
+
 // Locations describe full matches in the original source, including decoded
 // findings. Byte columns are one-based and the ending column is inclusive.
 func locationsOverlap(a, b report.Location) bool {
@@ -234,4 +278,27 @@ func (s *Scanner) containsAllowSignature(line string) bool {
 		}
 	}
 	return false
+}
+
+// indexCRLF returns the index of the first '\r' or '\n' in s, or -1 if absent,
+// using SIMD IndexByte rather than strings.IndexAny's scalar loop.
+func indexCRLF(s string) int {
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return strings.IndexByte(s, '\r')
+	}
+	if cr := strings.IndexByte(s[:nl], '\r'); cr >= 0 {
+		return cr
+	}
+	return nl
+}
+
+// lastIndexCRLF returns the index of the last '\r' or '\n' in s, or -1 if
+// absent, using SIMD LastIndexByte rather than strings.LastIndexAny's scalar loop.
+func lastIndexCRLF(s string) int {
+	nl := strings.LastIndexByte(s, '\n')
+	if cr := strings.LastIndexByte(s[nl+1:], '\r'); cr >= 0 {
+		return nl + 1 + cr
+	}
+	return nl
 }

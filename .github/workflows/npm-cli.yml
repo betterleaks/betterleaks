@@ -8,6 +8,7 @@ on:
       - 'bindings/cmd/build-native/**'
       - 'bindings/rust/sys/targets.json'
       - '.github/workflows/npm-cli.yml'
+      - '.github/workflows/npm-publish.yml'
       - '.github/workflows/release.yml'
       - '.goreleaser.yml'
   workflow_dispatch:
@@ -54,7 +55,11 @@ jobs:
         with:
           node-version: '24.22.3'
           package-manager-cache: false
+      - run: node --test bindings/node/scripts/publish.test.mjs
+        if: matrix.key == 'linux_x64'
       - run: npm --prefix bindings/node run build:addon
+        env:
+          BETTERLEAKS_RELEASE_TAG: ${{ inputs.binaries && github.ref_name || '' }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload
         with:

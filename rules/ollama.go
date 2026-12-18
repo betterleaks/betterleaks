@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "ollama-api-key",
 	Confidence:  "high",
 	Description: "Detected an Ollama API Key, which may expose local and hosted AI model serving to unauthorized access.",
-	Regex:       rulebuilder.Assignment([]string{"ollama"}, `(?i)[a-f0-9]{32}\.[a-zA-Z0-9_-]{24}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"ollama"}, `(?i)[a-f0-9]{32}\.[a-zA-Z0-9_-]{24}`),
 	Keywords:    []string{"ollama"},
 	FilterExpr:  `entropy(finding["secret"]) <= 3.5`,
 	Tests: []config.RuleTest{

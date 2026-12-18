@@ -967,6 +967,59 @@ func TestAnalysisTargetsOptionalAndPartialResponses(t *testing.T) {
 	}
 }
 
+func TestPostHogPersonalKeyRevocation(t *testing.T) {
+	type reply struct {
+		status int
+		body   string
+	}
+	const personalKey = "phx_fixture"
+	found := reply{200, `{"found":true,"type":"personal_api_key"}`}
+	miss := reply{200, `{"found":false,"type":null}`}
+	rule := testRule(t, "posthog-personal-api-key")
+	for _, tc := range []struct {
+		name    string
+		token   string
+		replies []reply
+		want    string
+	}{
+		{"US match", personalKey, []reply{found}, "revoked"},
+		{"EU match", personalKey, []reply{miss, found}, "revoked"},
+		{"both regions miss", personalKey, []reply{miss, miss}, "unknown"},
+		{"US rate limit", personalKey, []reply{{429, `{}`}}, "unknown"},
+		{"EU bad request", personalKey, []reply{miss, {400, `{}`}}, "unknown"},
+		{"malformed US response", personalKey, []reply{{200, `[]`}}, "unknown"},
+		{"nonboolean found", personalKey, []reply{{200, `{"found":"false"}`}}, "unknown"},
+		{"unexpected key type", personalKey, []reply{{200, `{"found":true,"type":"project_secret_api_key"}`}}, "unknown"},
+		{"project secret supplied directly", "phs_fixture", nil, "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoints := []string{"https://app.posthog.com/api/revoke_leaked_key", "https://eu.posthog.com/api/revoke_leaked_key"}
+			calls := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				require.Less(t, calls, len(tc.replies), "unexpected request to %s", req.URL)
+				assert.Equal(t, endpoints[calls], req.URL.String())
+				assert.Equal(t, http.MethodPost, req.Method)
+				assert.Equal(t, "application/json", req.Header.Get("Content-Type"))
+				assert.Empty(t, req.Header.Get("Authorization"))
+				payload, err := io.ReadAll(req.Body)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"token":"phx_fixture"}`, string(payload))
+				reply := tc.replies[calls]
+				calls++
+				return &http.Response{StatusCode: reply.status, Body: io.NopCloser(strings.NewReader(reply.body))}, nil
+			})})
+			require.NoError(t, err)
+			program, err := runtime.CompileRevocation(rule.RevokeExpr)
+			require.NoError(t, err)
+			result, err := runtime.EvalRevocationWithComponents(t.Context(), program,
+				map[string]string{"rule_id": rule.ID, "secret": tc.token}, nil, nil, exprruntime.EvalOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, result.Value.(map[string]any)["result"])
+			assert.Equal(t, len(tc.replies), calls)
+		})
+	}
+}
+
 func TestRecursionAPIKeyValidation(t *testing.T) {
 	fixture := targetFixture{
 		ruleID:     "labelbox-recursion-api-key",

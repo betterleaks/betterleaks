@@ -187,7 +187,7 @@ func checkExtensions(c *config.Config) error {
 	return nil
 }
 
-func (s *objectStorage) readLoose(id gitobj.Hash) (*storedObject, error) {
+func (s *objectStorage) readLoose(id gitobj.Hash, cacheLeaf bool) (*storedObject, error) {
 	hex := id.String()
 	for _, fs := range append([]readOnlyFS{s.fs}, s.alternates...) {
 		f, err := fs.Open("objects/" + hex[:2] + "/" + hex[2:])
@@ -202,7 +202,9 @@ func (s *objectStorage) readLoose(id gitobj.Hash) (*storedObject, error) {
 		if err != nil || closeErr != nil {
 			return nil, errors.Join(err, closeErr)
 		}
-		s.keep(obj)
+		if cacheLeaf && obj.kind != gitobj.CommitObject {
+			s.keep(obj)
+		}
 		return obj, nil
 	}
 	return nil, gitobj.ErrObjectNotFound
@@ -251,7 +253,7 @@ func (s *objectStorage) decodeLoose(f io.Reader, id gitobj.Hash) (*storedObject,
 	if int64(out.Len()) != n {
 		return nil, errors.New("loose Git object size mismatch")
 	}
-	return &storedObject{id: id, kind: typ, raw: out.String()}, nil
+	return &storedObject{id: id, kind: typ, raw: out.String(), work: inflateWork * float64(out.Len())}, nil
 }
 
 func (s *objectStorage) HashesWithPrefix(prefix []byte) ([]gitobj.Hash, error) {

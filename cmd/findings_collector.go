@@ -156,15 +156,16 @@ func (c *findingCollector) Add(finding report.Finding) error {
 		delivered = delivered || c.stdoutErr == nil
 	}
 
+	reportFinding := finding
 	if c.redact > 0 && (c.stdoutWriter != nil || c.reportWriter != nil) {
-		finding = finding.RedactedCopy(c.redact)
+		reportFinding = finding.RedactedCopy(c.redact)
 	}
 	if c.stdoutWriter != nil {
-		c.stdoutErr = c.stdoutWriter.WriteFinding(finding)
+		c.stdoutErr = c.stdoutWriter.WriteFinding(reportFinding)
 		delivered = delivered || c.stdoutErr == nil
 	}
 	if c.reportWriter != nil {
-		c.reportErr = c.reportWriter.WriteFinding(finding)
+		c.reportErr = c.reportWriter.WriteFinding(reportFinding)
 		delivered = delivered || c.reportErr == nil
 	}
 	if delivered {
@@ -233,6 +234,16 @@ func (c *findingCollector) FilePrefilterFunc(configured sources.PrefilterFunc) s
 	}
 	reportPath = filepath.Clean(reportPath)
 	reportInfo, _ := os.Stat(reportPath)
+	reportBase := filepath.Base(reportPath)
+	reportRealBase := reportBase
+	if realPath, err := filepath.EvalSymlinks(reportPath); err == nil {
+		reportRealBase = filepath.Base(realPath)
+	}
+	// When the report file has only one hard link and ASCII basenames, any
+	// resolved path referring to it shares its basename (case-insensitively on
+	// case-insensitive filesystems), avoiding per-file Getwd+Stat syscalls.
+	fastBaseMatch := hasSingleHardLink(reportInfo) && isASCII(reportBase) && isASCII(reportRealBase)
+	cwd, cwdErr := os.Getwd()
 
 	return func(attributes map[string]string) bool {
 		if configured != nil && configured(attributes) {
@@ -243,11 +254,25 @@ func (c *findingCollector) FilePrefilterFunc(configured sources.PrefilterFunc) s
 		if path == "" {
 			return false
 		}
-		candidate, err := filepath.Abs(filepath.FromSlash(path))
-		if err != nil {
-			return false
+		native := filepath.FromSlash(path)
+		if fastBaseMatch {
+			base := filepath.Base(native)
+			if !strings.EqualFold(base, reportBase) && (reportRealBase == reportBase || !strings.EqualFold(base, reportRealBase)) {
+				return false
+			}
 		}
-		candidate = filepath.Clean(candidate)
+		var candidate string
+		if filepath.IsAbs(native) {
+			candidate = filepath.Clean(native)
+		} else if cwdErr == nil {
+			candidate = filepath.Join(cwd, native)
+		} else {
+			abs, err := filepath.Abs(native)
+			if err != nil {
+				return false
+			}
+			candidate = filepath.Clean(abs)
+		}
 		if candidate == reportPath {
 			return true
 		}
@@ -257,6 +282,15 @@ func (c *findingCollector) FilePrefilterFunc(configured sources.PrefilterFunc) s
 		candidateInfo, err := os.Stat(candidate)
 		return err == nil && os.SameFile(reportInfo, candidateInfo)
 	}
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *findingCollector) Close() error {

@@ -36,10 +36,10 @@ func TestAssignmentGuardProof(t *testing.T) {
 	}
 }
 
-func guardAccepts(guard *assignmentGuard, matcher *ahocorasick.Matcher, raw string) bool {
+func guardAccepts(guard keywordGuard, matcher *ahocorasick.Matcher, raw string) bool {
 	accepted := false
-	matcher.Visit(raw, func(_, _, end int) bool {
-		if guard.possible(raw, end) {
+	matcher.Visit(raw, func(_, start, end int) bool {
+		if guard.possible(raw, start, end) {
 			accepted = true
 			return false
 		}
@@ -61,7 +61,7 @@ func TestDefaultAssignmentGuards(t *testing.T) {
 		if guard == nil {
 			continue
 		}
-		if rule.ID == "deepgram-api-key" {
+		if rule.ID == "bitbucket-client-id" {
 			baseline = true
 		}
 		t.Run(rule.ID, func(t *testing.T) {
@@ -136,7 +136,7 @@ func FuzzAssignmentGuard(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	rule, ok := cfg.Rule("deepgram-api-key")
+	rule, ok := cfg.Rule("bitbucket-client-id")
 	if !ok {
 		f.Fatal("missing baseline assignment rule")
 	}

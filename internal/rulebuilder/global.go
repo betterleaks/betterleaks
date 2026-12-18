@@ -21,14 +21,13 @@ const globalPrefilter = `matchesAny(attributes["path"], [
   ` + "`(?i)(?:^|/)(?:lib(?:64)?/python[23](?:\\.\\d{1,2})+|python/[23](?:\\.\\d{1,2})+/lib(?:64)?)(?:/.*)?$`" + `,
   ` + "`(?i)(?:^|/)[a-z0-9_.]+-[0-9.]+\\.dist-info(?:/.+)?$`" + `,
   ` + "`(?:^|/)vendor/(?:bundle|ruby)(?:/.*?)?$`" + `,
-  ` + "`\\.gem$`" + `,
   ` + "`verification-metadata\\.xml`" + `,
   ` + "`Database.refactorlog`" + `,
 ])
 `
 
 const globalFilter = `(matchesAny(finding["secret"], [
-  ` + "`(?i)^true|false|null$`" + `,
+  ` + "`(?i)^(?:true|false|null)$`" + `,
   ` + "`^(?i:a+|b+|c+|d+|e+|f+|g+|h+|i+|j+|k+|l+|m+|n+|o+|p+|q+|r+|s+|t+|u+|v+|w+|x+|y+|z+|\\*+|\\.+)$`" + `,
   ` + "`^\\$(?:\\d+|{\\d+})$`" + `,
   ` + "`^\\$(?:[A-Z_]+|[a-z_]+)$`" + `,

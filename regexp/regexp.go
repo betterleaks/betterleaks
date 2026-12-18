@@ -97,11 +97,16 @@ func CompileWithEngine(str string, engine Engine) (*Regexp, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Regexp{
-		pattern:   str,
-		engine:    engine,
-		numSubexp: parsed.MaxCap(),
-	}, nil
+	return CompileParsed(str, parsed, engine), nil
+}
+
+// CompileParsed is CompileWithEngine for a pattern the caller has already
+// parsed into re, so large patterns are not parsed twice.
+func CompileParsed(str string, re *syntax.Regexp, engine Engine) *Regexp {
+	if engine == nil {
+		engine = Stdlib{}
+	}
+	return &Regexp{pattern: str, engine: engine, numSubexp: re.MaxCap()}
 }
 
 // MustCompile is like Compile but panics on invalid syntax.

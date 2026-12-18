@@ -7,9 +7,11 @@ Unknown keys are errors at every level, including inherited configurations.
 Errors identify the field and its line and column; a misspelled key is never
 silently ignored.
 
-For credential design and provider integration, see the
-[provider guide](provider_guide.md), covering token formats, checksums,
-validation, revocation, and rule testing.
+Start with [rule fields](#top-level-shape), [filters](#filtering), or
+[rule tests](#check-a-config-and-its-rule-tests). For provider integration, see
+[validation and analysis](#validation-and-credential-analysis),
+[revocation](#explicit-credential-revocation), and the
+[provider guide](provider_guide.md) with a complete example.
 
 Configuration selection follows this order:
 
@@ -26,6 +28,9 @@ config paths passed to `config show`, `config check`, or `config hash` override 
 ## Inspect a config
 
 ```sh
+# Print the selected path, env:BETTERLEAKS_CONFIG_TOML, or default
+betterleaks config path
+
 # Print the resolved TOML config
 betterleaks config show
 betterleaks config show path/to/betterleaks.toml
@@ -41,8 +46,9 @@ betterleaks config show ids --analysis path/to/betterleaks.toml
 `config show ids` prints sorted IDs, one per line, without making provider
 requests. It uses the same config resolution as `config show`, including
 `--config` and the config environment variables. A positional config path takes
-precedence over `--config`. Use the listed IDs with `validate --rule` or
-`analyze --rule`, or `revoke --rule`.
+precedence over `--config`. Combine flags to list rules that support every
+selected stage. Use the listed IDs with `validate --rule`, `analyze --rule`,
+or `revoke --rule`.
 
 ## Check a config and its rule tests
 
@@ -63,8 +69,10 @@ and executes `[[rules.tests]]` using the scanner. It reports failing tests by
 file, rule ID, and test name, with expected and actual results, and returns a
 nonzero exit status if any test or configuration fails. It runs all fixtures
 after an assertion failure. Configs without tests still receive compilation
-checks and report zero tests. Validation, analysis, and revocation expressions
-are compiled but never executed; tests make no provider requests.
+checks and report zero tests. The embedded defaults omit the fixtures from
+[`rules/`](../rules). Run `go test ./rules` to exercise those fixtures.
+`config check` compiles validation, analysis, and revocation expressions
+without executing them or making provider requests.
 
 Each directory entry is an independent config, so its component definitions
 must be in that file or inherited through `[extend]`. Directory checks are not
@@ -93,13 +101,8 @@ expect = []
 Each test has a nonempty name unique within its rule, an `input` string (empty
 is allowed), optional source `attributes`, and an explicit `expect` array.
 Use `expect = []` for a negative case. Each expected finding specifies the
-extracted `secret`, optional named `captures`, and optional `componentSets`:
-
-```toml
-expect = [
-  { secret = "synthetic-key", captures = { token = "synthetic-key" }, componentSets = [{ "account-id" = "acct_123" }] },
-]
-```
+extracted `secret`, optional named `captures`, and optional `componentSets`.
+See the [multipart rule example](#components) for a test using all three.
 
 Assertions compare exact finding counts, values, captures, and component
 combinations. Finding and component-set order does not matter; duplicates are
@@ -205,7 +208,6 @@ of configuration.
 Every config can use these fields:
 
 - `title`, `description`: optional descriptive text.
-
 - `prefilter`: global Expr expression that skips entire files, commits, or other source fragments before regex matching.
 - `filter`: global Expr expression that discards specific findings after regex matching.
 - `minVersion`: minimum Betterleaks binary version required. Loading fails when
@@ -227,10 +229,9 @@ inheritance steps, including `useDefault`: a child can extend a base which
 extends another base. A deeper chain or cycle returns an error instead of
 silently omitting rules.
 
-When a config extends another config, their global `prefilter` and `filter`
-expressions are additive. Betterleaks evaluates the extended expression first
-and skips the input when either expression returns `true`. The expressions stay
-independent; Betterleaks does not merge or rewrite their Expr programs.
+When a config extends another config, Betterleaks combines each pair of global
+`prefilter` and `filter` expressions as `(base) || (child)`. The base expression
+runs first. If it returns `true`, Betterleaks skips the input immediately.
 Rule-specific filters retain override semantics when a child config redefines
 the same rule.
 
@@ -272,13 +273,16 @@ Each `[[rules]]` entry can use:
 - `filter`: rule-specific Expr expression to discard false positives.
 - `confidence`: optional `low`, `medium`, or `high` likelihood classification.
 - `validate`: Expr expression to actively verify whether a secret is live.
-- `analyze`: Expr expression to enrich a valid credential with identity and capabilities.
+- `analyze`: Expr expression to enrich a valid credential with identity and capabilities. Requires `validate`.
 - `revoke`: optional Expr expression executed only by the `revoke` command to invalidate a credential. Scans never execute it.
 - `components`: required or optional component rules used to build multipart findings.
 - `tests`: detection fixtures in `[[rules.tests]]` tables, executed by `config check`.
 
-`keywords` are strongly recommended. Betterleaks checks them with an
-Aho-Corasick trie before running the heavier regex.
+Betterleaks checks `keywords` with a case-insensitive Aho-Corasick matcher.
+A top-level content rule with keywords runs only when the fragment contains at
+least one of them. Choose keywords that cover every format the regex accepts.
+Without keywords, the rule is a candidate on every fragment. Betterleaks
+checks hidden component rules directly when a primary rule needs them.
 
 ## Expr overview
 
@@ -311,7 +315,7 @@ r.json?.login ?? ""
 | Name | Scope | Description |
 | :--- | :--- | :--- |
 | `attributes` | prefilter, filter | Source metadata. Common keys include `path`, `git.sha`, `git.author_name`, `git.author_email`, `git.date`, `git.message`, `git.remote_url`, `git.platform`, `fs.symlink`, and the read-only `fs.first_fragment` (`"true"` for a file's first chunk and `"false"` thereafter; omitted from reports). |
-| `finding` | filter, validate, analyze, revoke | Primary match data. `finding.secret` is its selected value; `finding.captures` contains its named regex groups. Provider programs can read only `secret`, `captures`, and `rule_id`. Filters also receive `match`, `line`, `description`, `confidence`, context and fragment offsets. |
+| `finding` | filter, validate, analyze, revoke | Primary match data. `finding.secret` is its selected value and `finding.captures` contains its named regex groups. Provider programs can read only `secret`, `captures`, and `rule_id`. Filters also receive `match`, `line`, `description`, `confidence`, `entropy` (as a string), `context`, `fragment_raw`, and offsets. |
 | `components` | validate, analyze, revoke | One combination of component matches, keyed by referenced rule ID. Each has `secret` and `captures` fields. Absent optional components have no entry. |
 | `validation` | analyze | This combination's validation `status`, `reason`, public `metadata`, and private `analysis` handoff data. |
 
@@ -349,8 +353,8 @@ them fail compilation. Use `finding.secret`, `finding.captures`, and
 `components[id].secret` / `.captures` instead. Dot and bracket access are
 equivalent: `finding.secret` and `finding["secret"]` are both supported.
 
-The full attributes source is maintained in
-[`sources/attribute.go`](https://github.com/betterleaks/betterleaks/blob/main/sources/attribute.go).
+See [`sources/attribute.go`](../sources/attribute.go) for common attributes
+and the individual [source packages](../sources) for source-specific keys.
 
 `finding.context` is the explicitly captured `Finding.Match.Context`, or an empty
 string when none was requested. Use `--match-context 5L` or
@@ -391,12 +395,38 @@ let genericMatchPrefix = findMatch(
 let genericMatchContext =
     genericMatchPrefix +
     finding["fragment_raw"][finding["match_start_idx"]:finding["match_end_idx"]];
+containsAny(genericMatchContext, ["example_"])
 ```
 
 ## Filtering
 
-Filters are the configuration mechanism for suppressing false positives. If a
-filter expression evaluates to `true`, the item is skipped.
+Betterleaks evaluates the global `filter` first, then the rule's `filter`.
+If either returns `true`, Betterleaks discards the match. In an ordinary scan,
+a filter evaluation error logs a warning and leaves the match eligible.
+`config check` treats evaluation errors in rule tests as failures.
+
+### Match a literal backtick
+
+In an Expr filter, use a double-quoted string with a literal backtick
+(`` "`" ``) or the Unicode escape `"\u0060"`. A backtick-delimited Expr
+string preserves `\x60` as text.
+
+Use a TOML multiline literal string (`'''`) to pass the expression to Expr.
+This filter skips a finding whose value is `` `example` `` and keeps a
+finding whose value is `example`.
+
+```toml
+filter = '''
+len(finding.secret) > 2
+&& finding.secret startsWith "\u0060"
+&& finding.secret endsWith "\u0060"
+'''
+```
+
+If a shell script writes the TOML, use a quoted here-document delimiter
+such as `<<'TOML'` to preserve backslashes and backticks. For a shell script
+embedded in a YAML workflow, use a literal block such as `run: |` and keep
+the here-document delimiter quoted.
 
 ### Filter functions
 
@@ -404,14 +434,14 @@ filter expression evaluates to `true`, the item is skipped.
 | :--- | :--- |
 | `matchesAny(string-or-list, patterns)` | Returns `true` if the string, or any string in the list, matches any regex pattern. Invalid patterns fail expression evaluation. |
 | `findMatch(string, pattern)` | Returns the first substring matching the regex pattern, or an empty string if there is no match. Invalid patterns fail expression evaluation. |
-| `containsAny(string-or-list, terms)` | Returns `true` if the string, or any string in the list, contains a term. Uses an efficient Aho-Corasick substring match. |
-| `startsWithAny(string-or-list, prefixes)` | Returns `true` if the string, or any string in the list, starts with a prefix. |
+| `containsAny(string-or-list, terms)` | Returns `true` if the string, or any string in the list, contains a term. Matching is case-insensitive. |
+| `startsWithAny(string-or-list, prefixes)` | Returns `true` if the string, or any string in the list, starts with a prefix. Matching is case-sensitive. |
 | `intersects(string-or-list, candidates)` | Returns `true` if at least one input string exactly equals a candidate. Matching is case-sensitive. |
-| `crypto.sha256(string)` | Returns the SHA-256 fingerprint of the exact string bytes as 64 lowercase hexadecimal characters. Available in finding filters, validation, and analysis. |
+| `crypto.sha256(string)` | Returns the SHA-256 fingerprint of the exact string bytes as 64 lowercase hexadecimal characters. Available in finding filters, validation, analysis, and revocation. |
 | `entropy(string)` | Returns Shannon entropy as a float. Useful for filtering non-random placeholders. |
 | `tokenRatio(string)` | Returns the string's byte length divided by its token count. Higher values are more tokenizer-compressible and therefore more likely to be readable text. |
 | `failsTokenEfficiency(string)` | Returns `true` when the generic-secret heuristic identifies readable text using token ratio, wordlist matches, and a length-sensitive threshold. |
-| `setConfidence(level)` | Sets the current finding's `confidence` attribute. Use as `let _ = setConfidence(level);`. |
+| `setConfidence(level)` | Sets the current finding's `confidence` field. Use as `let _ = setConfidence(level);`. |
 
 Prefilters expose only `attributes`, `matchesAny`, `containsAny`, and
 `startsWithAny`, plus native Expr operators and built-ins. Other helpers in this
@@ -482,9 +512,13 @@ crypto.sha256(finding["secret"]) in [
 
 The constant list on the right side of `in` is compiled into a lookup map.
 This explicit global filter also applies to internal component matches.
-`.betterleaksignore` entries suppress primary secrets and exclude ignored component
-matches before provider work. If a required component has no remaining matches,
-the primary is suppressed; ignored optional components are treated as absent.
+`crypto.sha256` always computes plain SHA-256, even when `--hmac-key` is set.
+
+Use `--ignore-file .betterleaksignore` to load a separate list of SHA-256 or
+keyed HMAC fingerprints. Its entries suppress primary secrets and exclude
+ignored component matches before provider work. If a required component has no
+remaining matches, the primary is suppressed. Ignored optional components are
+treated as absent.
 See [ignore semantics](scanning.md#ignore-exact-secret-values).
 Ignore files do not modify the configured filter.
 
@@ -518,7 +552,9 @@ filter:
 
 ```toml
 [[rules]]
-id = "generic-api-key"
+id = "example-api-key"
+regex = '''\bexample_[A-Za-z0-9]{16}\b'''
+keywords = ["example_"]
 confidence = "low"
 filter = '''
 let level = matchesAny(finding["line"], [`(?i)\b[a-z0-9]+[_.-]+token\b`]) ? "medium" : "low";
@@ -542,10 +578,16 @@ which implies validation. Both environment variables default to `false` when
 unset; explicit flags override the corresponding variable. Use
 `--validate --analyze=false` for validation only, or
 `--analyze=false --validate=false` to force detection only.
-Analysis returns a small identity and positive-only capability model; severity is derived by
-Betterleaks rather than assigned by the rule. Analysis without positive capability
-evidence has `unknown` severity, including an empty analysis result. See the
-[finding schema](schemas/finding.schema.json) for the normalized result shape.
+
+Analysis can identify the credential owner and report observed capabilities.
+An omitted capability means the rule couldn't establish that grant. Betterleaks
+derives severity from the evidence in the [finding](schemas/finding.schema.json).
+
+| Observed capabilities | Severity |
+| :--- | :--- |
+| Any of `write`, `read_secrets`, `create_credentials`, `manage_users`, or `admin` | `high` |
+| `read` alone | `medium` |
+| Analysis ran but returned no capabilities | `unknown` |
 
 Validation and analysis expressions can make outbound requests and should be
 loaded only from trusted configuration. CLI scans make no credential provider
@@ -556,15 +598,20 @@ Analysis results may also include a `metadata` object for provider-specific
 evidence discovered during analysis, such as permission names.
 Unlike opt-in HTTP debug data, analysis metadata is part of normal JSON output.
 
-Each stage owns its output; validation and enrichment metadata remain separate:
+The report keeps the credential check and the enrichment results separate.
 
 | Report field | Purpose |
 | :--- | :--- |
+| `analysis.status` | [Validation result](#result-format) or [revocation outcome](#explicit-credential-revocation). |
 | `analysis.status_reason` | Optional explanation of credential status. |
 | `analysis.status_metadata` | Public evidence from validation or revocation. |
+| `analysis.identity` | Owner's `id`, `username`, `name`, `email`, and optional `account` with `id`, `name`, and `domains`. |
+| `analysis.capabilities` | Grants observed by the analysis expression. |
+| `analysis.severity` | Severity derived from those grants. |
 | `analysis.metadata` | Public evidence from enrichment. |
 | `analysis.metadata.notes` | Optional array of strings describing enrichment caveats. |
 | `analysis.metadata.analysis_error` | Runtime failure or request-limit error during enrichment. |
+| `analysis.debug` | [HTTP diagnostics](scanning.md#validate-and-analyze) for each stage when `--provider-debug` is enabled. |
 
 Both metadata maps survive even when they contain the same key. The private
 `validation.analysis` handoff never appears in reports.
@@ -591,8 +638,9 @@ object. Analysis expressions read that private, cached value through
 Providers that return a delimited scope header can normalize it once in their
 validation expression with `strings.splitTrim(value, separator)`.
 
-Validation runs asynchronously, and responses are cached in memory so duplicate
-secrets only trigger one network request.
+Within a scan, Betterleaks caches validation and analysis results by rule ID,
+secret, captures, and component credentials. Each expression can make multiple
+requests. `--provider-debug` bypasses both caches.
 
 Rule authors should target five or fewer analysis requests per credential and
 reuse `validation.analysis` whenever possible. Prefer `GET` for validation;
@@ -606,16 +654,21 @@ credentials, captures, request controls, and reporting.
 
 ### Request limits
 
-Live validation and analysis can send many authentication requests when a scan finds
-different candidate credentials for the same provider. The following flags
-limit the actual outbound requests made by generic HTTP validators and the
-built-in AWS, GCP, and Azure validators:
+Use `--provider-workers` to set the number of concurrent credential checks in a
+scan, independently of detection jobs. The default is 10. The following flags
+limit outbound requests from HTTP helpers and the built-in AWS, GCP, and Azure
+validators. They also apply to the direct `validate`, `analyze`, and `revoke`
+commands.
 
 | Flag | Description |
 | :--- | :--- |
-| `--provider-max-requests N` | Sends at most `N` validation and analysis requests to each provider target origin during the scan. `0` means unlimited. |
+| `--provider-timeout DURATION` | Per-request timeout, including reading the response body. The default is `10s` and `0` uses that default. |
+| `--provider-max-requests N` | Sends at most `N` requests to each provider origin per scan or direct credential operation. `0` means unlimited. |
 | `--provider-rps N` | Limits all provider requests to `N` requests per second. Fractional values are accepted; `0` means unlimited. |
 | `--provider-rps-rule RULE=N` | Limits one exact rule ID to `N` provider requests per second. Repeat the flag for additional rules. |
+
+For `betterleaks fs dir1 dir2`, each distinct root starts a separate scan
+with fresh request limits and caches. Files under the same root share them.
 
 The global and rule-specific rates compose: a request must satisfy both limits.
 Rate limits use strict spacing with no initial burst. A provider target is an
@@ -638,11 +691,13 @@ betterleaks filesystem . -a \
   --provider-rps-rule github-fine-grained-pat=2
 ```
 
-Once a provider target reaches `--provider-max-requests`, further provider checks
-that need to call it return `needs_validation` without sending the request. The
-finding includes `betterleaks_max_requests_hit`,
+Once a provider target reaches `--provider-max-requests`, further requests to
+that origin are blocked. If this happens during validation, the result is
+`needs_validation` and `analysis.status_metadata` includes `betterleaks_max_requests_hit`,
 `betterleaks_validation_target`, `betterleaks_validation_max_requests`, and
-`betterleaks_validation_requests_sent` metadata.
+`betterleaks_validation_requests_sent`. During analysis, the validation status
+is preserved and `analysis.metadata.analysis_error` explains the limit.
+During explicit revocation the result is `unknown`.
 
 ### Result format
 
@@ -677,18 +732,20 @@ status and evidence; severity remains `unknown` when no capabilities were obtain
 
 ### Validation functions
 
-Validation and analysis expressions can also use the general helper functions
-listed above. `setConfidence` is available only to finding filters
-because it mutates finding output.
+Validation and analysis expressions can also use the matching helpers and
+`entropy` from the [filter functions](#filter-functions). Keep tokenizer checks
+in finding filters. Provider expressions have no tokenizer, so `tokenRatio`
+returns `0` and `failsTokenEfficiency` returns `false`. Only finding filters
+can call `setConfidence`.
 
 | Function | Description |
 | :--- | :--- |
 | `http.get(url, headers)` | Sends a GET request. |
 | `http.post(url, headers, body)` | Sends a POST request. |
-| `validate.unknown(response)` | Returns `{"result": "unknown", "reason": "HTTP <status>"}` for unexpected HTTP responses. |
-| `env.get(name)` | Reads an allowlisted environment variable. Requires `--provider-env-vars`. |
+| `validate.unknown(response)` | Returns `unknown` with reason `HTTP <status>`, or `rate limited` for HTTP 429. |
+| `env.get(name)` | Reads a variable allowlisted with `--provider-env-vars`. Returns `""` if the allowlisted variable is unset. |
 | `env.getOrDefault(name, default)` | Reads an allowlisted environment variable, or returns `default` when env access is disabled, the name is not allowlisted, or the variable is unset. |
-| `strings.obfuscate(secret)` | Returns a same-length, shape-preserving stand-in for a secret. Useful before sending context to third-party APIs. |
+| `strings.obfuscate(secret)` | Randomly substitutes characters while preserving length and character classes. Some or all of the input can remain unchanged. |
 | `strings.splitTrim(value, separator)` | Splits a string, trims each part, and removes empty parts. The separator must not be empty. |
 | `toJSON(value)` | Native Expr JSON serialization. String inputs become quoted JSON string literals. |
 | `strings.urlQueryEscape(value)` | URL-query escapes a string. Useful when building signed validation request URLs. |
@@ -714,8 +771,8 @@ because it mutates finding output.
 | Field | Description |
 | :--- | :--- |
 | `r.status` | HTTP status code as an integer. |
-| `r.body` | Raw response body as a string. |
-| `r.json` | Parsed JSON body as a dynamic object. Empty object if the body is not JSON. |
+| `r.body` | First 1 MiB of the response body as a string. |
+| `r.json` | Parsed JSON value from `r.body`, or an empty object if parsing fails. |
 | `r.headers` | Response headers with lowercased keys. |
 
 Example:
@@ -817,25 +874,48 @@ without a revocation result cache or automatic follow-up validation.
 ## Components
 
 A rule can reference other rules as required or optional components. The
-top-level rule regex remains the reported secret and proximity anchor:
+primary rule supplies the reported secret and anchors the proximity check.
+Here, the credential requires an account ID and can also include a session token.
 
 ```toml
 [[rules]]
+id = "account-id"
+regex = '''account=(?P<id>acct_[0-9]+)(?:@(?P<region>[a-z-]+))?'''
+skipReport = true
+
+[[rules]]
+id = "session-token"
+regex = '''session=([A-Za-z0-9_-]+)'''
+skipReport = true
+
+[[rules]]
 id = "credential"
-regex = '''credential[=: ]+([A-Za-z0-9_-]+)'''
+regex = '''credential[=: ]+(?P<token>[A-Za-z0-9_-]+)'''
 components = [
   { id = "account-id", within = "5L" },
   { id = "session-token", optional = true, within = "-2L,+4C" },
 ]
+
+[[rules.tests]]
+name = "account present, session absent"
+input = "account=acct_123@west\ncredential=synthetic-key"
+expect = [
+  { secret = "synthetic-key", captures = { token = "synthetic-key" }, componentSets = [{ "account-id" = "acct_123" }] },
+]
+
+[[rules.tests]]
+name = "missing account"
+input = "credential=synthetic-key"
+expect = []
 ```
 
-Components are required by default. Set `optional = true` to attach a component
-when present without making it gate the primary finding; `optional = false` is
-equivalent to omitting the field. `within` is optional and uses the same grammar
-as `--match-context`: `5L` allows the primary match line plus up to four lines
-before and after, `100C` allows 100 characters on either side, and signs make a
-boundary directional (for example, `-2L,+4C`). When `within` is omitted, the
-component only needs to occur in the same fragment.
+Components are required by default. Use `optional = true` to attach a component
+when present while still reporting the primary finding when absent.
+`within` uses the same grammar as `--match-context`. The component's match must
+start inside the specified window. `5L` includes the primary match and up to four
+lines before and after. `100C` allows 100 bytes on either side. Signs make a
+boundary directional, as in `-2L,+4C`. Without `within`, the component only
+needs to occur in the same fragment.
 
 Validation and analysis receive primary captures and matched components in this
 canonical shape:
@@ -870,26 +950,24 @@ it does not run the detection regex to reconstruct them.
 
 ### Overriding rule defaults with env vars
 
-`env.getOrDefault` lets a rule treat any hardcoded value - an API host, a
-region, an account ID - as a default that the user can override at scan time.
-The rule reads an allowlisted variable and falls back to the literal default
-when env access is disabled, the name is not allowlisted, or the variable is
-unset:
+Use `env.getOrDefault` to let users override a rule's API host, region, or
+account ID. Only allow trusted overrides. A provider URL determines where
+the rule sends credentials.
 
 ```expr
 let base_url = env.getOrDefault("SOME_BASE_URL", "https://default.example.com");
-let r = http.get(base_url + "/whoami", { ... });
-...
+let r = http.get(base_url + "/whoami", {"Authorization": "Bearer " + finding.secret});
+r.status == 200 && (r.json?.username ?? "") != "" ? {"result": "valid"} : validate.unknown(r)
 ```
 
-To override the default, the variable must be passed via
-`--provider-env-vars`. Unlike `env.get`, missing allowlist configuration does
-not produce a validation error for `env.getOrDefault`; it just returns the
-provided default. If the variable is allowlisted and explicitly set to an empty
-string, `env.getOrDefault` returns `""`.
+Allowlist the variable with `--provider-env-vars`. Repeat the flag or use
+comma-separated names for multiple variables. If access is disabled,
+the variable is absent from the allowlist, or the variable is unset,
+`env.getOrDefault` returns the default. An explicitly empty value returns `""`.
 
-The built-in `github-*` rules use `env.getOrDefault` with `GITHUB_BASE_URL` so
-the same rules validate against GitHub Enterprise Server:
+The GitHub source infers its host from the target URL. To also validate GitHub
+credentials against GitHub Enterprise Server, set `GITHUB_BASE_URL` to the
+server's API URL and allowlist it for the built-in rules.
 
 ```sh
 export GITHUB_BASE_URL=https://github.example.com/api/v3
@@ -914,31 +992,29 @@ export TABLEAU_SITE_CONTENT_URL=example-site
 betterleaks filesystem . -a --provider-env-vars TABLEAU_SITE_CONTENT_URL
 ```
 
-Use `env.get` instead when the env var is required for the validator to be
-meaningful, such as provider API keys used only for validation. `env.get`
-returns an Expr error when env access is disabled or the name is not allowlisted.
+`env.get` returns an Expr error when env access is disabled or the name is
+missing from the allowlist. If the variable is required, also check for an
+empty string before making a request.
 
 ## Validation with an LLM
 
-For generic high-entropy matches that no live API can adjudicate, a validation
-expression can ask an LLM whether the candidate looks like a real secret. Use
-`toJSON(...)` for quoted/escaped prompt fragments, `env.get(...)` plus
-`--provider-env-vars` for provider API keys, and `strings.obfuscate(...)`
-when you want to avoid sending the raw candidate to a third-party API.
+An LLM can help triage generic matches. Only the issuer can establish whether
+a credential works. This example returns `needs_validation` for likely secrets
+and `unknown` otherwise. Keep checks that depend on the source path or
+surrounding text in local filters.
 
-Provider programs see credential material only. Occurrence-based classification
-belongs in local filters; context and paths are not provider inputs. The example
-below assesses only the obfuscated credential and cannot establish liveness.
-
-Treat positive model output as `"needs_validation"` unless the credential was
-authoritatively verified through a live service.
+The example sends candidate data to an external service. Use it only if that
+disclosure is acceptable. `strings.obfuscate` preserves a prefix on inputs
+longer than 20 characters and can leave other characters unchanged. The
+expression skips the request if the entire value is unchanged. To enable it,
+set `OPENAI_API_KEY` and pass `--validate --provider-env-vars OPENAI_API_KEY`.
 
 ```toml
 [[rules]]
-id = "generic-secret-llm-filtered"
-description = "Generic secret filtered by an LLM"
+id = "generic-secret-llm"
+description = "Generic secret classified by an LLM"
 regex = '''(?i)[\w.-]{0,50}?(?:access|auth|(?-i:[Aa]pi|API)|credential|creds|key|passw(?:or)?d|secret|token)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([\w.=-]{10,150}|[a-z0-9][a-z0-9+/]{11,}={0,3})(?:\\?['"\x60]|[\s;]|\\[nr]|$)'''
-keywords = ["access", "api", "auth", "key", "credential", "creds", "password", "secret", "token"]
+keywords = ["access", "api", "auth", "key", "credential", "creds", "pass", "secret", "token"]
 
 filter = '''
 entropy(finding["secret"]) <= 4.0 ||
@@ -946,38 +1022,23 @@ failsTokenEfficiency(finding["secret"])
 '''
 
 validate = '''
-let obf_secret = strings.obfuscate(finding["secret"]);
-let r = http.post(
-  "https://api.openai.com/v1/chat/completions",
-  {
-    "Authorization": "Bearer " + env.get("OPENAI_API_KEY"),
+let candidate = strings.obfuscate(finding.secret);
+let key = env.get("OPENAI_API_KEY");
+candidate == finding.secret || key == "" ? {"result": "unknown"} : (
+  let r = http.post("https://api.openai.com/v1/chat/completions", {
+    "Authorization": "Bearer " + key,
     "Content-Type": "application/json"
-  },
-  "{" +
-    "\"model\":\"gpt-5.4-mini\"," +
-    "\"temperature\":0," +
-    "\"max_completion_tokens\":256," +
-    "\"messages\":[" +
-      "{\"role\":\"system\",\"content\":" +
-        toJSON(
-          "Classify whether the candidate is a real usable credential or a benign match. " +
-          "Respond with exactly three lines: VERDICT_SECRET or VERDICT_NOT, confidence from 0.0 to 1.0, and a short justification."
-        ) +
-      "}," +
-      "{\"role\":\"user\",\"content\":" +
-        toJSON("Candidate: " + obf_secret) +
-      "}" +
-    "]" +
-  "}"
-);
-let content = r.json?.choices?.[0]?.message?.content ?? "";
-r.status == 200 && r.body contains "VERDICT_SECRET" ? {
-  "result": "needs_validation",
-  "metadata": {"justification": content}
-} : r.status == 200 && r.body contains "VERDICT_NOT" ? {
-  "result": "invalid",
-  "metadata": {"justification": content}
-} : validate.unknown(r)
+  }, toJSON({
+    "model": "gpt-5.4-mini",
+    "messages": [
+      {"role": "system", "content": "Reply SECRET if the candidate looks like a credential, otherwise OTHER."},
+      {"role": "user", "content": candidate}
+    ]
+  }));
+  r.status != 200 ? validate.unknown(r) :
+    trim(r.json?.choices?.[0]?.message?.content ?? "") == "SECRET" ?
+      {"result": "needs_validation"} : {"result": "unknown"}
+)
 '''
 ```
 
@@ -1007,7 +1068,8 @@ For contributors adding a new Expr function:
 Provider caching identifies a credential by rule ID, primary value, captures and
 component credentials. Paths, source attributes, confidence, full matches, lines
 and context never participate in provider execution or cache identity. Repeated
-occurrences therefore share provider work within one Analyzer operation.
+occurrences therefore share provider work within one Analyzer operation
+unless provider debugging is enabled.
 
 Components must be flat: a referenced component rule cannot have components of
 its own and must match content. Path-only rules may use local filters, but cannot
@@ -1019,7 +1081,8 @@ finding. `component_sets_truncated` records omitted combinations. A tested valid
 combination establishes validity; otherwise a truncated search yields
 `needs_validation`, preserving each attempted set's actual result.
 
-`Analyzer.Requirements` describes primary and component captures required by both
-provider stages. Optional access and `??` fallbacks do not require a capture;
+`Analyzer.Requirements` describes primary and component captures needed across
+validation and analysis. Use `Analyzer.ValidationRequirements` for validation
+alone. Optional access and `??` fallbacks do not require a capture;
 dynamic keys cannot be inferred. An explicitly selected named value group is
 populated from the value, and contradictory supplied values are rejected.

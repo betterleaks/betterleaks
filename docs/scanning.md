@@ -1,6 +1,9 @@
 # Advanced Scanning Guide
 
-Use `--help` for full flag descriptions. This page is for patterns.
+[Pick a target](#pick-a-target), [read scan reports](#finding-output), or
+[ignore known values](#ignore-exact-secret-values). For performance tuning,
+see [parallel jobs](#parallel-jobs) and [scan diagnostics](#scan-diagnostics).
+Run `betterleaks <command> --help` for the full set of flags.
 
 ## Provider modes and v1 flag migration
 
@@ -8,10 +11,15 @@ Scan commands detect secrets without credential validation or analysis by defaul
 `-v` / `--validate` enables credential validation. `-a` / `--analyze` enables
 identity and permissions analysis and implies validation.
 Fetching a remote source can still use the network in any mode.
-`--status` requires validation or analysis to be enabled; it does not enable
-either stage.
+`--status` filters results after validation or analysis. It requires one of
+those modes and accepts a comma-separated list of `valid`, `invalid`, `revoked`,
+`needs_validation`, `unknown`, `error`, and `none`. Use `none` for findings
+without a validation status.
+
+**Upgrading from v1?** Remove `-v` from scripts that used it for verbose output.
+In v2, findings print by default and `-v` can send detected credentials to
+provider APIs. Use `-V` / `--version` to print the version.
 `--offline`, `--no-analysis`, and `--no-validation` are no longer accepted.
-Use `-V` / `--version` to print the version; lowercase `-v` enables validation.
 
 `BETTERLEAKS_VALIDATE` and `BETTERLEAKS_ANALYZE` accept `true` or `false` and
 default to `false` when unset. Precedence is explicit flag, then the corresponding
@@ -27,10 +35,12 @@ BETTERLEAKS_ANALYZE=true betterleaks fs .
 betterleaks fs . --analyze=false --validate=false
 ```
 
-The v1 provider-control aliases are no longer accepted:
+Update v1 scripts to use the following flags.
 
 | Old flag | v2 flag |
 | :--- | :--- |
+| `--validation` | `--validate` |
+| `--validation-status` | `--status` |
 | `--validation-workers` | `--provider-workers` |
 | `--validation-debug` | `--provider-debug` |
 | `--validation-timeout` | `--provider-timeout` |
@@ -56,7 +66,7 @@ Sources choose their own bounded I/O concurrency, independently of detection:
 | Source work | Concurrency |
 | :--- | :--- |
 | Filesystem readers | `GOMAXPROCS` |
-| Git history workers | Up to `min(GOMAXPROCS, 8)` |
+| Git history workers | Up to `min(GOMAXPROCS, 16)` |
 | S3 and Hugging Face object reads | 4 |
 | GitHub Actions runs | 4 |
 | Provider repositories or buckets | One target at a time |
@@ -75,13 +85,14 @@ Each active reader can retain buffers and archive workspaces; individual API
 responses and regex-engine memory also contribute. Independent source invocations
 have independent limits.
 
-`-j 1` serializes detection; sources can still read ahead. Credential evaluation
-has a separate pool: `--provider-workers` defaults to 10, and zero selects that
-default. Credential evaluation is disabled unless enabled by `--validate`,
-`--analyze`, or their environment variables. `--validate` enables validation;
-`--analyze` enables both stages.
-Source API request ceilings and provider rate limits remain independent of these
-settings.
+`-j 1` serializes detection. Sources can still read ahead. When you enable
+validation or analysis, `--provider-workers` controls a separate pool of
+credential checks. It defaults to 10 workers, and zero selects that default.
+
+Use [provider request limits](config.md#request-limits) to cap requests to
+credential providers independently of source downloads. For `betterleaks fs dir1 dir2`,
+each distinct root gets its own request limits and result caches.
+`--provider-debug` bypasses the validation and analysis caches.
 
 The Go API configures detection with `scan.WithWorkers(n)` and credential
 evaluation with `analyze.WithWorkers(n)`. Source concurrency is independent;
@@ -94,26 +105,51 @@ Custom sources keep `Fragments(ctx, yield)`: bound readers and queues, allow
 blocking yields to stop upstream work, and honor cancellation. No scanner worker
 count or shared budget is passed to sources.
 
+### Scan diagnostics
+
+To see which rules take the most time, run a representative scan with
+`--diagnostics=rules`. Choose an output directory outside the scan target.
+
+```sh
+betterleaks fs ./project --redact --diagnostics=rules --diagnostics-dir ./profiles
+```
+
+Open `profiles/rule-timings.txt` for total and average time per rule. `Hits`
+counts rule evaluations, including those that produced no findings. Evaluations
+can overlap across workers, so their total can exceed the elapsed scan time.
+
+Combine file-based modes with commas, as in `--diagnostics=rules,cpu,mem,trace`.
+The other modes write `cpu.pprof`, `mem.pprof`, and `trace.out` respectively.
+The default output directory is `./diagnostics`. For live profiling, use
+`--diagnostics=http` alone, without `--diagnostics-dir`, and open
+`http://localhost:6060/debug/pprof/` while the scan runs.
+
 ## Pick a target
 
 | Want to scan | Use |
 | :--- | :--- |
-| Filesystem | `betterleaks <path>` or `betterleaks filesystem <path>` |
-| Git history | `betterleaks git [path-or-http-url]` |
-| One HTTP(S) response or archive | `betterleaks url <url>` |
-| Staged changes | Pipe `git diff --cached` into `betterleaks stdin --git-diff` |
-| Unstaged changes to tracked files | Pipe `git diff` into `betterleaks stdin --git-diff` |
-| Custom history / hook ranges | Pipe selected `git log -p` output into `betterleaks stdin --git-diff` |
-| GitHub repos, Issues, PRs, Actions, Releases, Discussions, Gists | `betterleaks github <url>` |
-| GitLab projects, Issues, MRs, Snippets, Releases, CI jobs/artifacts | `betterleaks gitlab <url>` |
-| Hugging Face models, datasets, Spaces, discussions, PRs, buckets | `betterleaks huggingface <url>` or `betterleaks hf <url>` |
-| S3 (and S3-compatible: R2, MinIO, etc.) | `betterleaks s3 <url>` |
-| Container images, historical layers, and metadata | `betterleaks container <image>` or `betterleaks container --archive image.tar` ([examples](#container)) |
-| Liveness of a known credential | `betterleaks validate --rule <rule-id>` |
-| Identity and permissions of a known credential | `betterleaks analyze --rule <rule-id>` |
-| Revoke a known credential | `betterleaks revoke --rule <rule-id>` |
-| Piped content | `betterleaks stdin` |
-| An ignore-file entry | `betterleaks fingerprint` |
+| [Local files and directories](#filesystem-scanning) | `betterleaks <path>` or `betterleaks filesystem <path>` |
+| [Git history](#git) | `betterleaks git [path-or-http-url]` |
+| [One HTTP(S) response or archive](#url) | `betterleaks url <url>` |
+| [Staged changes](#caller-supplied-patches) | Pipe `git diff --cached` into `betterleaks stdin --git-diff` |
+| [Unstaged changes to tracked files](#caller-supplied-patches) | Pipe `git diff` into `betterleaks stdin --git-diff` |
+| [Custom history or hook ranges](#caller-supplied-patches) | Pipe selected `git log -p` output into `betterleaks stdin --git-diff` |
+| [GitHub](#github) repos, issues, PRs, Actions, releases, discussions, gists | `betterleaks github <url>` |
+| [GitLab](#gitlab) projects, issues, MRs, snippets, releases, CI jobs and artifacts | `betterleaks gitlab <url>` |
+| [Hugging Face](#huggingface) models, datasets, Spaces, discussions, PRs, buckets | `betterleaks huggingface <url>` or `betterleaks hf <url>` |
+| [S3 and compatible stores](#s3) including R2 and MinIO | `betterleaks s3 <url>` |
+| [Container images, historical layers, and metadata](#container) | `betterleaks container <image>` or `betterleaks container --archive image.tar` |
+| [Piped content](#stdin) | `betterleaks stdin` |
+
+For other tasks, use a dedicated command.
+
+| Task | Command |
+| :--- | :--- |
+| [Check a known credential](#validate-and-analyze) | `betterleaks validate --rule <rule-id>` |
+| [Look up identity and permissions](#validate-and-analyze) | `betterleaks analyze --rule <rule-id>` |
+| [Revoke a known credential](#revoke) | `betterleaks revoke --rule <rule-id>` |
+| [Redact a file or stream](#redact) | `betterleaks redact [file]` |
+| [Generate an ignore-file entry](#ignore-exact-secret-values) | `betterleaks fingerprint` |
 
 For filesystem scanning, `filesystem` (or `fs`) is optional before one or more
 file or directory paths:
@@ -123,7 +159,7 @@ named `git`. Running `betterleaks` without arguments shows help.
 
 ### Automatic source selection
 
-Omit the command (or use `auto`) to select a source from a single path or URL:
+Omit the command (or use `auto`) to scan one or more local paths or a single URL.
 
 ```sh
 betterleaks ./my-project
@@ -156,7 +192,9 @@ Explicit commands always override detection. Use `git <url>` when discovery
 cannot identify a repository, or `url <url>` to scan the HTTP response itself.
 Source-specific flags such as `--include`, `--token`, `--clone-ref`,
 `--clone-all-refs`, `--revision`, and `--region` require an explicit command.
-Shared scan flags work before or after an implicit target.
+Shared scan flags work before or after an implicit target. `--follow-symlinks`
+requires a local path. `--max-target-megabytes` applies only to local paths and
+single HTTP(S) downloads.
 SSH Git URLs and scheme-less remote addresses are not supported by this shorthand.
 Self-hosted provider resources and custom S3-compatible endpoints use explicit
 provider commands; arbitrary HTTP(S) Git servers can use discovery or `git`.
@@ -193,6 +231,11 @@ credential environment variables.
 
 ## Structured credential patterns
 
+Some provider rules can use a surrounding call, object, or configuration
+section to identify a credential. For example, the Deepgram rule recognizes
+the `api_key` field in `DeepgramClient(api_key="…")` or under a `[deepgram]`
+section. The value still has to match the rule's format and pass its filters.
+
 The generic rules recognize adjacent fields such as
 `{"name": "SERVICE_API_KEY", "value": "..."}` and
 `{"name": "DB_PASSWORD", "value": "..."}`. The label may also use `key`;
@@ -223,8 +266,23 @@ skip closing containers.
 
 ## Finding output
 
-Scan commands print findings in the human-readable format by default. Use
-`--jsonl` to emit one versioned finding envelope per line, followed by a final scan
+Scan commands print human-readable findings **including secret values** by
+default. Use `--redact` to mask secrets in both terminal findings and reports.
+`--redact` is equivalent to `--redact=100` and replaces values with `REDACTED`.
+Partial masking such as `--redact=40` can leave a visible prefix followed by
+`...`. Use `--redact=0` to disable masking. To rewrite the input text, use
+[`betterleaks redact`](#redact).
+
+`--confidence` sets the minimum detection confidence to `low`, `medium`, or
+`high`. Findings with unset or custom confidence values remain eligible.
+Use [`--status`](#provider-modes-and-v1-flag-migration) to filter by the
+outcome of a credential check.
+
+A completed scan exits `0` when no findings remain after filtering and `1`
+when it reports findings. In CI, use a distinct code such as `--exit-code=10`
+for findings. An incomplete scan still exits `1`, even if it reported findings.
+
+Use `--jsonl` to emit one versioned finding envelope per line, followed by a final scan
 metadata record. The final record is also emitted when no findings are found.
 Each finding record has the shape `{"schema_version":"1","finding":{...}}`.
 Findings themselves do not contain `schema_version`; JSON reports version the
@@ -239,7 +297,11 @@ show the decoded match with carets and an `encoding` field (such as `base64` or
 terminal escaping does not change that value. JSON preserves text and control
 characters, but invalid UTF-8 bytes are replaced with U+FFFD by the JSON encoder.
 
-Decoded findings include top-level `encodings` and `decode_depth` fields:
+The CLI tries up to five decoding passes by default. Set `--max-decode-depth=0`
+to scan only the original text. The Go scanner defaults to zero passes.
+Use `scan.WithMaxDecodeDepth(5)` to match the CLI default.
+
+Decoded findings include top-level `encodings` and `decode_depth` fields.
 
 ```json
 {
@@ -262,10 +324,11 @@ Global filters are excluded. The hash is preserved through analysis and
 redaction but is not printed in pretty output. Externally constructed SDK
 findings may omit it.
 
-Primary and component matches include `match.fingerprint`, a SHA-256 hash
-of the exact original `match.value` bytes, encoded as 64 lowercase hexadecimal
-characters without a prefix, in `.betterleaksignore` format. With `--hmac-key` or `BETTERLEAKS_FINGERPRINT_HMAC_KEY`
-(or SDK `scan.WithFingerprintKey`), it is instead `hmac-sha256:` followed by the
+Primary and component matches include `match.fingerprint` in
+[`.betterleaksignore` format](#ignore-exact-secret-values). The default is
+SHA-256 of the original `match.value` bytes, encoded as 64 lowercase hexadecimal
+characters. With `--hmac-key`, `BETTERLEAKS_FINGERPRINT_HMAC_KEY`, or the SDK's
+`scan.WithFingerprintKey`, the fingerprint is `hmac-sha256:` followed by the
 HMAC-SHA-256 digest. Rule and config hashes are unaffected. The value can be a
 secret or a non-secret component, such as an account ID. The fingerprint does
 not include the rule, location, full regex match, captures, or other components.
@@ -283,10 +346,10 @@ CLI JSON reports contain `schema_version`, `findings`, and `scan`:
   "scan": {
     "state": "complete",
     "source": {"type": "filesystem", "targets": ["./src", "./tests"]},
-    "started": "2026-09-23T17:00:00Z",
-    "finished": "2026-09-23T17:00:01Z",
-    "betterleaks_version": "v2.0.0-rc.1",
-    "config_hash": "...",
+    "started": "2026-12-16T17:00:00Z",
+    "finished": "2026-12-16T17:00:01Z",
+    "betterleaks_version": "2.0.3",
+    "config_hash": "ffcfc54b042bbad8dd2e9022697c6432825590d72229a76c4c337235cd3c7b9e",
     "bytes_scanned": 1234,
     "num_findings": 0,
     "confidence_counts": {"high": 0, "medium": 0, "low": 0, "none": 0, "other": 0},
@@ -349,9 +412,10 @@ and [a JSON scan report](schemas/findings.schema.json), using
 record against `findings.schema.json#/$defs/jsonlRecord`. Keep both schema files
 together so relative references resolve. Low-level SDK `report.WriteJSON` and
 `report.WriteJSONL` emit an unversioned finding array or versioned finding
-envelopes, respectively; neither emits scan metadata. The CLI adds invocation metadata. These schemas
-describe scan output; `validate` and `analyze` share a separate credential report. Fixed objects
-reject unknown fields; source attributes and provider metadata are extensible.
+envelopes, respectively. The CLI adds invocation metadata. The standalone
+`validate`, `analyze`, and `revoke` commands share a separate
+[credential report schema](schemas/credential.schema.json). Fixed objects
+reject unknown fields. Source attributes and provider metadata are extensible.
 Unclassified confidence is an empty string. `tags` is omitted when empty.
 
 `-o, --output <path>` writes a second, streaming report. The filename selects the
@@ -363,8 +427,8 @@ report is finalized with the findings emitted before cancellation, including
 the closing delimiters required for valid JSON. Abrupt termination may prevent
 finalization; JSONL findings already written remain independently readable.
 
-`--silent` suppresses terminal findings and the banner. An explicit report is
-still written. Use `--no-banner` when only the banner should be hidden.
+`-s` / `--silent` hides terminal findings and the banner. The scan summary and
+explicit reports are still written. Use `--no-banner` to hide just the banner.
 
 ---
 
@@ -452,8 +516,8 @@ discovery; callers control which policy to load.
 Blank lines and full-line `#` comments are allowed. Hex digits may be uppercase
 or lowercase. Invalid entries are reported with their file and line number and
 do not prevent valid entries from loading. The `hmac-sha256:` prefix selects
-keyed fingerprints. The `sha256:` prefix, legacy location fingerprints,
-`.gitleaksignore`, Argon2id, and shortened hashes are not accepted.
+keyed fingerprints. The `sha256:` prefix, legacy `.gitleaksignore` location
+fingerprints, Argon2id, and shortened hashes are not accepted.
 
 Generate an entry without putting the secret in an argument:
 
@@ -461,8 +525,8 @@ Generate an entry without putting the secret in an argument:
 # prompts without echo when stdin is a terminal
 betterleaks fingerprint
 
-# hashes piped bytes exactly, including whitespace and a trailing newline
-printf 'secret bytes' | betterleaks fingerprint
+# Hash the exact bytes without adding a trailing newline
+printf '%s' "$SECRET" | betterleaks fingerprint
 ```
 
 For private fingerprints, supply a stable random key through
@@ -472,9 +536,10 @@ empty environment variable when no flag is supplied, is an error. Keys are used
 as exact bytes, without trimming or decoding.
 
 ```sh
-# Prefer the environment variable in CI; flag values can appear in process arguments or logs.
-printf '%s' "$SECRET" | betterleaks fingerprint --hmac-key "$KEY"
-betterleaks fs . --hmac-key "$KEY" --redact=100 -o report.json
+# Use the same key for both commands without passing it in process arguments
+export BETTERLEAKS_FINGERPRINT_HMAC_KEY="$KEY"
+printf '%s' "$SECRET" | betterleaks fingerprint >> .betterleaksignore
+betterleaks fs . --ignore-file .betterleaksignore --redact -o report.json
 ```
 
 HMAC fingerprints use `hmac-sha256:<hex>`. Use the same private key for scans and
@@ -509,14 +574,22 @@ printf 'secret bytes' | sha256sum
 printf 'secret bytes' | shasum -a 256
 ```
 
-An explicit `--ignore-file PATH` applies to every target. Otherwise `filesystem`
-and local `git` scans use `<target>/.betterleaksignore` (or the parent directory
-for one file). Git URL scans, `stdin`, GitHub, GitLab, Hugging Face, and S3 use
-`./.betterleaksignore`. Local Git scans read the policy from the supplied path,
-including a bare repository or a work-tree subdirectory; they do not search
-parent directories for a policy. Git scans never load a historical or remotely
-fetched policy file. The active policy file is excluded from scanning.
-A missing default is fine; a missing or unreadable explicit file is an error.
+Ignore files are never loaded automatically from scan targets or the working
+directory, matching `--config`. Select one explicitly with `--ignore-file PATH`
+or `BETTERLEAKS_IGNORE_FILE` (the flag takes precedence, and `--ignore-file=""`
+disables an inherited environment variable). The selected ignore file applies to
+every target in the invocation, and a missing or unreadable file is an error.
+Git scans never load a historical or remotely fetched policy file. The active
+ignore file is excluded from scanning.
+
+In `.pre-commit-config.yaml`, pass `--ignore-file` explicitly (the same way
+custom `--config` files are passed):
+
+```yaml
+hooks:
+  - id: betterleaks
+    args: ["--ignore-file", ".betterleaksignore"]
+```
 
 Fingerprints are identifiers, not confidential storage. Weak secrets can be
 guessed offline from their SHA-256 values. Protect reviews of
@@ -528,8 +601,9 @@ the same review as an ordinary allowlist exception.
 ## Filesystem scanning
 
 Use `filesystem` (or `fs`) to scan files and directories in their current state.
-`--max-target-megabytes` applies to filesystem and URL scans; object-store
-sources have their own size-limit flags.
+`--max-target-megabytes` limits individual files and URL downloads in decimal
+megabytes (1 MB = 1,000,000 bytes). The default of zero leaves size unlimited.
+Object stores have their own size limits.
 
 Files are not skipped by MIME type. The default source `prefilter` still excludes
 common image and font extensions. Binary files that pass
@@ -562,6 +636,15 @@ betterleaks filesystem . --output findings.json
 betterleaks filesystem . --output findings.jsonl
 ```
 
+Filesystem, Git, URL, and S3 scans expand up to eight levels of nested archives
+by default. Set `--max-archive-depth=0` to disable expansion for these sources.
+GitHub and GitLab API downloads and Hugging Face bucket objects always allow
+at least one level of expansion.
+
+Betterleaks recognizes supported archive formats by content, even when a filename has
+no extension or uses a different one such as `.jar`, `.apk`, `.gem`, or `.crate`.
+Brotli has no signature, so Betterleaks requires a `.br` extension.
+
 ---
 
 ## `url`
@@ -581,9 +664,10 @@ request timeout is five minutes.
 `--max-target-megabytes` limits the downloaded response (zero is unlimited);
 oversized responses are skipped before scanning, including chunked responses.
 Archive recursion follows `--max-archive-depth`. Temporary downloads are removed
-on completion or failure. Findings use `resource=url.content`, the URL path as
-`path`, and a `url` attribute with userinfo, query parameters, and fragments
-removed. URL userinfo can supply HTTP Basic authentication; SDK callers can
+on completion or failure. Findings use `resource=url.content`. The `path` is the
+URL path without the leading slash, or the hostname for a root URL. The `url`
+attribute omits userinfo, query parameters, and fragments.
+URL userinfo can supply HTTP Basic authentication. SDK callers can
 supply `web.URL.HTTPClient` from `sources/web` for other authentication or
 timeout policies.
 Archive entries retain the URL attributes, so prefilters can combine `url`,
@@ -597,10 +681,9 @@ validation and analysis are disabled, as they are by default.
 
 ## `git`
 
-The Git source reads repository objects in-process using stable go-git v5 and
-Betterleaks' own object and pack readers. It never runs
-`git`, hooks, diff or textconv helpers, filters, SSH, or credential helpers, so
-scanning an untrusted repository cannot execute anything it configures.
+The Git source reads repository objects in process using go-git v5 and
+Betterleaks' own object and pack readers. It does not invoke the `git`
+executable, hooks, diff or textconv helpers, filters, SSH, or credential helpers.
 
 With no target, `betterleaks git` scans the repository containing the current
 directory. By default it scans the history reachable from HEAD and every ref
@@ -620,7 +703,7 @@ by default, so history reachable only through them is not downloaded or scanned.
 Notes are scanned when `--include=notes` is selected.
 
 ```sh
-betterleaks git .                                # all history
+betterleaks git .                                # added lines in non-merge commits
 betterleaks git . --revision=origin/main..HEAD   # commits not yet on origin/main
 betterleaks git . --commit-list-file=commits.txt # only the listed commits
 git rev-list main..feature | betterleaks git . --commit-list-file=-
@@ -717,16 +800,17 @@ changes its branch's commits already added; only conflict resolutions and edits
 made in the merge itself are new.
 
 `objects` and `unreachable-objects` scan whole blobs, archives included, with
-`resource=git.blob` and `git.blob_sha` but no path or commit: a blob has neither.
-Reflogs and the index don't make a blob reachable, so abandoned and staged
-content counts as unreachable. `objects` includes the unreachable blobs.
+`resource=git.blob` and `git.blob_sha`. A blob has no intrinsic repository path
+or commit. Archive entries can still have paths within the archive.
+Reflogs and the index don't make a blob reachable. A blob referenced only by
+the index or a reflog counts as unreachable. `objects` includes these blobs.
 
 | Goal | Flags |
 |---|---|
 | History with merge patches | `--include=merges` |
 | Only commit messages | `--include=commit-messages --exclude=history` |
 | Abandoned local history | `--include=reflogs` |
-| Everything | `--include=merges,commit-messages,notes,tag-messages,reflogs,objects` |
+| All Git resources | `--include=merges,commit-messages,notes,tag-messages,reflogs,objects` |
 
 ### Which commits
 
@@ -760,7 +844,7 @@ content counts as unreachable. `objects` includes the unreachable blobs.
   visited, so timestamps out of ancestry order do not produce a global date sort.
 - `--include=reflogs` adds the reflogs' commits to whatever `--revision`
   selects. Commits a range excludes stay excluded.
-- A path inside a work tree scans the whole repository containing it, as Git does.
+- A path inside a worktree selects the whole repository containing it.
 - In a shallow clone, the oldest fetched commits are scanned as if they were root
   commits, as `git log -p` shows them: their whole tree appears as added. For
   exact attribution, fetch full history (`fetch-depth: 0` in GitHub Actions).
@@ -839,18 +923,21 @@ link that 404s. Findings without a link show
 
 ### Limits and incomplete scans
 
-Some content is too large to scan exactly. Betterleaks either scans more than
-necessary or reports what it skipped; it never drops content silently.
+Git history scans compare text lines. If a changed file contains a NUL byte
+in its first 8,000 bytes, Betterleaks checks it for a supported archive and
+skips the binary diff. Use `--include=objects` to scan the stored blobs,
+including binary content, subject to the configured limits.
 
 - A blob larger than `--git-max-blob-mib` (default 64) is skipped with a
   warning. If rename detection would have to read a blob that large, that
-  commit's files aren't paired as renames: a renamed file scans as an addition,
-  which can repeat findings but never misses any.
+  commit's files aren't paired as renames. A renamed file then scans as an
+  addition, which can repeat findings.
 - A commit whose tree comparison exceeds 1,000,000 entries, 100,000 changed
   paths, or 16 MiB of path names is skipped with a warning.
-- A diff over one million lines, or one that takes more than a minute to compute,
-  is not approximated: the whole new file is scanned instead. That can repeat
-  findings but never misses any.
+- After trimming identical leading and trailing lines, Betterleaks limits a
+  diff to one million lines across both versions and a one-minute edit search.
+  If either limit is exceeded, it scans the entire remaining section of the new
+  file. This can repeat findings for unchanged lines within that section.
 
 Skipped content and damaged archives produce warnings, as in filesystem scans.
 The rest of the repository is still scanned, the scan stays complete, and the
@@ -962,7 +1049,7 @@ Platform types and constants come from
 Skipped content is logged as a warning on `Logger`, and the scan continues.
 Storage outside the repository fails with `gogit.ErrExternalStore` unless
 `AllowExternalObjects` is set. The SDK additionally exposes `Workers` (default
-`min(GOMAXPROCS, 8)`, maximum 16) and `CacheMiB` (default 256, maximum 4096).
+`min(GOMAXPROCS, 16)`, maximum 16) and `CacheMiB` (default 512, maximum 4096).
 `DiskCacheMiB` enables a temporary-file cache of large reconstructed objects for
 repositories with deep delta chains; `0` disables it and the maximum is 4096.
 These three tuning fields have no CLI flags. `RemoteURL` overrides the fetch
@@ -1064,16 +1151,24 @@ above, whose `--not --all` selects only commits on no existing ref.
 
 ## `github`
 
-`github` takes a target URL. Owner and repo targets scan git history by default; specific resource URLs scan the matching resource plus associated comments or assets by default. Use `--include` to add resource types and `--exclude` to skip types.
+`github` scans Git history by default for a repository, user, or organization
+URL. Use `--include` to add API resources and `--exclude=repos` to skip Git
+history. Select comments and workflow artifacts separately, for example
+`--include=prs,pr-comments`. A [single resource URL](#single-github-resource)
+includes its associated comments, artifacts, or assets by default.
 
-Here, `prs` and `pr-comments` select API text, not PR Git history. `forks`
-controls repository enumeration, not which refs a clone fetches.
+Add `--include=forks` to scan forked repositories, even when you name a fork
+directly. `prs` and `pr-comments` select API text. For PR Git history,
 `--clone-all-refs` adds every advertised ref, including `refs/pull/*`, to each
 repository's clone. To scan one PR's commits, use
 [`git --clone-ref` with `--revision`](#scanning-a-pull-request).
-The `github` command's `--since` and `--until` filter API items, not Git commits.
+Use `--since` and `--until` to filter API listings. For issues and PRs, the
+creation time must be on or after `--since` and before `--until`. Date-only
+values mean midnight UTC. Actions uses whole dates for workflow runs. Git
+history is unaffected.
 
-Set `GITHUB_TOKEN` in the environment before running these examples.
+Set `GITHUB_TOKEN` or pass `--token` for private repositories, owner enumeration,
+and API resources. A single public repository's Git history needs no token.
 
 ### Resource types
 
@@ -1082,13 +1177,13 @@ Set `GITHUB_TOKEN` in the environment before running these examples.
 | `repos` | Git repository history (default) |
 | `forks` | Include forked repositories |
 | `prs` | Pull request titles and descriptions |
-| `pr-comments` | Comments on pull requests (auto-included with `prs`) |
-| `issues` | Issue descriptions |
-| `issue-comments` | Comments on issues  (auto-included with `issues`) |
+| `pr-comments` | Pull request comments and review threads |
+| `issues` | Issue titles and descriptions |
+| `issue-comments` | Comments on issues |
 | `actions` | Action run console output |
-| `action-artifacts` | Artifacts created by action runs |
+| `action-artifacts` | Workflow artifacts (use with `actions`) |
 | `discussions` | Discussion threads and replies |
-| `releases` | Release descriptions |
+| `releases` | Release names and descriptions |
 | `release-assets` | Downloadable release assets and source archives (auto-included with `releases`) |
 | `gists` | Gist file contents (all public gists for user targets, or one gist URL) |
 
@@ -1098,13 +1193,13 @@ Set `GITHUB_TOKEN` in the environment before running these examples.
 # scan a repo's git history
 betterleaks github https://github.com/betterleaks/betterleaks
 
-# scan all repos under an org
+# scan non-fork repositories under an org
 betterleaks github https://github.com/my-company
 
-# scan all repos under a user
+# scan non-fork repositories under a user
 betterleaks github https://github.com/octocat
 
-# exclude forks and repo globs
+# include forks and skip repositories matching either glob
 betterleaks github \
 	--include=forks \
 	--exclude-repo 'my-company/*-archive' \
@@ -1173,9 +1268,10 @@ betterleaks github \
 	--exclude=release-assets \
 	https://github.com/my-company/backend
 
-# user gists
+# user gists only
 betterleaks github \
 	--include=gists \
+	--exclude=repos \
 	https://github.com/octocat
 ```
 
@@ -1211,16 +1307,24 @@ betterleaks github https://github.example.com/platform-team
 
 ## `gitlab`
 
-`gitlab` takes a target URL. Project, group, and user targets scan git history by default; specific resource URLs scan the matching resource plus associated comments or assets by default. Use `--include` to add resource types and `--exclude` to skip types.
+`gitlab` scans Git history by default for a project, group, or user URL.
+Use `--include` to add API resources and `--exclude=repos` to skip Git history.
+Select comments separately, for example `--include=mrs,mr-comments`.
+A [single resource URL](#single-gitlab-resource) includes its associated
+comments, artifacts, or assets by default.
 
-Here, `mrs` and `mr-comments` select API text, not merge-request Git history.
-`forks` controls project enumeration, not which refs a clone fetches.
+Add `--include=forks` to scan forked projects, even when you name a fork
+directly. `mrs` and `mr-comments` select API text. For merge-request Git history,
 `--clone-all-refs` adds every advertised ref, including `refs/merge-requests/*`,
 to each project's clone. To scan one MR's commits, use
 [`git --clone-ref` with `--revision`](#scanning-a-pull-request).
-The `gitlab` command's `--since` and `--until` filter API items, not Git commits.
+Use `--since` and `--until` to filter API listings. For issues and MRs, the
+creation time must be on or after `--since` and before `--until`. Date-only
+values mean midnight UTC. Git history is unaffected.
 
-Set `GITLAB_TOKEN` in the environment before running these examples. Public project git history can be scanned without a token, but group/user enumeration and API-backed resources require one.
+Set `GITLAB_TOKEN` or pass `--token`. The `gitlab` command uses the API to resolve
+project, group, and user URLs. To scan just the history of a public project
+without a token, use `betterleaks git https://gitlab.com/my-company/backend.git`.
 
 ### Resource types
 
@@ -1229,9 +1333,9 @@ Set `GITLAB_TOKEN` in the environment before running these examples. Public proj
 | `repos` | Git repository history (default) |
 | `forks` | Include forked projects |
 | `mrs` | Merge request titles and descriptions |
-| `mr-comments` | Comments on merge requests (auto-included with `mrs`) |
-| `issues` | Issue descriptions |
-| `issue-comments` | Comments on issues (auto-included with `issues`) |
+| `mr-comments` | Comments on merge requests |
+| `issues` | Issue titles and descriptions |
+| `issue-comments` | Comments on issues |
 | `snippets` | Project snippet contents |
 | `releases` | Release descriptions |
 | `release-assets` | Downloadable release assets and source archives (auto-included with `releases`) |
@@ -1244,7 +1348,7 @@ Set `GITLAB_TOKEN` in the environment before running these examples. Public proj
 # scan a project's git history
 betterleaks gitlab https://gitlab.com/my-company/backend
 
-# scan all projects under a group, including subgroups by default
+# scan non-fork projects under a group, including subgroups by default
 betterleaks gitlab https://gitlab.com/my-company
 
 # scan a group without recursing into subgroups
@@ -1257,7 +1361,7 @@ betterleaks gitlab \
 	--all-groups \
 	https://gitlab.com/
 
-# exclude forks and project globs
+# include forks and skip projects matching either glob
 betterleaks gitlab \
 	--include=forks \
 	--exclude-repo 'my-company/*-archive' \
@@ -1305,14 +1409,15 @@ betterleaks gitlab \
 	--exclude=release-assets \
 	https://gitlab.com/my-company/backend
 
-# CI job logs
+# CI job logs without artifacts
 betterleaks gitlab \
 	--include=ci-jobs \
+	--exclude=ci-artifacts \
 	https://gitlab.com/my-company/backend
 
 # CI job logs and artifacts
 betterleaks gitlab \
-	--include=ci-jobs,ci-artifacts \
+	--include=ci-jobs \
 	https://gitlab.com/my-company/backend
 ```
 
@@ -1350,13 +1455,17 @@ betterleaks gitlab \
 
 ## `huggingface`
 
-`huggingface` takes a Hugging Face owner, repository, or Storage Bucket URL. The alias `hf` is equivalent. Owner and repo targets scan model, dataset, and Space git history by default. Use `--include` to add community resources or buckets, and `--exclude` to skip resource types.
+`huggingface` (or `hf`) takes a Hugging Face owner, repository, or Storage
+Bucket URL. Owner and repository targets scan model, dataset, and Space Git
+history by default. Use `--include` to add community resources or buckets,
+and `--exclude` to skip resource types.
 
 `--include=prs` scans community PR comments; it does not fetch PR Git refs.
 `--clone-all-refs` adds every advertised ref, including `refs/pr/*`, to each
 repository's clone. To add specific refs, use the [`git` command](#what-to-fetch).
 
-Set `HUGGINGFACE_TOKEN` or `HF_TOKEN` in the environment before scanning private resources, owner resources that require auth, community content, or Storage Buckets. You can also pass `--token`.
+For resources that require authentication, Betterleaks checks `--token` first,
+then `HUGGINGFACE_TOKEN`, then `HF_TOKEN`.
 
 ### Resource types
 
@@ -1401,7 +1510,9 @@ betterleaks hf \
 
 ### Storage Buckets
 
-Hugging Face Storage Buckets are scanned through the Hugging Face source, not the `s3` source. Bucket scans accept both Hugging Face web URLs and `hf://` bucket paths.
+Use `hf` for Hugging Face Storage Buckets. Both web URLs and `hf://` paths work.
+The default object size limit is 250 MiB. `--max-bucket-object-size` accepts
+bytes or sizes such as `1GB` and `1GiB`. Zero selects the default.
 
 ```sh
 # scan a bucket or bucket prefix
@@ -1416,7 +1527,7 @@ betterleaks hf \
 
 # skip bucket objects above a custom size
 betterleaks hf \
-	--max-bucket-object-size=1073741824 \
+	--max-bucket-object-size=1GiB \
 	hf://buckets/my-company/logs/
 
 # scan archives inside bucket objects
@@ -1431,16 +1542,17 @@ Bucket objects larger than 1 GiB log a warning before download when they are not
 
 ## `s3`
 
-`s3` takes a single URL describing either one bucket or a glob of buckets to enumerate. The same command works against AWS, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces, Wasabi — anything speaking the S3 REST API.
+`s3` takes one URL identifying a bucket or a glob of buckets. It supports
+AWS S3 and compatible endpoints such as Cloudflare R2 and MinIO.
 
 ### Choosing a URL form
 
-Two URL schemes are supported and the docs below default to `https://`:
-
-- **`https://`** is explicit about the endpoint (host + region). Required for any non-AWS provider — R2, MinIO, B2, DigitalOcean Spaces, Wasabi. Use this in CI and scripts; the region is pinned so there's no extra round-trip and no failure mode if AWS's global endpoint is unreachable.
-- **`s3://`** is an AWS-only shorthand. The endpoint is implied (`s3.amazonaws.com`) and the bucket's region is auto-probed via a `HEAD` request that reads the `x-amz-bucket-region` header. Convenient for one-off scans where you'd rather not look up the region. The probe fails loud if the bucket can't be reached.
-
-If you don't know whether `s3://` or `https://` is right for you, prefer `https://`.
+- For one AWS bucket, a regional HTTPS URL avoids an extra request. With
+  `s3://` or an AWS URL that omits the region, Betterleaks sends a `HEAD`
+  request to read `x-amz-bucket-region` unless you supply `--region`.
+- For Cloudflare R2, use the account endpoint. The signing region defaults to `auto`.
+- For other endpoints, use a path-style URL (`https://host/bucket/prefix`)
+  and pass `--region`. Plain HTTP is also supported for local testing.
 
 ### URL forms
 
@@ -1461,39 +1573,34 @@ Quote any URL containing `*` so your shell doesn't expand it.
 
 ### Authentication
 
-Credentials are resolved in this order: `--anonymous` flag → `--access-key`/`--secret-key`/`--session-token` flags → `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN` env vars. With none of the three, the scan fails loud — there is no implicit fall-through to `~/.aws/credentials`.
+Set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment. Add
+`AWS_SESSION_TOKEN` for temporary credentials. A complete pair of `--access-key`
+and `--secret-key` flags takes precedence over the environment. When using
+flags, pass the session token with `--session-token` too. Betterleaks does
+not load `~/.aws/credentials`. Use `--anonymous` to ignore both flags and
+environment credentials and send unsigned requests.
 
 ```sh
-# AWS via environment
-export AWS_ACCESS_KEY_ID=...
-export AWS_SECRET_ACCESS_KEY=...
+# AWS with credentials already in the environment
 betterleaks s3 https://my-bucket.s3.us-east-1.amazonaws.com/
 
-# AWS via flags
-betterleaks s3 \
-	--access-key=AKIA... \
-	--secret-key=... \
-	https://my-bucket.s3.us-east-1.amazonaws.com/
+# The bucket must allow anonymous listing and object reads
+betterleaks s3 --anonymous https://my-public-bucket.s3.us-east-1.amazonaws.com/
 
-# Public bucket, no signing (requires anonymous s3:ListBucket, not just s3:GetObject)
-betterleaks s3 --anonymous https://<public-bucket>.s3.<region>.amazonaws.com/
+# Supply R2 credentials for this command only
+AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
+  AWS_SESSION_TOKEN="" betterleaks s3 https://my-bucket.acct123.r2.cloudflarestorage.com/
 
-# Cloudflare R2 (Access Key ID + Secret from the R2 dashboard)
-export AWS_ACCESS_KEY_ID=<r2-access-key-id>
-export AWS_SECRET_ACCESS_KEY=<r2-secret-access-key>
-betterleaks s3 https://my-bucket.acct123.r2.cloudflarestorage.com/
-
-# MinIO / generic S3-compatible
-betterleaks s3 \
-	--access-key=minioadmin \
-	--secret-key=minioadmin \
-	--region=us-east-1 \
-	http://localhost:9000/my-bucket/
+# Local MinIO with its credentials in the AWS environment variables
+betterleaks s3 --region=us-east-1 http://localhost:9000/my-bucket/
 ```
 
 ### Enumeration
 
-Globs in the bucket position switch the source into enumeration mode: list every bucket the credentials can see, filter by the pattern, scan each match.
+To list buckets and scan each match, put a glob in the bucket position of an
+`s3://` or path-style URL. The rest of the path is a literal key prefix.
+For AWS, Betterleaks probes the region of each matched bucket, even when
+the listing endpoint specifies a region.
 
 ```sh
 # every AWS bucket (requires s3:ListAllMyBuckets on the credentials)
@@ -1509,15 +1616,19 @@ betterleaks s3 'https://s3.us-east-1.amazonaws.com/prod-*/logs/'
 betterleaks s3 'https://acct123.r2.cloudflarestorage.com/*'
 ```
 
-Anonymous enumeration is not possible — `ListBuckets` is account-scoped and requires authenticated credentials. Bucket-scoped tokens fail loudly on the initial `ListBuckets` call; switch to a single-bucket URL or upgrade the token's scope.
-
-Per-bucket failures during enumeration (region probe errors, `AccessDenied`, etc.) are logged and non-fatal — the scan continues to the next bucket.
+Enumeration requires permission to call `ListBuckets`. If that call fails, the
+scan stops. Use a single-bucket URL for bucket-scoped credentials. After listing,
+Betterleaks logs errors for individual buckets or objects and continues scanning
+the rest. Check the logs for skipped content.
 
 ### Object filters and limits
 
+`--max-object-size` accepts bytes or sizes such as `1GB` and `1GiB`.
+Setting it to zero restores the default 250 MiB limit.
+
 ```sh
-# raise the per-object size cap (default: 250 MiB)
-betterleaks s3 --max-object-size=1073741824 https://my-bucket.s3.us-east-1.amazonaws.com/
+# raise the per-object size cap
+betterleaks s3 --max-object-size=1GiB https://my-bucket.s3.us-east-1.amazonaws.com/
 
 # scan inside archives (.zip, .tar.gz, ...) in S3 objects
 betterleaks s3 --max-archive-depth=2 https://my-bucket.s3.us-east-1.amazonaws.com/
@@ -1542,7 +1653,7 @@ container images from registry references or saved archives.
 # Public image; ignore saved credentials
 betterleaks container ubuntu:24.04 --anonymous
 
-# Private image; use credentials from docker login
+# Private image with credentials stored directly in the Docker config
 docker login ghcr.io
 betterleaks container ghcr.io/example/app:latest
 
@@ -1554,12 +1665,16 @@ betterleaks container example/api:v1 example/worker:v1 \
   --platform linux/amd64 --platform linux/arm64
 ```
 
-Bare image references always select a registry. Registry scans do not require a
-running Docker daemon. Public images can be scanned without credentials; private
-images use file-based credentials. The first existing file is used, in this order:
-`$DOCKER_CONFIG/config.json` (or `~/.docker/config.json`), `$REGISTRY_AUTH_FILE`,
-`$XDG_RUNTIME_DIR/containers/auth.json`, then
-`$XDG_CONFIG_HOME/containers/auth.json` (or `~/.config/containers/auth.json`).
+Without `--daemon`, an image reference selects a registry even if a local copy
+exists. Registry scans work without a running Docker daemon. Use `--anonymous`
+to skip authentication for public images. For private images, Betterleaks
+looks for credentials in the first existing file in this order.
+
+1. `$DOCKER_CONFIG/config.json` (or `~/.docker/config.json`)
+2. `$REGISTRY_AUTH_FILE`
+3. `$XDG_RUNTIME_DIR/containers/auth.json`
+4. `$XDG_CONFIG_HOME/containers/auth.json` (or `~/.config/containers/auth.json`)
+
 Basic credentials, identity tokens, registry tokens, and Docker Hub's legacy
 `https://index.docker.io/v1/` key are supported. Legacy HTTP(S) registry URL keys
 with API paths are matched by exact host and port, after exact credential keys.
@@ -1725,8 +1840,8 @@ output flags apply:
 # Redacted JSON report
 betterleaks container example/app:latest --redact --output image.json
 
-# Validate detected credentials and emit JSONL
-betterleaks container example/app:latest --validate --jsonl
+# Validate detected credentials and emit redacted JSONL
+betterleaks container example/app:latest --validate --redact --jsonl
 
 # Show resolution, platform selection, and periodic layer progress
 betterleaks container example/app:latest --log-level=debug
@@ -1765,14 +1880,27 @@ such as `@config`, `@history/0`, `@manifest`, and `@index`. Escaped JSON strings
 also receive a decoded representation with a `#decoded` suffix; coordinates
 refer to the indicated representation.
 
-Findings also carry declared image authors, source repository, and revision
-when available. Config labels take precedence over manifest annotations;
-legacy maintainer/author values provide a fallback for authors. These are
-image-supplied declarations, not verified authorship. Oversized attribution
-values are scanned as metadata but omitted from repeated finding attributes.
+Look in each finding's `attributes` map for image and layer details. All values
+are strings.
 
-Findings indicate whether a file occurrence is `visible`, `overwritten`,
-`deleted`, or `unknown`, and identify the layer that first hid it when available.
+| Attribute | Meaning |
+| :--- | :--- |
+| `container.image`, `container.platform` | Image and platform that produced the finding. |
+| `container.digest`, `container.index_digest`, `container.config_digest` | Digests of the current manifest or index, the enclosing index, and the image configuration, when available. |
+| `container.tags` | Docker save repository tags encoded as a JSON array in a string. |
+| `container.layer_index` | Zero-based layer number, starting at the base layer. |
+| `container.layer_digest`, `container.diff_id` | Digest of the stored layer blob and digest of the uncompressed layer, when available. |
+| `container.media_type` | Media type of the layer. |
+| `container.history_index` | Zero-based position in the image history, including entries that created no filesystem layer. |
+| `container.representation` | `json` for original metadata or `decoded` for decoded strings. |
+| `container.path_state` | Whether this file occurrence is `visible`, `overwritten`, `deleted`, or `unknown`. |
+| `container.hidden_by_layer` | Digest of the first layer that hid the file, falling back to its diff ID when available. |
+| `container.authors`, `container.source_url`, `container.revision` | Authors, source repository, and revision declared by the image. |
+
+Config labels take precedence over manifest annotations. Legacy maintainer
+and author values provide a fallback for authors. Betterleaks does not verify
+these declarations. Oversized attribution values are scanned as metadata but
+omitted from repeated finding attributes.
 
 Layers are read from newest to oldest, but provenance identifies the earliest
 subsequent change to each historical occurrence. If layer 0 creates `/token`,
@@ -1856,21 +1984,14 @@ standard scanner accounts for both error channels automatically.
 
 ## `validate` and `analyze`
 
-Use `validate` to check a known credential's liveness. Use `analyze` to validate
-it and then resolve identity and permissions. Both commands take an already
-extracted credential and its rule ID, without running regexes, filters, or
-source scanning. This is useful when the
-original source is unavailable or a standalone credential no longer has the
-provider context its detection regex expects.
+Use `validate` to check whether a credential works. Use `analyze` to validate
+it and then look up its identity and permissions. Analysis reports observed
+capabilities and derives severity from them. It requires a rule with an
+`analyze` expression and runs that expression only if validation succeeds.
 
-Select the rule with `--rule <rule-id>` or `--rule=<rule-id>`; bare
-`rule=<rule-id>` is not a flag. Analysis also reports observed capabilities and
-severity derived from those capabilities, when available.
-
-`validate` evaluates only the rule's `validate` expression. `analyze` requires a
-rule with an `analyze` expression and runs it after successful validation.
-Both commands share credential inputs, request controls, and text and JSONL
-report formats. `--simple` prints only the validation status.
+Both commands take an already extracted credential and a rule ID. They skip
+source scanning, detection regexes, and filters. **These commands can contact
+providers directly**, even when scan-time validation and analysis are disabled.
 
 List the rules in the selected config that support each command:
 
@@ -1883,11 +2004,6 @@ betterleaks config show ids --analysis
 IDs are sorted and printed one per line. Use `--config <path>` or
 `config show ids <path>` to select a config. `config show` prints the resolved
 rules, including their components and provider expressions.
-
-Supply required captures with `--capture name=value`; the command stops with an input error when
-one is missing rather than reporting the credential as invalid. Component captures
-use `--capture rule-id:name=value`. Optional captures with explicit fallbacks need
-not be supplied.
 
 Pass a credential on stdin when possible so it is not stored in shell history
 or exposed in the process argument list:
@@ -1906,14 +2022,15 @@ A positional credential is also accepted for interactive use:
 betterleaks validate --rule github-pat 'ghp_...'
 ```
 
-When there is no positional credential, either command reads piped or redirected
-stdin automatically. The input is always the primary secret and is never
-decoded as a command envelope. This means a JSON credential, such as a GCP
-service account or application-default credential, is passed to its validator
-unchanged.
+With no positional credential, the command reads up to 1 MiB from piped or
+redirected stdin, including line endings. It strips trailing CR and LF bytes
+from the primary secret and otherwise preserves the input. This lets you pipe
+a whole JSON credential, such as a GCP service account key, into the command.
 
-Multipart credentials must supply each component explicitly with the repeatable
-`--component rule-id=secret` option:
+Supply each required component with `--component rule-id=secret`. Components
+declared with `optional = true` may be omitted. For example, the AWS rule can
+detect a standalone access key ID, but checking the pair requires the matching
+secret access key.
 
 ```sh
 printf '%s\n' "$AWS_ACCESS_KEY_ID" |
@@ -1922,11 +2039,11 @@ printf '%s\n' "$AWS_ACCESS_KEY_ID" |
 	--component "aws-secret-access-key=$AWS_SECRET_ACCESS_KEY"
 ```
 
-Every non-optional component declared by the rule is required; components
-declared with `optional = true` may be omitted. Repeat `--component` when a rule
-needs more than one component. Use `--capture name=value` when a validation or analysis
-expression needs a named regex capture that cannot be reconstructed from the
-credential. A component capture uses `--capture rule-id:name=value`.
+Use `--capture name=value` for a required named capture that cannot be
+reconstructed from the credential. For a component capture, use
+`--capture rule-id:name=value`. Missing required captures cause an input
+error. Both `--component` and `--capture` are repeatable. Their values can be
+visible in process arguments even when the primary secret comes from stdin.
 
 Expressions read the primary value as `finding.secret`, primary captures as
 `finding.captures["name"]`, and companion values as `components["rule-id"].secret`
@@ -1952,8 +2069,8 @@ JSONL output uses a versioned credential report. Each invocation emits one
 compact object followed by a newline. Both commands use the same `analysis`
 field: `validate` reports liveness; `analyze` adds available identity and permission
 evidence. For example, an `analyze` report can include the identity and capabilities
-shown below. Direct reports omit matched values
-and source locations; supplied source-independent attributes remain at the root.
+shown below. Direct reports omit matched values and source locations. SDK
+callers can supply report attributes, which appear at the root.
 
 ```json
 {
@@ -1969,7 +2086,8 @@ and source locations; supplied source-independent attributes remain at the root.
 ```
 
 Multipart records put credential combinations at the root. Each combination
-has its own `analysis` result and identifies optional components explicitly:
+identifies optional components and includes a compact `analysis` result with
+status and, when available, severity. See the top-level `analysis` for details.
 
 ```json
 {
@@ -1989,6 +2107,18 @@ has its own `analysis` result and identifies optional components explicitly:
 ```
 
 See the [credential report schema](schemas/credential.schema.json).
+
+In both direct reports and [scan findings](#finding-output), `analysis.status`,
+`analysis.status_reason`, and `analysis.status_metadata` describe the credential
+check. Enrichment adds identity, capabilities, and a separate
+`analysis.metadata` map. Look for caveats in `analysis.metadata.notes` and
+runtime failures in `analysis.metadata.analysis_error`. An enrichment failure
+leaves the validation status intact. See the [result contract](config.md#validation-and-credential-analysis).
+
+During a scan, `component_sets_truncated` means discovery omitted some
+combinations after reaching the limit of 100. A tested valid combination
+establishes validity. Otherwise, validation reports `needs_validation` for
+the truncated finding.
 
 ```sh
 # JSONL on stdout
@@ -2014,20 +2144,14 @@ disabled by default, and `--simple` continues to print only the status.
 
 Authorization, token, and cookie headers are masked. Supplied primary, component,
 and capture values are redacted, including their JSON, URL, and Base64 encodings.
-Debug bodies can still contain other sensitive provider data.
+Debug bodies can still contain other sensitive provider data. Enabling
+`--provider-debug` runs the requested operation, including revocation.
 
-```sh
-# Inspect the provider's explanation for an unsuccessful revocation
-printf '%s\n' "$GITLAB_TOKEN" |
-  betterleaks revoke --rule gitlab-pat-routable-versioned --provider-debug
-```
-
-These commands honor the remaining outbound request controls from scan-time validation:
-`--provider-timeout`, `--provider-max-requests`, `--provider-rps`,
-`--provider-rps-rule`, and `--provider-env-vars`. A completed validation—including `invalid`,
-`revoked`, `unknown`, or `error`—is a successful command result represented by
-the reported status; input, configuration, I/O, and cancellation failures
-return command errors.
+These commands honor `--provider-timeout`, `--provider-max-requests`,
+`--provider-rps`, `--provider-rps-rule`, and `--provider-env-vars`. A completed
+check exits `0` even for `invalid`, `revoked`, `unknown`, or `error`. In scripts,
+read `analysis.status` or use `--simple --no-color` to determine the result.
+Input, configuration, I/O, and cancellation failures return command errors.
 
 ---
 
@@ -2042,7 +2166,7 @@ the expression performs any prerequisite lookups itself.
 # List rules with revocation support
 betterleaks config show ids --revocation
 
-# Revoke a known Buildkite user access token
+# This immediately requests revocation of the supplied Buildkite token
 printf '%s\n' "$BUILDKITE_TOKEN" |
   betterleaks revoke --rule buildkite-user-access-token --jsonl
 ```
@@ -2055,6 +2179,7 @@ The default config supports these providers:
 | GitLab | `gitlab-pat`, `gitlab-pat-routable`, `gitlab-pat-routable-versioned` | Revoke the authenticating PAT through the `self` endpoint. |
 | GitHub | `github-pat`, `github-fine-grained-pat`, `github-oauth`, `github-refresh-token` | Submit the token to the public credential revocation endpoint. |
 | Hugging Face | `huggingface-access-token`, `huggingface-organization-api-token` | Submit the token for global invalidation. |
+| PostHog | `posthog-personal-api-key` | Submit a `phx_` key for rotation. Try the EU endpoint only if the US endpoint reports no match. |
 | Slack | `slack-user-token`, `slack-bot-token` | Revoke the token and check both `ok` and `revoked` in the response. |
 | Twitch | `twitch-api-token` | Look up the token's client ID, then revoke it. A failed lookup stops the workflow. |
 
@@ -2071,13 +2196,11 @@ it with `--provider-env-vars GITLAB_BASE_URL`. GitHub uses the existing
 `GITHUB_BASE_URL` override with the same allowlist mechanism; the configured
 server must support the credential revocation endpoint.
 
-It shares the credential input and report options documented for
-[`validate` and `analyze`](#validate-and-analyze): positional secret or stdin,
-`--component`, `--capture`, `--simple`, `--jsonl`, `--provider-debug`, and provider
-request controls.
-`--simple --no-color` prints `REVOKED`, `UNKNOWN`, or `ERROR`. JSONL uses the same
-credential schema and redaction. Completed outcomes are reported through the
-status; input, configuration, I/O, and cancellation failures return command errors.
+`revoke` shares the [credential inputs, report options, and request
+controls](#validate-and-analyze) of `validate` and `analyze`. Use
+`--simple --no-color` for `REVOKED`, `UNKNOWN`, or `ERROR`, or inspect
+`analysis.status` in JSONL. All three outcomes can exit `0`. Input,
+configuration, I/O, and cancellation failures return command errors.
 
 Rule authors can use multiple requests and response extraction in a single Expr.
 See [explicit credential revocation](config.md#explicit-credential-revocation)
@@ -2087,9 +2210,11 @@ for a lookup-then-delete example and the result contract.
 
 ## `stdin`
 
-Use `stdin` for generated or piped content. It reads a plain byte stream;
-unpack archives before piping them in. `--max-archive-depth` and
-`--max-target-megabytes` do not apply to this command.
+Use `stdin` for generated or piped content. It reads a plain byte stream.
+Unpack archives before piping them in. The command does not accept
+`--max-archive-depth` or `--max-target-megabytes`. For Git patches, use
+[`stdin --git-diff`](#caller-supplied-patches) to scan added lines and preserve
+file paths, line numbers, and available commit metadata.
 
 With terminal input, the command displays a waiting message and reads until
 end-of-file. Ctrl-C cancels both plain and `--git-diff` stdin scans, including
@@ -2098,10 +2223,10 @@ incomplete.
 
 ```sh
 # file through a pipe
-cat .env | betterleaks stdin
+cat .env | betterleaks stdin --redact
 
 # generated JSON
-terraform output -json | betterleaks stdin
+terraform output -json | betterleaks stdin --redact
 
 # decompressed stream
 curl -sL https://example.com/blob.txt.gz | gunzip | betterleaks stdin
@@ -2110,13 +2235,115 @@ curl -sL https://example.com/blob.txt.gz | gunzip | betterleaks stdin
 some-command | betterleaks stdin --output -
 
 # name the piped content so path prefilters, filters, and report locations apply
-kubectl get secret app -o yaml | betterleaks stdin --set-attr path=k8s/app-secret.yaml
+kubectl get secret app -o yaml | betterleaks stdin --set-attr path=k8s/app-secret.yaml --redact
 ```
 
 `--set-attr key=value` attaches a source attribute to piped content and can be
 repeated. A `path` attribute becomes the finding's `location.path` and is checked
-by `prefilter` and `filter` expressions like a file path; other keys appear under
-`attributes`. Values are literal, so commas are not separators.
+by `prefilter` and `filter` expressions like a file path. Other keys appear under
+`attributes`. Values are literal, so commas are not separators. With
+`--git-diff`, supplied attributes override matching keys from the patch,
+including `path`.
+
+---
+
+## `redact`
+
+`betterleaks redact [file]` reads a file or stdin (use `-` for explicit stdin)
+and writes redacted text to stdout. It operates locally without provider
+requests. Use a separate output file so the shell doesn't truncate the input.
+To mask credentials in scan findings, use the [`--redact` flag](#finding-output).
+
+**Inputs excluded by the config's `prefilter` pass through unchanged.**
+Named files set the `path` attribute automatically. Use `--set-attr path=...`
+to supply or override it on stdin or files.
+
+```sh
+# Redact a file using the default config
+betterleaks redact session.txt > safe.txt
+
+# Stream live line-oriented logs without waiting for a full chunk
+tail -f app.log | betterleaks redact --line-buffered
+
+# Limit line-buffered redaction to four concurrent workers
+betterleaks redact --line-buffered -j 4 session.jsonl > safe.jsonl
+
+# Buffer the full input to match multiline secrets across chunk boundaries
+producer | betterleaks redact --whole
+
+# Give repeated occurrences of the same secret the same placeholder
+producer | betterleaks redact --replacement='[REDACTED_{n}]'
+
+# Customize replacement text, confidence threshold, rules, and attributes
+producer | betterleaks redact \
+  --confidence=medium \
+  --replacement='***' \
+  --disable-rule generic-password \
+  --set-attr path=app.log
+```
+
+### Streaming modes
+
+`-j N` or `--jobs N` sets detection concurrency. Omitting the flag or passing
+`-j 0` uses the scanner default of `4 * GOMAXPROCS`. Use `-j 1` to scan serially.
+
+- **Default (chunked):** reads the same fragments as `betterleaks stdin`, scans
+  them in parallel, and writes them in input order.
+  A secret split across a fragment boundary can be missed,
+  and a streaming error can leave an already sanitized prefix on stdout.
+- **`--line-buffered`** scans each line independently, one line per worker.
+  It writes each redacted line as soon as preceding lines have been written,
+  even while stdin is open. EOF flushes a final line without a newline.
+  Secrets that span line boundaries can be missed in this mode.
+- **`--whole`** buffers the complete input until EOF before redacting, matching
+  multiline secrets across all read boundaries. Cannot be combined with
+  `--line-buffered`.
+
+### Semantics and exit codes
+
+- The default placeholder is `[REDACTED]`. Use `--replacement=''` to remove
+  detected values. A `{n}` in the replacement assigns
+  each distinct secret a number starting at 1, in order of first appearance
+  in the output. For example, values A, B, A produce `[REDACTED_1]`,
+  `[REDACTED_2]`, `[REDACTED_1]` with the template above. A plaintext secret
+  and an encoded copy share a number. If several different secrets occupy one
+  encoded segment, the segment gets one placeholder based on its original bytes.
+  Numbering spans the entire CLI run. In Go, pass the template to
+  `redact.WithReplacement`. Each message or stream call starts at 1 and keeps
+  one lookup entry per distinct replacement for the duration of that call.
+- Once a secret value is detected in a message or fragment, any other literal
+  occurrence of that value in the same message or fragment is also masked, even
+  without surrounding rule context (for example, `PASS=<secret> && curl -u <secret>`
+  masks both occurrences). Streaming modes
+  (`betterleaks redact`, `--line-buffered`, and `RedactSource`) apply repeat
+  masking per fragment; use `--whole` to propagate repeats across the entire
+  input.
+- Like `betterleaks stdin`, redaction decodes up to five layers by default.
+  If a secret is found inside an encoded segment, the whole segment
+  is replaced once, even when it contains several secrets. For example,
+  `echo <base64 payload>` becomes `echo [REDACTED]`. Set `--max-decode-depth`
+  to change the limit, or use `--max-decode-depth=0` to scan only plaintext.
+- Rule `path` patterns, finding `filter` expressions, `--confidence`,
+  `-dr`/`--disable-rule`, `-ir`/`--isolate-rule`, and multipart `components`
+  all apply. Both primary and matched component values are replaced.
+- Input-controlled `betterleaks:allow` and `gitleaks:allow` markers never
+  suppress redaction.
+- Successful redaction exits `0` (even when secrets were redacted). CLI,
+  configuration, filter evaluation, and I/O errors write to stderr and exit `2`.
+
+### Go redaction
+
+Use `redact.New()` to create a reusable redactor. Call `String` or `Bytes` for
+a complete message, `Redact` for a stream, or `RedactSource` for an ordered
+source with application-defined boundaries. The Go redactor defaults to
+`GOMAXPROCS` workers. Set `redact.WithWorkers(n)` to override it.
+
+`redact.New()` defaults to five decoding layers. A scanner created with
+`scan.New(cfg)` defaults to zero. Use `scan.WithMaxDecodeDepth(5)` for the
+same decoding coverage, or set both limits explicitly with
+`scan.WithMaxDecodeDepth(n)` and `redact.WithMaxDecodeDepth(n)`.
+See the [message and stream example](../examples/redact.go) and
+[custom redaction example](../examples/redact_custom.go).
 
 ---
 
@@ -2141,13 +2368,13 @@ betterleaks filesystem . --validate --status valid
 # detect without validation or analysis (the default)
 betterleaks filesystem .
 
-# cap and rate-limit outbound provider requests
+# cap requests per provider target and limit global and per-rule rates
 betterleaks filesystem . -a \
 	--provider-max-requests 1000 \
 	--provider-rps 10 \
 	--provider-rps-rule github-pat=2
 
-# redact output
+# mask credentials in findings
 betterleaks git . --redact
 
 # show clipped context
@@ -2161,19 +2388,6 @@ betterleaks filesystem ./artifacts --max-archive-depth 2 --max-decode-depth 5
 
 ## Related docs
 
-- [docs/config.md](config.md)
-
-All v2 finding and credential JSON uses snake_case. Report envelopes and
-credential reports use `schema_version: "1"`; nested and standalone findings
-carry no version field.
-The schema version is independent of the Betterleaks application version and
-changes when the report contract introduces a breaking change.
-Credential state uses `analysis.status`, `status_reason`, and `status_metadata`;
-permission enrichment uses `metadata`, identity, and capabilities. The metadata
-maps remain separate. Optional enrichment caveats appear in `metadata.notes`,
-and enrichment runtime failures appear in `metadata.analysis_error` without
-changing credential status. See the [result contract](config.md#validation-and-credential-analysis).
-`component_sets_truncated` means the 100-combination discovery limit omitted
-possible credentials. Such a search cannot establish invalidity unless every
-possible combination was actually tested; a tested successful combination can
-still establish validity.
+- [Configuration, rules, and expressions](config.md)
+- [Migrating CLI commands, reports, and Go code to v2](v2_migration.md)
+- [Runnable SDK examples](../examples/README.md)

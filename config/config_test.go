@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp/syntax"
 	"slices"
 	"testing"
 
@@ -183,6 +184,67 @@ func TestRuleHashErrors(t *testing.T) {
 	assert.Empty(t, (*Config)(nil).Hash())
 }
 
+func TestRuleHashesFunc(t *testing.T) {
+	cfg := &Config{Rules: []Rule{
+		{ID: "regex", Regex: "(a)(b)"},
+		{ID: "path", Path: `\.env$`},
+	}}
+	// visit may run concurrently; each call writes only its own rule's slot.
+	captures := make([]int, len(cfg.Rules))
+	hashes, err := cfg.RuleHashesFunc(func(i int, parsed *syntax.Regexp) error {
+		captures[i] = -1
+		if parsed != nil {
+			captures[i] = parsed.MaxCap()
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []int{2, -1}, captures)
+	want, err := cfg.RuleHashes()
+	require.NoError(t, err)
+	assert.Equal(t, want, hashes)
+
+	stop := errors.New("stop")
+	hashes, err = cfg.RuleHashesFunc(func(int, *syntax.Regexp) error { return stop })
+	require.ErrorIs(t, err, stop)
+	assert.Nil(t, hashes)
+}
+
+// Rules are validated concurrently, but the error reported is the one a
+// sequential check would hit first.
+func TestValidateReportsErrorsInRuleOrder(t *testing.T) {
+	rules := make([]Rule, 200)
+	for i := range rules {
+		rules[i] = Rule{ID: fmt.Sprintf("rule-%d", i), Regex: "TOKEN"}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func([]Rule)
+		want string
+	}{
+		{"invalid regexes", func(r []Rule) { r[150].Regex, r[50].Regex = "(", "[" }, "rule-50: invalid regex"},
+		{"duplicate before invalid regex", func(r []Rule) { r[60].ID, r[150].Regex = "rule-10", "(" }, `duplicate rule ID "rule-10"`},
+		{"invalid regex before duplicate", func(r []Rule) { r[60].Regex, r[150].ID = "(", "rule-10" }, "rule-60: invalid regex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Rules: slices.Clone(rules)}
+			tc.edit(cfg.Rules)
+			for range 20 {
+				require.ErrorContains(t, cfg.Validate(), tc.want)
+			}
+		})
+	}
+
+	cfg := &Config{Rules: slices.Clone(rules)}
+	_, err := cfg.RuleHashesFunc(func(i int, _ *syntax.Regexp) error {
+		if i == 30 || i == 120 {
+			return fmt.Errorf("visit %d", i)
+		}
+		return nil
+	})
+	require.EqualError(t, err, "visit 30")
+}
+
 func TestHashesResolvedConfig(t *testing.T) {
 	const plain = `filter = 'false'
 [[rules]]
@@ -309,6 +371,13 @@ func TestLoadConfigFixtures(t *testing.T) {
 			checkConfigFixture(t, tt)
 		})
 	}
+}
+
+// Default skips validation because this test covers the embedded configuration.
+func TestDefaultConfigValidates(t *testing.T) {
+	cfg, err := Default()
+	require.NoError(t, err)
+	require.NoError(t, cfg.Validate())
 }
 
 func TestDefaultConfigExpressionsCompileWithExpr(t *testing.T) {

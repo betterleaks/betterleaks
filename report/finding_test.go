@@ -73,6 +73,74 @@ func TestRedact_ComponentSets(t *testing.T) {
 	assert.Equal(t, "[redacted]", f.ComponentSets[0].Analysis.Debug["echo"])
 }
 
+func TestRedactSourceTextMasksNeighbors(t *testing.T) {
+	first, second := "first-private-value", "second-private-value"
+	line := first + " " + second
+	findings := []Finding{
+		{Match: Match{Full: first, Value: first, Line: line}},
+		{Match: Match{Full: second, Value: second, Line: line, Context: line}},
+	}
+	RedactSourceText(findings, 50)
+	require.Equal(t, first, findings[0].Match.Value, "values are kept for validation")
+	masked := MaskSecret(first, 50) + " " + MaskSecret(second, 50)
+	for _, finding := range findings {
+		redacted := finding.RedactedCopy(50)
+		require.Equal(t, masked, redacted.Match.Line)
+		require.NotContains(t, redacted.Match.Context, second)
+	}
+}
+
+func TestRedactSourceTextMasksExtraSecretsOnSingleFinding(t *testing.T) {
+	suppressed := "suppressed-secret-value"
+	reported := "reported-secret-value"
+	line := "client=" + suppressed + "\nsecret=" + reported
+	findings := []Finding{{
+		Match: Match{
+			Full:        line,
+			Value:       reported,
+			Line:        line,
+			Context:     line,
+			ValueOffset: strings.Index(line, reported) + 1,
+		},
+	}}
+
+	RedactSourceText(findings, 100, suppressed)
+	require.Equal(t, reported, findings[0].Match.Value, "values are kept for validation")
+	wantLine := "client=REDACTED\nsecret=REDACTED"
+	require.Equal(t, wantLine, findings[0].Match.Full)
+	require.Equal(t, wantLine, findings[0].Match.Line)
+	require.Equal(t, wantLine, findings[0].Match.Context)
+	require.Equal(t, strings.LastIndex(wantLine, "REDACTED")+1, findings[0].Match.ValueOffset)
+
+	redacted := findings[0].RedactedCopy(100)
+	require.Equal(t, "REDACTED", redacted.Match.Value)
+	require.Equal(t, wantLine, redacted.Match.Line)
+	require.Equal(t, strings.LastIndex(wantLine, "REDACTED")+1, redacted.Match.ValueOffset)
+}
+
+func TestRedactValueOffsetClearsWhenOverlappingSecretCrossesBounds(t *testing.T) {
+	short, long := "test-token", "test-token-companion"
+	line := long
+	f := Finding{
+		Match: Match{
+			Full:        long,
+			Value:       short,
+			Line:        line,
+			ValueOffset: 1,
+		},
+		ComponentSets: []ComponentSet{{
+			Components: []ComponentFinding{{
+				RuleID: "comp",
+				Match:  Match{Full: long, Value: long, Line: line, ValueOffset: 1},
+			}},
+		}},
+	}
+	redacted := f.RedactedCopy(100)
+	require.Equal(t, "REDACTED", redacted.Match.Line)
+	require.Equal(t, 0, redacted.Match.ValueOffset, "overlapping longer secret must not leak or keep stale offset")
+	require.Equal(t, 1, redacted.ComponentSets[0].Components[0].Match.ValueOffset)
+}
+
 func TestRedact_RepeatedComponentValues(t *testing.T) {
 	// When the same ComponentFinding pointer appears in multiple sets (Cartesian product),
 	// partial redaction (percent < 100) must only mask the secret once.
@@ -498,10 +566,10 @@ func TestPathOnlyRedactionPreservesEmptyValue(t *testing.T) {
 func TestRedactedCopySanitizesSourceAndCaptureMaterial(t *testing.T) {
 	primary, secondary, companion := "private-primary-value", "private-secondary-value", "private-component-value"
 	original := Finding{
-		RuleID: "rule-" + primary, Description: secondary, Confidence: "high",
+		RuleID: "generic-rule", Description: "rule description", Confidence: "high",
 		Match:      Match{Full: primary, Value: primary, Captures: map[string]string{"secondary": secondary}, Context: companion},
-		Attributes: map[string]string{"git.message": "fix " + primary + "\n" + secondary, companion: secondary},
-		Location:   Location{Path: primary + ".env"}, Tags: []string{secondary},
+		Attributes: map[string]string{"git.message": "fix " + primary + "\n" + secondary, "custom.attr": secondary},
+		Location:   Location{Path: primary + ".env"}, Tags: []string{"custom-tag"},
 		ComponentSets: []ComponentSet{{Components: []ComponentFinding{{RuleID: "component", Match: Match{Value: companion, Captures: map[string]string{"secondary": secondary}}, Location: Location{Path: secondary}}}}},
 		Analysis:      Analysis{Status: ValidationStatusValid, StatusReason: secondary, StatusMetadata: map[string]any{"echo": primary}, Metadata: map[string]any{secondary: []any{companion}}},
 	}
@@ -512,10 +580,75 @@ func TestRedactedCopySanitizesSourceAndCaptureMaterial(t *testing.T) {
 		require.NotContains(t, string(data), value)
 	}
 	require.Equal(t, "fix "+primary+"\n"+secondary, original.Attributes["git.message"])
-	require.Equal(t, secondary, original.Tags[0])
+	require.Equal(t, secondary, original.Attributes["custom.attr"])
 	require.Equal(t, secondary, original.Match.Captures["secondary"])
 	require.Equal(t, primary, original.Analysis.StatusMetadata["echo"])
 	require.Equal(t, secondary, original.ComponentSets[0].Components[0].Location.Path)
+}
+
+func TestRedactPreservesSchemaFieldsAndMapKeys(t *testing.T) {
+	original := Finding{
+		RuleID:      "generic-credential-uri",
+		Description: "Detected a password embedded in a service connection URI, which may expose direct access to the referenced service.",
+		Confidence:  "medium",
+		Tags:        []string{"uri", "auth"},
+		Match: Match{
+			Full:  "postgres://u:pw@h:5432/db",
+			Value: "pw",
+			Line:  `conn = "postgres://u:pw@h:5432/db"`,
+			Captures: map[string]string{
+				"host":     "h",
+				"password": "pw",
+				"scheme":   "postgres",
+				"uri":      "postgres://u:pw@h:5432/db",
+				"username": "u",
+			},
+		},
+		Attributes: map[string]string{
+			sources.AttrResource:       sources.ResourceFileContent,
+			sources.AttrGitSHA:         "0123456789abcdef",
+			sources.AttrGitAuthorEmail: "dev@example.com",
+		},
+		Location: Location{Path: "app.py"},
+		ComponentSets: []ComponentSet{{
+			Components: []ComponentFinding{{
+				RuleID: "auth-host-component",
+				Match: Match{
+					Full:     "h",
+					Value:    "h",
+					Captures: map[string]string{"host": "h", "user": "u"},
+				},
+			}},
+		}},
+	}
+
+	redacted := original.RedactedCopy(100)
+	assert.Equal(t, original.RuleID, redacted.RuleID)
+	assert.Equal(t, original.Description, redacted.Description)
+	assert.Equal(t, original.Confidence, redacted.Confidence)
+	assert.Equal(t, original.Tags, redacted.Tags)
+	assert.Equal(t, map[string]string{
+		"host":     "REDACTED",
+		"password": "REDACTED",
+		"scheme":   "REDACTED",
+		"uri":      "REDACTED",
+		"username": "REDACTED",
+	}, redacted.Match.Captures)
+	assert.Contains(t, redacted.Attributes, sources.AttrResource)
+	assert.Contains(t, redacted.Attributes, sources.AttrGitSHA)
+	assert.Contains(t, redacted.Attributes, sources.AttrGitAuthorEmail)
+	assert.Len(t, redacted.Attributes, len(original.Attributes))
+
+	comp := redacted.ComponentSets[0].Components[0]
+	assert.Equal(t, "auth-host-component", comp.RuleID)
+	assert.Equal(t, map[string]string{"host": "REDACTED", "user": "REDACTED"}, comp.Match.Captures)
+
+	findings := []Finding{original.Clone()}
+	RedactSourceMetadata(findings, 100)
+	assert.Contains(t, findings[0].Attributes, sources.AttrResource)
+	assert.Contains(t, findings[0].Attributes, sources.AttrGitSHA)
+	assert.Contains(t, findings[0].Attributes, sources.AttrGitAuthorEmail)
+	assert.Len(t, findings[0].Attributes, len(original.Attributes))
 }
 
 //nolint:exhaustruct // Only the fields relevant to message reporting are set.
