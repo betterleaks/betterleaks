@@ -333,16 +333,30 @@ func TestUniqueTokenRegex(t *testing.T) {
 				".com?abc",
 				"(abc)", // command wrappers, e.g. Bash(export KEY=abc)
 				`Bash(curl -H \"X: abc\")`,
+				".com?abc&def",         // URL query
+				"https://key:abc@host", // URL user-info
+				"abc#note",             // trailing comment
+				"abc, d",               // list
+				"KEY,abc,prod",         // CSV
+				"abc|base64",           // shell pipe
+				"[abc]",                // TOML array
+				"{secret: abc}",        // flow map
+				"{{{abc}}}",
+				"<str>abc</str>", // element content
 			},
 			invalidStrings: []string{
 				"abcabc",
+				"abcabc&",
+				"abcd,",
 				"_abc_",
-				".com?abc&def", // potentially valid
 				"/*abc*/",
-				"<abc>",
-				"<str>abc</str>", // potentially valid
-				"{{{abc}}}",
-				"abc, d",
+				"<abc>", // placeholder
+				"abc>",
+				"abc/def",
+				"abc.def",
+				"abc%2F",
+				"abc:def",
+				"abc=",
 			},
 		},
 		// Note: these test cases do not necessarily prescribe the expected behavior of the function,
