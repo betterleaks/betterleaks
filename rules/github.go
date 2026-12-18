@@ -168,14 +168,19 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "github-refresh-token",
 	Confidence:   "high",
 	Description:  "Detected a GitHub Refresh Token, which could allow prolonged unauthorized access to GitHub services.",
-	Regex:        `ghr_[0-9a-zA-Z]{36}`,
+	Regex:        `(ghr_[0-9a-zA-Z]{76})(?:[^0-9a-zA-Z]|$)`,
 	Keywords:     []string{"ghr_"},
 	ValidateExpr: githubTokenExpr,
 	RevokeExpr:   githubRevokeExpr,
 	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `githubToken = "ghr_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"`, "ghr_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
-		rulebuilder.NoMatch("false positive 1", "ghr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+		rulebuilder.Match("assignment", `githubToken = "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k"`, "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k"),
+		rulebuilder.Match("trailing delimiter", "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k,", "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k"),
+		rulebuilder.Match("end of input", "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k", "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k"),
+		rulebuilder.NoMatch("low entropy", "ghr_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+		rulebuilder.NoMatch("36-char body", `githubToken = "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4"`),
+		rulebuilder.NoMatch("75-char body", `githubToken = "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7"`),
+		rulebuilder.NoMatch("77-char body", `githubToken = "ghr_aB3cD4eF5gH6iJ7kL8mN9pQ0rS1tU2vW3xY4zA5bC6dE7fG8hI9jK0lM1nP2qR3sT4uV5wX6yZ7k8"`),
 	},
 })
 
