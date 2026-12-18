@@ -3625,7 +3625,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "dropbox-short-lived-api-token.2"
 description = "Discovered a Dropbox short-lived API token (sl.u. format), posing a risk of temporary but potentially harmful data access and manipulation."
-regex = '''\b(sl\.u\.A[A-Za-z0-9_-]{999}[A-Za-z0-9_-]{0,1000})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sl\.u\.A[A-Za-z0-9_-]{999}[A-Za-z0-9_-]{0,1000})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sl.u.a"]
 validate = '''
