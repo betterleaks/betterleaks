@@ -660,6 +660,18 @@ func TestParseGitHeaderName(t *testing.T) {
 			Input:  `"a/dir/\"quotes\".txt" "b/dir/\"quotes\".txt"`,
 			Output: `dir/"quotes".txt`,
 		},
+		"matchingNamesQuotedTrailingBackslash": {
+			Input:  `"a/dir/file\\" "b/dir/file\\"`,
+			Output: `dir/file\`,
+		},
+		"matchingNamesQuotedMultipleBackslashes": {
+			Input:  `"a/dir/file\\\\" "b/dir/file\\\\"`,
+			Output: `dir/file\\`,
+		},
+		"matchingNamesQuotedEscapedBackslashAndQuote": {
+			Input:  `"a/dir/\\\"end\\" "b/dir/\\\"end\\"`,
+			Output: `dir/\"end\`,
+		},
 		"matchingNamesFirstQuoted": {
 			Input:  `"a/dir/file.txt" b/dir/file.txt`,
 			Output: "dir/file.txt",

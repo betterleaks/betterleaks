@@ -35,6 +35,20 @@ func TestBase85Decode(t *testing.T) {
 			Output: make([]byte, 8),
 			Err:    true,
 		},
+		"maxUint32": {
+			Input:  "|NsC0",
+			Output: []byte{0xFF, 0xFF, 0xFF, 0xFF},
+		},
+		"uint32OverflowByOne": {
+			Input:  "|NsC1",
+			Output: make([]byte, 4),
+			Err:    true,
+		},
+		"uint32OverflowMax": {
+			Input:  "~~~~~",
+			Output: make([]byte, 4),
+			Err:    true,
+		},
 	}
 
 	for name, test := range tests {

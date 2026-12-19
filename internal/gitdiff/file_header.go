@@ -471,8 +471,17 @@ func parseName(s string, term byte, dropPrefix int) (name string, n int, err err
 }
 
 func parseQuotedName(s string) (name string, n int, err error) {
+	escaped := false
 	for n = 1; n < len(s); n++ {
-		if s[n] == '"' && s[n-1] != '\\' {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if s[n] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[n] == '"' {
 			n++
 			break
 		}
