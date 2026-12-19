@@ -166,19 +166,6 @@ func parseConfigBool(value string) (bool, error) {
 	return n != 0, err
 }
 
-// isPartialClone reports whether a promisor remote may leave objects missing
-// from this repository. Detect it once while opening the repository; object
-// reads remain strictly local and never invoke Git.
-func isPartialClone(c *config.Config) bool {
-	for _, remote := range c.Raw.Section("remote").Subsections {
-		promisor, err := parseConfigBool(remote.Options.Get("promisor"))
-		if err == nil && promisor {
-			return true
-		}
-	}
-	return false
-}
-
 // v5 keeps only the last insteadOf value and chooses equal-length matches in
 // map iteration order. Recompute from the raw remote URLs with Git/v6's
 // multiple-value, longest-match, first-tie semantics. Empty prefixes and

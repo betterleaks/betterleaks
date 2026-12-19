@@ -125,7 +125,11 @@ func (r *repository) revisionBase(name string) (*gitobj.Commit, error) {
 	if len(name) == size*2 && gitobj.IsHash(name) {
 		// A full object ID is authoritative, including when it names a blob
 		// or missing object. A same-named branch must not substitute history.
-		return r.peelCommit(gitobj.NewHash(name))
+		c, err := r.peelCommit(gitobj.NewHash(name))
+		if errors.Is(err, gitobj.ErrObjectNotFound) {
+			return nil, gitobj.ErrObjectNotFound
+		}
+		return c, err
 	} else if len(name) > 0 && len(name) < size*2 {
 		// Validate the dangling nibble too. Truncating it before decoding
 		// treats names like z or abz as possible object IDs, causing needless

@@ -151,8 +151,28 @@ func (s *objectStorage) loadConfig() error {
 		return fmt.Errorf("unsupported Git object format %q", format)
 	}
 	s.cfg = c
-	s.partialClone = isPartialClone(c)
+	s.partialClone = hasPartialCloneConfig(c)
 	return nil
+}
+
+func hasPartialCloneConfig(c *config.Config) bool {
+	if c == nil || c.Raw == nil {
+		return false
+	}
+	if c.Raw.HasSection("extensions") && c.Raw.Section("extensions").Option("partialclone") != "" {
+		return true
+	}
+	if !c.Raw.HasSection("remote") {
+		return false
+	}
+	for _, remote := range c.Raw.Section("remote").Subsections {
+		if value := remote.Options.Get("promisor"); value != "" {
+			if enabled, err := parseConfigBool(value); err == nil && enabled {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Preserve the formats accepted by the v6 source. Silently ignoring a future
@@ -169,7 +189,7 @@ func checkExtensions(c *config.Config) error {
 	for _, option := range c.Raw.Section("extensions").Options {
 		name, value := strings.ToLower(option.Key), strings.ToLower(option.Value)
 		switch name {
-		case "noop":
+		case "noop", "partialclone":
 			continue
 		case "worktreeconfig":
 			if _, err := parseConfigBool(value); err == nil {
@@ -208,7 +228,7 @@ func (s *objectStorage) readLoose(id gitobj.Hash, cacheLeaf bool) (*storedObject
 		}
 		return obj, nil
 	}
-	return nil, gitobj.ErrObjectNotFound
+	return nil, missingObjectError{}
 }
 func (s *objectStorage) decodeLoose(f io.Reader, id gitobj.Hash) (*storedObject, error) {
 	z, err := zlib.NewReader(contextReader{s.ctx, f})

@@ -5,7 +5,6 @@ import (
 	"compress/zlib"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -19,14 +18,26 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
+// ErrPartialClone reports a missing Git object in a repository configured with
+// a promisor remote or partial clone filter. Local Git scans read only on-disk
+// objects and never fetch omitted objects from a remote.
+var ErrPartialClone = errors.New("partial clone is missing required Git objects")
+
+// missingObjectError marks a genuinely absent object lookup (as opposed to an
+// object type mismatch or bogus revision) while matching gitobj.ErrObjectNotFound.
+type missingObjectError struct{}
+
+func (missingObjectError) Error() string { return gitobj.ErrObjectNotFound.Error() }
+func (missingObjectError) Unwrap() error { return gitobj.ErrObjectNotFound }
+
 // objectStorage reads immutable repository objects through the scanner's
 // bounded caches and lazy indexes. It owns no writable Git storage and checks
 // the scan context before reads and during decompression.
 type objectStorage struct {
 	fs           readOnlyFS
 	cfg          *config.Config
-	partialClone bool
 	alternates   []readOnlyFS
+	partialClone bool
 	refsOnce     sync.Once
 	refs         map[gitobj.ReferenceName]*gitobj.Reference
 	refsErr      error
@@ -65,7 +76,7 @@ type binarySkipPolicy struct {
 func (s *objectStorage) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
 	o, err := s.read(id)
 	if err != nil {
-		return nil, s.missingBlobError(kind, err)
+		return nil, err
 	}
 	if kind != gitobj.AnyObject && o.Type() != kind {
 		return nil, gitobj.ErrObjectNotFound
@@ -80,19 +91,12 @@ func (s *objectStorage) EncodedObjectUncached(kind gitobj.ObjectType, id gitobj.
 	var noSkip binarySkipPolicy
 	o, err := s.readWithOptions(id, false, noSkip)
 	if err != nil {
-		return nil, s.missingBlobError(kind, err)
+		return nil, err
 	}
 	if kind != gitobj.AnyObject && o.Type() != kind {
 		return nil, gitobj.ErrObjectNotFound
 	}
 	return o, nil
-}
-
-func (s *objectStorage) missingBlobError(kind gitobj.ObjectType, err error) error {
-	if !s.partialClone || kind != gitobj.BlobObject || !errors.Is(err, gitobj.ErrObjectNotFound) {
-		return err
-	}
-	return fmt.Errorf("repository is a partial clone with unfetched blobs; run `git backfill` (Git 2.49+) or use a full clone: %w", err)
 }
 
 // ObjectType follows pack delta bases using only record headers. Revision
@@ -154,7 +158,7 @@ func (s *objectStorage) looseObjectType(id gitobj.Hash) (gitobj.ObjectType, erro
 		kind, err := looseObjectType(contextReader{s.ctx, f})
 		return kind, errors.Join(err, f.Close())
 	}
-	return gitobj.AnyObject, gitobj.ErrObjectNotFound
+	return gitobj.AnyObject, missingObjectError{}
 }
 
 func looseObjectType(r io.Reader) (gitobj.ObjectType, error) {

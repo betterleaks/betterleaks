@@ -312,6 +312,8 @@ func TestRepositoryExtensions(t *testing.T) {
 		{"0", "worktreeConfig = true", true}, {"1", "relativeWorktrees = true", true},
 		{"0", "worktreeConfig = 1", true}, {"0", "worktreeConfig = invalid", false},
 		{"0", "relativeWorktrees = true", false}, {"1", "unknown = true", false},
+		{"0", "partialClone = origin", true}, {"1", "partialClone = origin", true},
+		{"1", "partialClone = ", true},
 	} {
 		raw := fmt.Sprintf("[core]\nrepositoryFormatVersion = %s\n[extensions]\n%s\n", tc.version, tc.extensions)
 		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(raw), 0600))
@@ -323,6 +325,103 @@ func TestRepositoryExtensions(t *testing.T) {
 			require.Error(t, err, raw)
 		}
 	}
+}
+
+func TestPartialClone(t *testing.T) {
+	fileURL := func(path string) string {
+		slashed := filepath.ToSlash(path)
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		return "file://" + slashed
+	}
+	discard := func(_ sources.Fragment, err error) error { return err }
+
+	src := initRepo(t)
+	gitFixture(t, src, "config", "uploadpack.allowfilter", "true")
+	commitFile(t, src, "README.md", "readme\n", "init")
+	commitFile(t, src, "secret.txt", "TOKEN_HISTORICAL\n", "add secret")
+	gitFixture(t, src, "rm", "-q", "secret.txt")
+	gitFixture(t, src, "commit", "-qm", "remove secret")
+
+	t.Run("blob-none", func(t *testing.T) {
+		partial := filepath.Join(t.TempDir(), "partial")
+		gitFixture(t, src, "clone", "-q", "--filter=blob:none", fileURL(src), partial)
+
+		err := (&Source{RepoPath: partial}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, ErrPartialClone)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+
+		err = (&Source{RepoPath: partial, Include: []string{"unreachable-objects"}, Exclude: []string{"history"}}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, ErrPartialClone)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+
+		// Commits exist locally in a blobless clone, so commit-message scans succeed.
+		messages := collect(t, &Source{RepoPath: partial, Include: []string{"commit-messages"}, Exclude: []string{"history"}})
+		require.NotEmpty(t, messages)
+
+		// A nonexistent full SHA passed to Revision is not mislabeled as a partial-clone error.
+		err = (&Source{RepoPath: partial, Revision: strings.Repeat("0", 40)}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+		require.NotErrorIs(t, err, ErrPartialClone)
+
+		// A range whose blobs exist locally succeeds without fetching historical blobs.
+		gitFixture(t, partial, "config", "user.name", "Partial Test")
+		gitFixture(t, partial, "config", "user.email", "partial@example.test")
+		commitFile(t, partial, "local.txt", "TOKEN_LOCAL\n", "local commit")
+		local := textOccurrences(collect(t, &Source{RepoPath: partial, Revision: "HEAD~1..HEAD"}))
+		require.Equal(t, map[string]string{"TOKEN_LOCAL\n": "local.txt:1"}, local)
+
+		// Refetching keeps promisor config in place, yet full history scanning succeeds.
+		gitFixture(t, partial, "fetch", "-q", "--refetch", "--no-filter")
+		require.Equal(t, "true", gitFixture(t, partial, "config", "remote.origin.promisor"))
+		all := textOccurrences(collect(t, &Source{RepoPath: partial}))
+		require.Equal(t, "secret.txt:1", all["TOKEN_HISTORICAL\n"])
+		require.Equal(t, "local.txt:1", all["TOKEN_LOCAL\n"])
+	})
+
+	t.Run("tree-0", func(t *testing.T) {
+		partial := filepath.Join(t.TempDir(), "partial")
+		gitFixture(t, src, "clone", "-q", "--filter=tree:0", fileURL(src), partial)
+		err := (&Source{RepoPath: partial}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, ErrPartialClone)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+	})
+
+	t.Run("extensions-partialClone", func(t *testing.T) {
+		repo := initRepo(t)
+		commitFile(t, repo, "secret.txt", "TOKEN_EXT\n", "add")
+		blob := gitFixture(t, repo, "rev-parse", "HEAD:secret.txt")
+		gitFixture(t, repo, "config", "core.repositoryFormatVersion", "1")
+		gitFixture(t, repo, "config", "extensions.partialClone", "origin")
+
+		require.Equal(t, map[string]string{"TOKEN_EXT\n": "secret.txt:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+
+		require.NoError(t, os.Remove(filepath.Join(repo, ".git", "objects", blob[:2], blob[2:])))
+		err := (&Source{RepoPath: repo}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, ErrPartialClone)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+	})
+
+	t.Run("promisor-pack-marker", func(t *testing.T) {
+		partial := filepath.Join(t.TempDir(), "partial")
+		gitFixture(t, src, "clone", "-q", "--filter=blob:none", fileURL(src), partial)
+		require.NoError(t, os.Remove(filepath.Join(partial, ".git", "config")))
+		err := (&Source{RepoPath: partial}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, ErrPartialClone)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+	})
+
+	t.Run("non-partial-missing-object", func(t *testing.T) {
+		repo := initRepo(t)
+		commitFile(t, repo, "secret.txt", "TOKEN_MISSING\n", "add")
+		blob := gitFixture(t, repo, "rev-parse", "HEAD:secret.txt")
+		require.NoError(t, os.Remove(filepath.Join(repo, ".git", "objects", blob[:2], blob[2:])))
+
+		err := (&Source{RepoPath: repo}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+		require.NotErrorIs(t, err, ErrPartialClone)
+	})
 }
 
 func TestWorktreeConfigOverlay(t *testing.T) {

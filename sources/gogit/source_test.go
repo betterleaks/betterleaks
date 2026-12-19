@@ -247,41 +247,6 @@ func TestSource(t *testing.T) {
 	})
 }
 
-func TestPartialCloneMissingBlobHint(t *testing.T) {
-	origin := filepath.Join(t.TempDir(), "origin")
-	require.NoError(t, os.Mkdir(origin, 0700))
-	gitFixture(t, origin, "init", "-q", "-b", "main")
-	gitFixture(t, origin, "config", "user.name", "Partial Clone Test")
-	gitFixture(t, origin, "config", "user.email", "partial@example.test")
-	gitFixture(t, origin, "config", "uploadpack.allowfilter", "true")
-	require.NoError(t, os.WriteFile(filepath.Join(origin, "settings.py"), []byte("PARTIAL_CLONE_HISTORICAL_SECRET\n"), 0600))
-	gitFixture(t, origin, "add", "settings.py")
-	gitFixture(t, origin, "commit", "-qm", "add historical secret")
-	gitFixture(t, origin, "rm", "-q", "settings.py")
-	require.NoError(t, os.WriteFile(filepath.Join(origin, "README.md"), []byte("current content\n"), 0600))
-	gitFixture(t, origin, "add", "README.md")
-	gitFixture(t, origin, "commit", "-qm", "remove historical secret")
-
-	partial := filepath.Join(t.TempDir(), "partial")
-	gitFixture(t, origin, "clone", "-q", "--filter=blob:none", "file://"+origin, partial)
-	err := (&Source{RepoPath: partial, Workers: 1}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
-	require.ErrorContains(t, err, "repository is a partial clone with unfetched blobs")
-	require.ErrorContains(t, err, "git backfill")
-	require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
-
-	full := filepath.Join(t.TempDir(), "full")
-	gitFixture(t, origin, "clone", "-q", "file://"+origin, full)
-	var found bool
-	err = (&Source{RepoPath: full, Workers: 1}).Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
-		require.NoError(t, err)
-		found = found || strings.Contains(fragment.Raw, "PARTIAL_CLONE_HISTORICAL_SECRET")
-		return nil
-	})
-	require.NotContains(t, fmt.Sprint(err), "partial clone")
-	require.NoError(t, err)
-	require.True(t, found, "full clone should yield the historical secret")
-}
-
 func TestHistoricalPathNames(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture contains a literal backslash filename")
