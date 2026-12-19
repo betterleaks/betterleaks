@@ -471,7 +471,7 @@ func TestFindingSummaryCancellation(t *testing.T) {
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 				assert.Equal(t, tc.wantError, metadata.Error)
-				assert.Equal(t, 1, exitCode)
+				assert.Equal(t, 2, exitCode)
 				assert.Equal(t, summary.BytesInspected, metadata.BytesScanned)
 				assert.Equal(t, collector.Count(), len(findings), "incomplete scans retain emitted findings")
 			})

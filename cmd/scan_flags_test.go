@@ -136,6 +136,7 @@ func TestRootHelpKeepsScanFlagsCommandLocal(t *testing.T) {
 	})
 
 	require.Contains(t, output.String(), "Scanning Options:")
+	require.Contains(t, output.String(), "Exit codes: 0 = clean/ok, 1 = findings (or --exit-code), 2 = error/incomplete.")
 	require.Contains(t, output.String(), "-v, --validate")
 	require.Contains(t, output.String(), "-a, --analyze")
 	require.Contains(t, output.String(), "-V, --version")

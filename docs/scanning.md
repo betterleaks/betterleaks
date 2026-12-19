@@ -279,8 +279,8 @@ Use [`--status`](#provider-modes-and-v1-flag-migration) to filter by the
 outcome of a credential check.
 
 A completed scan exits `0` when no findings remain after filtering and `1`
-when it reports findings. In CI, use a distinct code such as `--exit-code=10`
-for findings. An incomplete scan still exits `1`, even if it reported findings.
+(or `--exit-code=N`) when it reports findings. Errors and incomplete scans
+exit `2`, even if findings were emitted before failure. See [Exit codes](#exit-codes).
 
 Use `--jsonl` to emit one versioned finding envelope per line, followed by a final scan
 metadata record. The final record is also emitted when no findings are found.
@@ -434,6 +434,36 @@ finalization; JSONL findings already written remain independently readable.
 
 `-s` / `--silent` hides terminal findings and the banner. The scan summary and
 explicit reports are still written. Use `--no-banner` to hide just the banner.
+
+---
+
+## Exit codes
+
+Betterleaks uses the same exit-code contract across every command:
+
+| Exit code | Meaning |
+| :---: | :--- |
+| `0` | Success: completed scan with no findings after filtering, or non-scan command completed (`redact`, `validate`, `analyze`, `revoke`, `config`, `fingerprint`, `version`, `--help`). |
+| `1` | Completed scan reported findings. Override with `--exit-code=N` (for example, `--exit-code=0` to treat findings as non-fatal). |
+| `2` | Error or incomplete scan: invalid flags or arguments, config or ignore-file error, missing target, incomplete scan (even if findings were emitted before failure or `--exit-code` was set), or command failure. |
+
+Because findings (`1`) and errors or incomplete scans (`2`) are distinct by
+default, CI scripts can handle them directly without parsing reports:
+
+```sh
+betterleaks git . --redact -o results.json
+case $? in
+  0) echo "clean" ;;
+  1) echo "leaks found"; exit 1 ;;
+  *) echo "scan failed or incomplete"; exit 2 ;;
+esac
+```
+
+If you override `--exit-code`, pick a value other than `2` so findings remain
+distinct from errors and incomplete scans. Non-scan commands such as `redact`
+(even when secrets were masked) and `validate` / `analyze` / `revoke` (even for
+`invalid`, `revoked`, `unknown`, or provider `error` outcomes) exit `0` when
+they complete and `2` on CLI, config, I/O, or cancellation errors.
 
 ---
 
@@ -2226,7 +2256,7 @@ file paths, line numbers, and available commit metadata.
 
 With terminal input, the command displays a waiting message and reads until
 end-of-file. Ctrl-C cancels both plain and `--git-diff` stdin scans, including
-when no input has arrived; canceled scans exit nonzero and reports are marked
+when no input has arrived; canceled scans exit `2` and reports are marked
 incomplete.
 
 ```sh

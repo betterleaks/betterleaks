@@ -96,6 +96,8 @@ printf '%s\n' "$BUILDKITE_TOKEN" | betterleaks revoke --rule buildkite-user-acce
 tail -f app.log | betterleaks redact --line-buffered
 ```
 
+**Exit codes:** `0` = clean / ok, `1` = completed scan with findings (override with `--exit-code`), `2` = error or incomplete scan. See [exit codes](docs/scanning.md#exit-codes) for details and CI examples.
+
 
 ### Go SDK
 

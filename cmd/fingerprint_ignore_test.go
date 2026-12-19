@@ -393,7 +393,7 @@ func TestIgnoreFileCLIAndEnv(t *testing.T) {
 		root.runtime.exit = func(code int) { exitCode = code }
 		root.SetArgs([]string{"fs", dir, "--config", configPath, "--no-banner", "--no-color", "--exit-code=0", "--output=-"})
 		require.NoError(t, root.Execute())
-		assert.Equal(t, 1, exitCode)
+		assert.Equal(t, 2, exitCode)
 		metadata, findings := decodeScanJSON(t, stdout.Bytes())
 		assert.Equal(t, "incomplete", string(metadata.State))
 		assert.Empty(t, findings)
@@ -615,7 +615,7 @@ func TestHMACFingerprintAndIgnoreCLI(t *testing.T) {
 			err := root.Execute()
 			if tc.err != "" {
 				require.NoError(t, err)
-				require.Equal(t, 1, exitCode)
+				require.Equal(t, 2, exitCode)
 				require.Contains(t, stderr.String(), tc.err)
 				require.NoFileExists(t, reportPath)
 				return
