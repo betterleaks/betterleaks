@@ -118,6 +118,24 @@ func TestS3ParseURL(t *testing.T) {
 			},
 		},
 		{
+			name: "generic ipv6 endpoint with port",
+			raw:  "http://[::1]:9000/mybucket/prefix",
+			want: s3Target{
+				Scheme: "http", Host: "[::1]:9000",
+				Bucket: "mybucket", Prefix: "prefix",
+				PathStyle: true, Endpoint: "[::1]:9000",
+			},
+		},
+		{
+			name: "generic ipv6 endpoint without port",
+			raw:  "https://[2001:db8::1]/mybucket/logs",
+			want: s3Target{
+				Scheme: "https", Host: "[2001:db8::1]",
+				Bucket: "mybucket", Prefix: "logs",
+				PathStyle: true, Endpoint: "[2001:db8::1]",
+			},
+		},
+		{
 			name: "bucket with dots virtual-hosted",
 			raw:  "https://bucket.with.dots.s3.amazonaws.com/",
 			want: s3Target{
@@ -148,6 +166,7 @@ func TestS3ParseURL(t *testing.T) {
 			},
 		},
 		{name: "empty s3 host", raw: "s3:///foo", expectErr: true},
+		{name: "empty http host with port", raw: "http://:9000/mybucket", expectErr: true},
 		{name: "path-style no bucket", raw: "https://s3.us-west-2.amazonaws.com/", expectErr: true},
 		{name: "generic no bucket", raw: "https://example.com/", expectErr: true},
 		{name: "bad scheme", raw: "ftp://host/bucket", expectErr: true},
@@ -660,4 +679,16 @@ func TestS3ReadAheadAndCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFragments_RegionProbeRespectsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	src := &Source{
+		URL:       "s3://nonexistent-bucket.invalid",
+		Anonymous: true,
+	}
+	err := src.Fragments(ctx, func(sources.Fragment, error) error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
 }

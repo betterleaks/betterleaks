@@ -103,6 +103,10 @@ type s3Creds struct {
 // targets without an explicit region) probes the bucket region. In enumerate
 // mode, region resolution is deferred to scan time on a per-bucket basis.
 func (s *Source) resolveConfig() error {
+	return s.resolveConfigContext(context.Background())
+}
+
+func (s *Source) resolveConfigContext(ctx context.Context) error {
 	if s.URL == "" {
 		return errors.New("target URL is required")
 	}
@@ -121,7 +125,7 @@ func (s *Source) resolveConfig() error {
 		target.Region = "us-east-1"
 		target.RequiresProbe = false
 	case target.RequiresProbe && target.IsAWS && target.Region == "":
-		region, err := s3ProbeAWSRegion(context.Background(), target.Bucket)
+		region, err := s3ProbeAWSRegion(ctx, target.Bucket)
 		if err != nil {
 			return fmt.Errorf("could not determine bucket region (pass --region): %w", err)
 		}
@@ -177,7 +181,7 @@ func (s *Source) resolveCreds() (s3Creds, error) {
 // the parsed URL.
 func (s *Source) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
 	if s.parsed.Bucket == "" && s.parsed.BucketGlob == "" {
-		if err := s.resolveConfig(); err != nil {
+		if err := s.resolveConfigContext(ctx); err != nil {
 			return err
 		}
 	}
@@ -499,9 +503,9 @@ func s3ParseURL(raw string) (s3Target, error) {
 	}
 
 	host := u.Host
-	hostOnly := host
-	if i := strings.IndexByte(hostOnly, ':'); i >= 0 {
-		hostOnly = hostOnly[:i]
+	hostOnly := u.Hostname()
+	if hostOnly == "" {
+		return s3Target{}, errors.New("S3 URL is missing host")
 	}
 	if s3IsGlob(hostOnly) {
 		return s3Target{}, errors.New("glob is not allowed in the hostname; use s3://<glob> or path-style https://endpoint/<glob>")
