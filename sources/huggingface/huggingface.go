@@ -399,7 +399,7 @@ func (s *Source) streamBuckets(ctx context.Context, namespace string, yield func
 	if namespace == "" {
 		namespace = "me"
 	}
-	u, err := s.apiURL("buckets/" + escapePathSegments(namespace))
+	u, err := s.apiURL("buckets/" + namespace)
 	if err != nil {
 		return err
 	}
@@ -713,7 +713,7 @@ func (s *Source) scanBucket(ctx context.Context, bucket huggingFaceBucket, yield
 }
 
 func (s *Source) streamBucketTree(ctx context.Context, bucket huggingFaceBucket, yield func(huggingFaceBucketEntry) error) error {
-	endpoint := "buckets/" + escapePathSegments(bucket.ID()) + "/tree"
+	endpoint := "buckets/" + bucket.ID() + "/tree"
 	u, err := s.apiURL(endpoint)
 	if err != nil {
 		return err
@@ -759,10 +759,7 @@ func (s *Source) scanBucketObject(ctx context.Context, bucket huggingFaceBucket,
 }
 
 func (s *Source) bucketObjectURL(bucket huggingFaceBucket, objectPath string) string {
-	u := *s.baseURL
-	u.Path = strings.TrimSuffix(u.Path, "/") + "/buckets/" + escapePathSegments(bucket.ID()) + "/resolve/" + escapePathSegments(strings.TrimPrefix(objectPath, "/"))
-	u.RawQuery = ""
-	return u.String()
+	return joinURLPath(s.baseURL, "buckets/"+bucket.ID()+"/resolve/"+strings.TrimPrefix(objectPath, "/")).String()
 }
 
 func (s *Source) bucketAttributes(bucket huggingFaceBucket, entry *huggingFaceBucketEntry, resource string) map[string]string {
@@ -838,7 +835,7 @@ func (s *Source) scanCommunity(ctx context.Context, repo huggingFaceRepo, yield 
 }
 
 func (s *Source) streamDiscussions(ctx context.Context, repo huggingFaceRepo, yield func(huggingFaceDiscussion) error) error {
-	u, err := s.apiURL(repo.Kind.apiPath() + "/" + escapePathSegments(repo.Slug()) + "/discussions")
+	u, err := s.apiURL(repo.Kind.apiPath() + "/" + repo.Slug() + "/discussions")
 	if err != nil {
 		return err
 	}
@@ -859,7 +856,7 @@ func (s *Source) streamDiscussions(ctx context.Context, repo huggingFaceRepo, yi
 }
 
 func (s *Source) getDiscussionDetails(ctx context.Context, repo huggingFaceRepo, num int) (huggingFaceDiscussionDetails, error) {
-	u, err := s.apiURL(repo.Kind.apiPath() + "/" + escapePathSegments(repo.Slug()) + "/discussions/" + strconv.Itoa(num))
+	u, err := s.apiURL(repo.Kind.apiPath() + "/" + repo.Slug() + "/discussions/" + strconv.Itoa(num))
 	if err != nil {
 		return huggingFaceDiscussionDetails{}, err
 	}
@@ -958,11 +955,23 @@ func (s *Source) apiURL(endpoint string) (*url.URL, error) {
 	if err := s.ensureClient(); err != nil {
 		return nil, err
 	}
-	endpoint = strings.TrimPrefix(endpoint, "/")
-	u := *s.baseURL
-	u.Path = strings.TrimSuffix(u.Path, "/") + "/api/" + endpoint
+	return joinURLPath(s.baseURL, "api/"+strings.TrimPrefix(endpoint, "/")), nil
+}
+
+func joinURLPath(base *url.URL, suffixPath string) *url.URL {
+	u := *base
+	parts := cleanPathSegments(suffixPath)
+	rawParts := make([]string, len(parts))
+	for i, part := range parts {
+		rawParts[i] = url.PathEscape(part)
+	}
+	basePath := strings.TrimSuffix(u.Path, "/")
+	baseRawPath := strings.TrimSuffix(u.EscapedPath(), "/")
+	u.Path = basePath + "/" + strings.Join(parts, "/")
+	u.RawPath = baseRawPath + "/" + strings.Join(rawParts, "/")
 	u.RawQuery = ""
-	return &u, nil
+	u.Fragment = ""
+	return &u
 }
 
 func (s *Source) acquireAPISlot(ctx context.Context) (func(), error) {
@@ -1059,18 +1068,80 @@ func (s *Source) paginateJSON(ctx context.Context, first *url.URL, consume func(
 }
 
 func parseLinkNext(value string) string {
-	for part := range strings.SplitSeq(value, ",") {
-		part = strings.TrimSpace(part)
-		if !strings.Contains(part, `rel="next"`) {
-			continue
+	s := value
+	for len(s) > 0 {
+		lt := strings.IndexByte(s, '<')
+		if lt < 0 {
+			return ""
 		}
-		left, _, ok := strings.Cut(part, ">")
-		if !ok {
-			continue
+		s = s[lt+1:]
+		gt := strings.IndexByte(s, '>')
+		if gt < 0 {
+			return ""
 		}
-		return strings.TrimPrefix(strings.TrimSpace(left), "<")
+		target := strings.TrimSpace(s[:gt])
+		s = s[gt+1:]
+
+		params, rest := splitLinkParams(s)
+		s = rest
+		if hasNextRel(params) {
+			return target
+		}
 	}
 	return ""
+}
+
+func splitLinkParams(s string) (params, rest string) {
+	return splitOutsideQuotes(s, ',')
+}
+
+func hasNextRel(params string) bool {
+	for len(params) > 0 {
+		var part string
+		part, params = splitOutsideQuotes(params, ';')
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "rel") {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = v[1 : len(v)-1]
+		}
+		for tok := range strings.FieldsSeq(v) {
+			if strings.EqualFold(tok, "next") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitOutsideQuotes(s string, sep byte) (left, right string) {
+	inQuotes := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch s[i] {
+		case '\\':
+			if inQuotes {
+				escaped = true
+			}
+		case '"':
+			inQuotes = !inQuotes
+		case sep:
+			if !inQuotes {
+				return s[:i], s[i+1:]
+			}
+		}
+	}
+	return s, ""
 }
 
 func snippet(body []byte) string {
@@ -1090,12 +1161,4 @@ func (s *Source) isExcluded(fullName string) bool {
 		}
 	}
 	return false
-}
-
-func escapePathSegments(value string) string {
-	parts := cleanPathSegments(value)
-	for i, part := range parts {
-		parts[i] = url.PathEscape(part)
-	}
-	return strings.Join(parts, "/")
 }

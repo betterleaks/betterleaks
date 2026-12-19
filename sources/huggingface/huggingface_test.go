@@ -641,4 +641,93 @@ func TestHuggingFace_scanMetadata(t *testing.T) {
 	})
 }
 
+func TestHuggingFaceBucketObjectAndAPIURL_NoDoubleEncoding(t *testing.T) {
+	src := &Source{baseURL: mustParseURL(t, "https://huggingface.co/")}
+	bucket := huggingFaceBucket{Owner: "acme", Name: "my logs"}
+
+	gotObj := src.bucketObjectURL(bucket, "sub dir/file #1%2.txt")
+	wantObj := "https://huggingface.co/buckets/acme/my%20logs/resolve/sub%20dir/file%20%231%252.txt"
+	if gotObj != wantObj {
+		t.Fatalf("bucketObjectURL() = %q, want %q", gotObj, wantObj)
+	}
+
+	// End-to-end check against httptest server for both bucket tree API and object download.
+	const wantTreePath = "/api/buckets/acme/my logs/tree"
+	const wantObjPath = "/buckets/acme/my logs/resolve/my dir/secret #1.txt"
+	var gotTreePath, gotObjPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case wantTreePath:
+			gotTreePath = r.URL.Path
+			_, _ = w.Write([]byte(`[{"type":"file","path":"my dir/secret #1.txt","size":12}]`))
+		case wantObjPath:
+			gotObjPath = r.URL.Path
+			_, _ = w.Write([]byte("hello secret"))
+		default:
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				gotTreePath = r.URL.Path
+			} else {
+				gotObjPath = r.URL.Path
+			}
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dlSrc := &Source{
+		baseURL:    mustParseURL(t, srv.URL+"/"),
+		httpClient: http.DefaultClient,
+	}
+	var gotBody string
+	err := dlSrc.scanBucket(context.Background(), bucket, func(f sources.Fragment, err error) error {
+		if err != nil {
+			return err
+		}
+		gotBody += f.Raw
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scanBucket failed (treePath=%q, objPath=%q): %v", gotTreePath, gotObjPath, err)
+	}
+	if gotBody != "hello secret" {
+		t.Fatalf("fragment raw = %q, want %q", gotBody, "hello secret")
+	}
+}
+
+func TestParseLinkNext_HandlesCommasAndRelTokens(t *testing.T) {
+	cases := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{
+			name:   "cursor containing comma",
+			header: `<https://huggingface.co/api/models?cursor=a,b>; rel="next"`,
+			want:   "https://huggingface.co/api/models?cursor=a,b",
+		},
+		{
+			name:   "prev and next with commas in query",
+			header: `<https://huggingface.co/api/models?cursor=1,2>; rel="prev", <https://huggingface.co/api/models?cursor=3,4>; rel="next"`,
+			want:   "https://huggingface.co/api/models?cursor=3,4",
+		},
+		{
+			name:   "comma inside quoted param before unquoted rel",
+			header: `<https://huggingface.co/api/models?cursor=5>; title="a, b"; rel=next`,
+			want:   "https://huggingface.co/api/models?cursor=5",
+		},
+		{
+			name:   "non-next rel ignored",
+			header: `<https://huggingface.co/api/models?cursor=6>; rel="prev"`,
+			want:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseLinkNext(tc.header); got != tc.want {
+				t.Fatalf("parseLinkNext(%q) = %q, want %q", tc.header, got, tc.want)
+			}
+		})
+	}
+}
+
 var _ sources.Source = (*Source)(nil)
