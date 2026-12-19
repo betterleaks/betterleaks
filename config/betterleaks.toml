@@ -5177,7 +5177,7 @@ components = [
 [[rules]]
 id = "github-app-token"
 description = "Identified a GitHub App Token, which may compromise GitHub application integrations and source code security."
-regex = '''(?:ghu|ghs)_[0-9a-zA-Z]{36}'''
+regex = '''(?:ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}|(?:ghu|ghs)_[0-9a-zA-Z]{36})'''
 confidence = "high"
 keywords = [
     "ghu_",
