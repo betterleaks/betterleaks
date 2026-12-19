@@ -151,6 +151,7 @@ func (s *objectStorage) loadConfig() error {
 		return fmt.Errorf("unsupported Git object format %q", format)
 	}
 	s.cfg = c
+	s.partialClone = isPartialClone(c)
 	return nil
 }
 

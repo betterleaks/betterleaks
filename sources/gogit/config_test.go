@@ -108,6 +108,24 @@ path = /must/not/be/read
 	require.Equal(t, []string{"wrong", "upper"}, cfg.Raw.Section("branch").Subsection("Topic").Options.GetAll("remote"))
 }
 
+func TestPartialCloneConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{name: "promisor remote", raw: "[remote \"origin\"]\npromisor = true\n", want: true},
+		{name: "promisor false", raw: "[remote \"origin\"]\npromisor = false\n", want: false},
+		{name: "ordinary repository", raw: "[remote \"origin\"]\nurl = https://example.test/repo.git\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseRepositoryConfig(tc.raw)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, isPartialClone(cfg))
+		})
+	}
+}
+
 func FuzzRepositoryConfig(f *testing.F) {
 	for _, raw := range []string{
 		"",
