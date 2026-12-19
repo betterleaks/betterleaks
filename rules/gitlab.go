@@ -9,13 +9,19 @@ import (
 // https://docs.gitlab.com/ee/security/tokens/index.html#token-prefixes
 
 const (
-	// gitlabUserExpr validates tokens against the /api/v4/user endpoint.
-	// Works for deploy tokens, CI/CD job tokens, runner auth tokens, etc.
-	gitlabUserExpr = `let r = http.get("https://gitlab.com/api/v4/user", {
-    "PRIVATE-TOKEN": finding["secret"]
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
+	// gitlabJobTokenExpr validates CI/CD job tokens with the one endpoint that
+	// identifies the job behind a token. A job token is valid only while its job
+	// runs. Other GitLab token types (deploy, pipeline trigger, runner
+	// registration and runner authentication tokens) cannot authenticate to a
+	// read-only REST endpoint, so their rules have no validation.
+	// https://docs.gitlab.com/api/jobs/#retrieve-a-job-by-job-token
+	gitlabJobTokenExpr = `let base_url = env.getOrDefault("GITLAB_BASE_URL", "https://gitlab.com");
+  let r = http.get(base_url + "/api/v4/job", {
+    "JOB-TOKEN": finding["secret"]
+  }); r.status == 200 && r.json?.id != nil ? {
+    "result": "valid",
+    "metadata": {"web_url": (r.json?.web_url ?? "")}
+  } : r.status == 401 ? {
     "result": "invalid",
     "reason": "Unauthorized"
   } : validate.unknown(r)`
@@ -75,16 +81,6 @@ let can_admin = intersects(grants, ["sudo", "admin_mode"]);
     "admin": can_admin
   })
 }`
-
-	// gitlabRunnerRegistrationExpr validates runner registration tokens via POST.
-	gitlabRunnerRegistrationExpr = `let r = http.post("https://gitlab.com/api/v4/runners/verify", {
-    "Content-Type": "application/x-www-form-urlencoded"
-  }, "token=" + finding["secret"]); r.status == 200 && !(r.body contains "token is missing") && !(r.body contains "403 Forbidden") ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)`
 )
 
 var _ = rulebuilder.Add(config.Rule{
@@ -93,7 +89,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description:  "Identified a GitLab CI/CD Job Token, potential access to projects and some APIs on behalf of a user while the CI job is running.",
 	Regex:        `glcbt-[0-9a-zA-Z]{1,5}_[0-9a-zA-Z_-]{20}`,
 	Keywords:     []string{"glcbt-"},
-	ValidateExpr: gitlabUserExpr,
+	ValidateExpr: gitlabJobTokenExpr,
 	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitlabToken = "glcbt-5fbbd_5fbbd6p84oe7ut4qrtte"`, "glcbt-5fbbd_5fbbd6p84oe7ut4qrtte"),
@@ -101,13 +97,12 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	Description:  "Identified a GitLab Deploy Token, risking access to repositories, packages and containers with write access.",
-	ID:           "gitlab-deploy-token",
-	Confidence:   "high",
-	Regex:        `gldt-[0-9a-zA-Z_\-]{20}`,
-	Keywords:     []string{"gldt-"},
-	ValidateExpr: gitlabUserExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	Description: "Identified a GitLab Deploy Token, risking access to repositories, packages and containers with write access.",
+	ID:          "gitlab-deploy-token",
+	Confidence:  "high",
+	Regex:       `gldt-[0-9a-zA-Z_\-]{20}`,
+	Keywords:    []string{"gldt-"},
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", `gitlab_api_token = "gldt-5fbbd6p84oe7ut4qrtte"`, "gldt-5fbbd6p84oe7ut4qrtte"),
 	},
@@ -249,13 +244,12 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "gitlab-ptt",
-	Confidence:   "high",
-	Description:  "Found a GitLab Pipeline Trigger Token, potentially compromising continuous integration workflows and project security.",
-	Regex:        `glptt-[0-9a-f]{40}`,
-	Keywords:     []string{"glptt-"},
-	ValidateExpr: gitlabUserExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	ID:          "gitlab-ptt",
+	Confidence:  "high",
+	Description: "Found a GitLab Pipeline Trigger Token, potentially compromising continuous integration workflows and project security.",
+	Regex:       `glptt-[0-9a-f]{40}`,
+	Keywords:    []string{"glptt-"},
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitlabToken = "glptt-1f7b169c846f218ab552fa82fbf86758bf5c97d2"`, "glptt-1f7b169c846f218ab552fa82fbf86758bf5c97d2"),
 		rulebuilder.NoMatch("false positive 1", "glptt-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
@@ -263,13 +257,12 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "gitlab-rrt",
-	Confidence:   "high",
-	Description:  "Discovered a GitLab Runner Registration Token, posing a risk to CI/CD pipeline integrity and unauthorized access.",
-	Regex:        `GR1348941[\w-]{20}`,
-	Keywords:     []string{"gr1348941"},
-	ValidateExpr: gitlabRunnerRegistrationExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	ID:          "gitlab-rrt",
+	Confidence:  "high",
+	Description: "Discovered a GitLab Runner Registration Token, posing a risk to CI/CD pipeline integrity and unauthorized access.",
+	Regex:       `GR1348941[\w-]{20}`,
+	Keywords:    []string{"gr1348941"},
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitlabToken = "GR13489415fbbd6p84oe7ut4qrtte"`, "GR13489415fbbd6p84oe7ut4qrtte"),
 		rulebuilder.NoMatch("false positive 1", "GR134894112312312312312312312"),
@@ -278,26 +271,24 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "gitlab-runner-authentication-token",
-	Confidence:   "high",
-	Description:  "Discovered a GitLab Runner Authentication Token, posing a risk to CI/CD pipeline integrity and unauthorized access.",
-	Regex:        `glrt-[0-9a-zA-Z_\-]{20}`,
-	Keywords:     []string{"glrt-"},
-	ValidateExpr: gitlabUserExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
+	ID:          "gitlab-runner-authentication-token",
+	Confidence:  "high",
+	Description: "Discovered a GitLab Runner Authentication Token, posing a risk to CI/CD pipeline integrity and unauthorized access.",
+	Regex:       `glrt-[0-9a-zA-Z_\-]{20}`,
+	Keywords:    []string{"glrt-"},
+	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitlabToken = "glrt-5fbbd6p84oe7ut4qrtte"`, "glrt-5fbbd6p84oe7ut4qrtte"),
 	},
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "gitlab-runner-authentication-token-routable",
-	Confidence:   "high",
-	Description:  "Discovered a GitLab Runner Authentication Token (Routable), posing a risk to CI/CD pipeline integrity and unauthorized access.",
-	Regex:        `\bglrt-t\d_[0-9a-zA-Z_\-]{27,300}\.[0-9a-z]{2}[0-9a-z]{7}\b`,
-	Keywords:     []string{"glrt-"},
-	ValidateExpr: gitlabUserExpr,
-	FilterExpr:   `entropy(finding["secret"]) <= 4.0`,
+	ID:          "gitlab-runner-authentication-token-routable",
+	Confidence:  "high",
+	Description: "Discovered a GitLab Runner Authentication Token (Routable), posing a risk to CI/CD pipeline integrity and unauthorized access.",
+	Regex:       `\bglrt-t\d_[0-9a-zA-Z_\-]{27,300}\.[0-9a-z]{2}[0-9a-z]{7}\b`,
+	Keywords:    []string{"glrt-"},
+	FilterExpr:  `entropy(finding["secret"]) <= 4.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gitlabToken = "glrt-t1_5fbbd6p84oe7ut4qrttebiwar77.5f5fbbd6p"`, "glrt-t1_5fbbd6p84oe7ut4qrttebiwar77.5f5fbbd6p"),
 		rulebuilder.NoMatch("false positive 1", "glrt-tx_xxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxx"),
