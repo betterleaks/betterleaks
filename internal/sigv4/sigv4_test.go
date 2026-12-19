@@ -86,3 +86,29 @@ func TestSign_deterministic(t *testing.T) {
 	assert.Equal(t, r1.Header.Get("Authorization"), r2.Header.Get("Authorization"))
 	assert.Contains(t, r1.Header.Get("Authorization"), "SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date")
 }
+
+func TestCanonicalQuery_sortsEncodedKeysAndValues(t *testing.T) {
+	// Raw ASCII order has '-' (0x2D) < '/' (0x2F), but SigV4 requires sorting
+	// by URI-encoded strings where '%' (0x25) < '-' (0x2D).
+	values := map[string][]string{
+		"a-b": {"1"},
+		"a/b": {"2"},
+		"k":   {"x-y", "x/y"},
+	}
+	got := canonicalQuery(values)
+	assert.Equal(t, "a%2Fb=2&a-b=1&k=x%2Fy&k=x-y", got)
+	// Caller slice must not be mutated in place.
+	assert.Equal(t, []string{"x-y", "x/y"}, values["k"])
+}
+
+func TestCanonicalHeaders_mergesCaseDuplicatesAndTrimsValues(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, "https://example.s3.us-east-1.amazonaws.com/", nil)
+	require.NoError(t, err)
+	// Bypass Header.Add canonicalization to reproduce mixed-case duplicate keys.
+	req.Header["X-Amz-Meta-A"] = []string{"  foo   bar  ", "  baz  "}
+	req.Header["x-amz-meta-a"] = []string{"  qux  "}
+
+	canonical, signed := canonicalHeaders(req)
+	assert.Equal(t, "host;x-amz-meta-a", signed)
+	assert.Equal(t, "host:example.s3.us-east-1.amazonaws.com\nx-amz-meta-a:foo bar,baz,qux\n", canonical)
+}

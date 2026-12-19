@@ -125,13 +125,19 @@ func SHA256Hex(data []byte) string {
 }
 
 func canonicalHeaders(req *http.Request) (canonical, signed string) {
-	type kv struct{ k, v string }
 	host := req.Host
 	if host == "" {
 		host = req.URL.Host
 	}
-	headers := []kv{{"host", host}}
-	for name, values := range req.Header {
+	grouped := map[string][]string{
+		"host": {strings.TrimSpace(collapseWhitespace(host))},
+	}
+	rawNames := make([]string, 0, len(req.Header))
+	for name := range req.Header {
+		rawNames = append(rawNames, name)
+	}
+	sort.Strings(rawNames)
+	for _, name := range rawNames {
 		lower := strings.ToLower(name)
 		if lower == "host" || lower == "authorization" {
 			continue
@@ -142,20 +148,26 @@ func canonicalHeaders(req *http.Request) (canonical, signed string) {
 		if !strings.HasPrefix(lower, "x-amz-") && !strings.HasPrefix(lower, "content-") {
 			continue
 		}
-		headers = append(headers, kv{lower, strings.Join(values, ",")})
+		for _, v := range req.Header[name] {
+			grouped[lower] = append(grouped[lower], strings.TrimSpace(collapseWhitespace(v)))
+		}
 	}
-	sort.Slice(headers, func(i, j int) bool { return headers[i].k < headers[j].k })
+	names := make([]string, 0, len(grouped))
+	for k := range grouped {
+		names = append(names, k)
+	}
+	sort.Strings(names)
 
 	var cb, sb strings.Builder
-	for i, h := range headers {
-		cb.WriteString(h.k)
+	for i, k := range names {
+		cb.WriteString(k)
 		cb.WriteByte(':')
-		cb.WriteString(strings.TrimSpace(collapseWhitespace(h.v)))
+		cb.WriteString(strings.Join(grouped[k], ","))
 		cb.WriteByte('\n')
 		if i > 0 {
 			sb.WriteByte(';')
 		}
-		sb.WriteString(h.k)
+		sb.WriteString(k)
 	}
 	return cb.String(), sb.String()
 }
@@ -184,23 +196,28 @@ func canonicalQuery(values map[string][]string) string {
 	if len(values) == 0 {
 		return ""
 	}
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	for i, k := range keys {
-		vs := values[k]
-		sort.Strings(vs)
-		for j, v := range vs {
-			if i > 0 || j > 0 {
-				b.WriteByte('&')
-			}
-			b.WriteString(URIEncode(k, true))
-			b.WriteByte('=')
-			b.WriteString(URIEncode(v, true))
+	type qp struct{ k, v string }
+	pairs := make([]qp, 0, len(values))
+	for k, vs := range values {
+		ek := URIEncode(k, true)
+		for _, v := range vs {
+			pairs = append(pairs, qp{k: ek, v: URIEncode(v, true)})
 		}
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k != pairs[j].k {
+			return pairs[i].k < pairs[j].k
+		}
+		return pairs[i].v < pairs[j].v
+	})
+	var b strings.Builder
+	for i, p := range pairs {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(p.k)
+		b.WriteByte('=')
+		b.WriteString(p.v)
 	}
 	return b.String()
 }
