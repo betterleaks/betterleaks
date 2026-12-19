@@ -165,3 +165,42 @@ func TestCLIExitCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIExitCode2Warning(t *testing.T) {
+	configPath := writeTestConfig(t, "[[rules]]\nid = 'test-secret'\nregex = 'SECRET_[A-Z]+'\n")
+
+	cleanDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(cleanDir, "clean.txt"), []byte("nothing here\n"), 0o600))
+
+	leakDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(leakDir, "leak.txt"), []byte("SECRET_FOUND\n"), 0o600))
+
+	for _, tc := range []struct {
+		name     string
+		dir      string
+		exitFlag string
+		wantCode int
+		wantWarn bool
+	}{
+		{name: "clean with exit-code=2 warns", dir: cleanDir, exitFlag: "--exit-code=2", wantCode: 0, wantWarn: true},
+		{name: "findings with exit-code=2 warns and exits 2", dir: leakDir, exitFlag: "--exit-code=2", wantCode: 2, wantWarn: true},
+		{name: "findings with exit-code=10 does not warn", dir: leakDir, exitFlag: "--exit-code=10", wantCode: 10, wantWarn: false},
+		{name: "findings with default exit-code does not warn", dir: leakDir, exitFlag: "", wantCode: 1, wantWarn: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"fs", tc.dir, "--config", configPath, "--no-banner", "--no-color", "--output=-"}
+			if tc.exitFlag != "" {
+				args = append(args, tc.exitFlag)
+			}
+			code, stdout, stderr := runCLIExitCode(t, "", args...)
+			require.Equal(t, tc.wantCode, code, "stderr=%q", stderr)
+			// Report output on stdout must remain valid JSON without log lines.
+			decodeScanJSON(t, []byte(stdout))
+			if tc.wantWarn {
+				require.Contains(t, stderr, "--exit-code=2 matches the exit code for errors and incomplete scans")
+			} else {
+				require.NotContains(t, stderr, "--exit-code=2")
+			}
+		})
+	}
+}

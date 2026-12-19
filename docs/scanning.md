@@ -460,7 +460,8 @@ esac
 ```
 
 If you override `--exit-code`, pick a value other than `2` so findings remain
-distinct from errors and incomplete scans. Non-scan commands such as `redact`
+distinct from errors and incomplete scans (Betterleaks logs a warning if
+`--exit-code=2` is set). Non-scan commands such as `redact`
 (even when secrets were masked) and `validate` / `analyze` / `revoke` (even for
 `invalid`, `revoked`, `unknown`, or provider `error` outcomes) exit `0` when
 they complete and `2` on CLI, config, I/O, or cancellation errors.

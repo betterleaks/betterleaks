@@ -217,6 +217,9 @@ func initConfig(runtime *commandRuntime, globals *GlobalFlags, flags *ScanFlags)
 		printBanner(runtime.stderr, globals.NoColor)
 		bannerPrinted = true
 	}
+	if flags.ExitCode == exitCodeError {
+		runtime.Logger().Warn("--exit-code=2 matches the exit code for errors and incomplete scans; omit --exit-code (default 1) or choose another value to keep them distinct")
+	}
 	runtime.Logger().Debug("using regex engine", "version", runtime.regexEngine().Version())
 	resolved, err := resolveConfig(runtime, globals.Config, "")
 	if err != nil {
