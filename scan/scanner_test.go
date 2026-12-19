@@ -1559,6 +1559,34 @@ func TestGenericCredentialURI(t *testing.T) {
 	assert.Equal(t, []string{"mongodb-connection-string"}, mongodbRules)
 }
 
+func TestJWTBase64URLHeaderDefaultConfig(t *testing.T) {
+	cfg, err := config.Default()
+	require.NoError(t, err)
+
+	tests := map[string]string{
+		"hyphen":     "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXl-fn5-In0.eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0.ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5",
+		"underscore": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXk_Pz8_In0.eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0.ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5",
+	}
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		t.Run(engine.Version(), func(t *testing.T) {
+			scanner := mustNew(t, cfg, WithRegexEngine(engine), WithWorkers(1))
+			for name, token := range tests {
+				t.Run(name, func(t *testing.T) {
+					detected := scanner.ScanString("token = \"" + token + "\"")
+					var findings []report.Finding
+					for _, finding := range detected {
+						if finding.RuleID == "jwt" {
+							findings = append(findings, finding)
+						}
+					}
+					require.Len(t, findings, 1)
+					assert.Equal(t, token, findings[0].Match.Value)
+				})
+			}
+		})
+	}
+}
+
 func TestComponentProximity(t *testing.T) {
 	tests := []struct {
 		name              string
