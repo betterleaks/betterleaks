@@ -117,41 +117,50 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 
+	maxRetries := max(t.MaxRetries, 0)
+	attemptReq := req
 	var lastResp *http.Response
 	var lastErr error
 
-	for attempt := 0; attempt <= t.MaxRetries; attempt++ {
-		resp, err := t.base().RoundTrip(req)
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		resp, err := t.base().RoundTrip(attemptReq)
 		lastResp, lastErr = resp, err
 		t.recordRateLimitHeaders(resp)
 
-		retry, wait := t.decider()(req, resp, err, t.now())
+		retry, wait := t.decider()(attemptReq, resp, err, t.now())
 		if !retry {
 			return resp, err
 		}
 
 		// Network errors only retry idempotent requests.
-		if err != nil && !isIdempotent(req.Method) {
+		if err != nil && !isIdempotent(attemptReq.Method) {
 			return resp, err
 		}
-		if attempt == t.MaxRetries {
+		if attempt == maxRetries {
 			return resp, err
+		}
+
+		// Rewind the request body before draining the response so an
+		// unrewindable request returns the intact response body.
+		var nextBody io.ReadCloser
+		hasNextBody := false
+		if req.GetBody != nil {
+			var bodyErr error
+			nextBody, bodyErr = req.GetBody()
+			if bodyErr != nil {
+				if resp != nil {
+					drainAndClose(resp)
+				}
+				return nil, bodyErr
+			}
+			hasNextBody = true
+		} else if req.Body != nil && req.Body != http.NoBody {
+			return lastResp, lastErr
 		}
 
 		// Ensure connections can be reused before retrying.
 		if resp != nil {
 			drainAndClose(resp)
-		}
-
-		// Rewind the request body for the next attempt.
-		if req.GetBody != nil {
-			var bodyErr error
-			req.Body, bodyErr = req.GetBody()
-			if bodyErr != nil {
-				return nil, bodyErr
-			}
-		} else if req.Body != nil {
-			return lastResp, lastErr
 		}
 
 		// Explicit waits (e.g. Retry-After/rate-limit reset) bypass jitter/backoff.
@@ -162,7 +171,16 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		if sleepErr := t.sleep(ctx, wait); sleepErr != nil {
+			if hasNextBody && nextBody != nil {
+				_ = nextBody.Close()
+			}
 			return nil, sleepErr
+		}
+
+		if hasNextBody {
+			cloned := *req
+			cloned.Body = nextBody
+			attemptReq = &cloned
 		}
 	}
 
@@ -255,9 +273,14 @@ func (t *RetryTransport) backoff(attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0
 	}
-	d := time.Second << attempt
-	if d <= 0 || d > t.MaxBackoff {
-		d = t.MaxBackoff
+	if t.MaxBackoff <= 0 {
+		return t.jitter()
+	}
+	d := t.MaxBackoff
+	if attempt < 34 {
+		if shifted := time.Second << attempt; shifted > 0 && shifted < d {
+			d = shifted
+		}
 	}
 	return d + t.jitter()
 }

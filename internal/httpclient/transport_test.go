@@ -1,10 +1,13 @@
 package httpclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -207,5 +210,88 @@ func TestRetryAfterForRetryableStatus(t *testing.T) {
 				t.Errorf("duration = %v, want ~%v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRetryTransport_NonRewindableBodyPreservesResponseBody(t *testing.T) {
+	const errPayload = "service temporarily unavailable details"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, errPayload)
+	}))
+	defer server.Close()
+
+	rt, sleeps := newTestTransport(http.DefaultTransport)
+	// Streaming body with GetBody == nil cannot be rewound for retry.
+	body := io.NopCloser(strings.NewReader("streamed payload"))
+	req, err := http.NewRequest(http.MethodPost, server.URL, body)
+	require.NoError(t, err)
+	req.GetBody = nil
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	gotBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.Equal(t, errPayload, string(gotBody))
+	require.EqualValues(t, 1, calls.Load())
+	require.Empty(t, sleeps.durations)
+}
+
+func TestRetryTransport_RewindDoesNotMutateCallerRequest(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if string(b) != "hello" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	rt, _ := newTestTransport(http.DefaultTransport)
+	req, err := http.NewRequest(http.MethodPost, server.URL, bytes.NewReader([]byte("hello")))
+	require.NoError(t, err)
+	origBody := req.Body
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.EqualValues(t, 2, calls.Load())
+	require.True(t, req.Body == origBody, "RoundTrip must not mutate req.Body in place")
+}
+
+func TestRetryTransport_NegativeMaxRetriesAndBackoffOverflow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	rt, _ := newTestTransport(http.DefaultTransport)
+	rt.MaxRetries = -1
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	require.NoError(t, err)
+
+	resp, err := rt.RoundTrip(req)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	// Large attempt counts must stay capped at MaxBackoff instead of wrapping
+	// int64 shift to a smaller positive duration (e.g., attempt=37).
+	for _, attempt := range []int{30, 34, 35, 37, 40, 63, 64, 100} {
+		require.Equal(t, rt.MaxBackoff, rt.backoff(attempt), "attempt=%d", attempt)
 	}
 }
