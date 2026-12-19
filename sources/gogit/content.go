@@ -545,7 +545,7 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool)
 		return "", true, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, w.store.missingBlobError(gitobj.BlobObject, err)
 	}
 	if obj.kind != gitobj.BlobObject {
 		return "", false, gitobj.ErrObjectNotFound

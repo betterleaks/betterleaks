@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -22,17 +23,18 @@ import (
 // bounded caches and lazy indexes. It owns no writable Git storage and checks
 // the scan context before reads and during decompression.
 type objectStorage struct {
-	fs         readOnlyFS
-	cfg        *config.Config
-	alternates []readOnlyFS
-	refsOnce   sync.Once
-	refs       map[gitobj.ReferenceName]*gitobj.Reference
-	refsErr    error
-	packedOnce sync.Once
-	packedRefs map[gitobj.ReferenceName]*gitobj.Reference
-	packedErr  error
-	objects    *objectCache
-	loads      [256]loadShard
+	fs           readOnlyFS
+	cfg          *config.Config
+	partialClone bool
+	alternates   []readOnlyFS
+	refsOnce     sync.Once
+	refs         map[gitobj.ReferenceName]*gitobj.Reference
+	refsErr      error
+	packedOnce   sync.Once
+	packedRefs   map[gitobj.ReferenceName]*gitobj.Reference
+	packedErr    error
+	objects      *objectCache
+	loads        [256]loadShard
 	// Cache decoded parents shared by the walk and its workers. Only commit
 	// bodies up to 4 KiB qualify, bounding their retained input cleanly even on
 	// 600k-commit monorepos.
@@ -63,7 +65,7 @@ type binarySkipPolicy struct {
 func (s *objectStorage) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
 	o, err := s.read(id)
 	if err != nil {
-		return nil, err
+		return nil, s.missingBlobError(kind, err)
 	}
 	if kind != gitobj.AnyObject && o.Type() != kind {
 		return nil, gitobj.ErrObjectNotFound
@@ -78,12 +80,19 @@ func (s *objectStorage) EncodedObjectUncached(kind gitobj.ObjectType, id gitobj.
 	var noSkip binarySkipPolicy
 	o, err := s.readWithOptions(id, false, noSkip)
 	if err != nil {
-		return nil, err
+		return nil, s.missingBlobError(kind, err)
 	}
 	if kind != gitobj.AnyObject && o.Type() != kind {
 		return nil, gitobj.ErrObjectNotFound
 	}
 	return o, nil
+}
+
+func (s *objectStorage) missingBlobError(kind gitobj.ObjectType, err error) error {
+	if !s.partialClone || kind != gitobj.BlobObject || !errors.Is(err, gitobj.ErrObjectNotFound) {
+		return err
+	}
+	return fmt.Errorf("repository is a partial clone with unfetched blobs; run `git backfill` (Git 2.49+) or use a full clone: %w", err)
 }
 
 // ObjectType follows pack delta bases using only record headers. Revision
