@@ -111,10 +111,10 @@ func readGitFile(path string) (string, error) {
 	return resolveFrom(filepath.Dir(path), strings.TrimSpace(target)), nil
 }
 
-// storeRoot returns the directory that must contain all Git storage. A linked
-// worktree's Git directory lives in its main repository; it is accepted when
-// that repository registered this worktree, which an unrelated directory
-// cannot forge.
+// storeRoot returns the directory that must contain all Git storage. Linked
+// worktrees and registered submodules can keep their Git directories outside
+// the scanned worktree; they are accepted only when their reciprocal Git
+// registration points back to the selected worktree.
 func (l layout) storeRoot() (string, error) {
 	root, err := filepath.EvalSymlinks(l.root)
 	if err != nil {
@@ -126,6 +126,9 @@ func (l layout) storeRoot() (string, error) {
 	}
 	if !inside {
 		main, ok := l.registeredWorktree()
+		if !ok {
+			main, ok = l.registeredSubmodule()
+		}
 		if !ok {
 			return "", fmt.Errorf("%w: %s", ErrExternalStore, l.gitDir)
 		}
@@ -154,6 +157,91 @@ func (l layout) registeredWorktree() (string, bool) {
 	}
 	main, err = filepath.EvalSymlinks(main)
 	return main, err == nil
+}
+
+// registeredSubmodule returns the containing repository's storage root only
+// when .gitmodules, the submodule Git directory, and core.worktree all agree.
+func (l layout) registeredSubmodule() (string, bool) {
+	root, err := filepath.EvalSymlinks(l.root)
+	if err != nil {
+		return "", false
+	}
+	super, err := discover(filepath.Dir(root))
+	if err != nil {
+		return "", false
+	}
+	superRoot, err := filepath.EvalSymlinks(super.root)
+	if err != nil {
+		return "", false
+	}
+	relativeRoot, err := filepath.Rel(superRoot, root)
+	if err != nil || relativeRoot == "." || relativeRoot == ".." || strings.HasPrefix(relativeRoot, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	sharedConfig, err := readLimited(storageFS(l.common), "config", 16<<20)
+	if err != nil {
+		return "", false
+	}
+	config, err := parseRepositoryConfig(sharedConfig)
+	if err != nil {
+		return "", false
+	}
+	worktree := config.Raw.Section("core").Option("worktree")
+	if enabled, err := parseConfigBool(config.Raw.Section("extensions").Option("worktreeconfig")); err == nil && enabled {
+		worktreeConfig, err := readLimited(storageFS(l.gitDir), "config.worktree", 16<<20)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", false
+		}
+		if err == nil {
+			overlay, err := parseRepositoryConfig(worktreeConfig)
+			if err != nil {
+				return "", false
+			}
+			core := overlay.Raw.Section("core")
+			// A present empty value overrides the shared setting too, and must
+			// not fall back to the shared path during the registration check.
+			if core.HasOption("worktree") {
+				worktree = core.Option("worktree")
+			}
+		}
+	}
+	if worktree == "" || !samePath(resolveFrom(l.gitDir, worktree), root) {
+		return "", false
+	}
+	moduleConfig, err := readLimited(storageFS(superRoot), ".gitmodules", 16<<20)
+	if err != nil {
+		return "", false
+	}
+	modules, err := decodeRepositoryConfig(moduleConfig)
+	if err != nil {
+		return "", false
+	}
+	storeRoot, err := super.storeRoot()
+	if err != nil {
+		return "", false
+	}
+	for _, module := range modules.Section("submodule").Subsections {
+		modulePath := filepath.Clean(filepath.FromSlash(module.Options.Get("path")))
+		if modulePath == "." || modulePath == ".." || filepath.IsAbs(modulePath) || strings.HasPrefix(modulePath, ".."+string(filepath.Separator)) || modulePath != relativeRoot {
+			continue
+		}
+		moduleName := filepath.Clean(filepath.FromSlash(module.Name))
+		if moduleName == "." || moduleName == ".." || filepath.IsAbs(moduleName) || strings.HasPrefix(moduleName, ".."+string(filepath.Separator)) {
+			continue
+		}
+		moduleDir := filepath.Join(super.gitDir, "modules", moduleName)
+		if !samePath(moduleDir, l.gitDir) {
+			continue
+		}
+		if inside, err := within(storeRoot, l.gitDir); err != nil || !inside {
+			continue
+		}
+		if inside, err := within(storeRoot, l.common); err != nil || !inside {
+			continue
+		}
+		return storeRoot, true
+	}
+	return "", false
 }
 
 // alternates lists the object directories Git would read, in Git's precedence
