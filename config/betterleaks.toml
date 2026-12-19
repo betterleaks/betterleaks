@@ -5039,7 +5039,10 @@ matchesAny(finding["secret"], [
   `(?i)^\{(?:SSHA(?:256|384|512)?|SHA(?:256|384|512)?|MD5|CRYPT|BCRYPT|PBKDF2)}`,
   `(?i)^SCRAM-SHA-(?:1|256|512)\$`,
   `(?i)^md5[0-9a-f]{32}$`,
-  `^\*[0-9A-F]{40}$`
+  `^\*[0-9A-F]{40}$`,
+  // Google Secret Manager references (Cloud Run --set-secrets / resource names).
+  `^(?:PGPASSWORD|[A-Z][A-Z0-9_]*_(?:PASSWORD|PASSWD|PWD)(?:_[A-Z0-9]+)*|(?:PASSWORD|PASSWD|PWD)_[A-Z0-9_]+):(?:latest|[0-9]+)$`,
+  `^projects/[A-Za-z0-9-]+/secrets/[A-Za-z0-9_-]+/versions/(?:latest|[0-9]+)$`
 ])
 // Do not let a CDATA capture backtrack across an earlier section's terminator.
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))

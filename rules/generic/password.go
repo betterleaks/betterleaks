@@ -213,7 +213,10 @@ matchesAny(finding["secret"], [
   ` + "`(?i)^\\{(?:SSHA(?:256|384|512)?|SHA(?:256|384|512)?|MD5|CRYPT|BCRYPT|PBKDF2)}`" + `,
   ` + "`(?i)^SCRAM-SHA-(?:1|256|512)\\$`" + `,
   ` + "`(?i)^md5[0-9a-f]{32}$`" + `,
-  ` + "`^\\*[0-9A-F]{40}$`" + `
+  ` + "`^\\*[0-9A-F]{40}$`" + `,
+  // Google Secret Manager references (Cloud Run --set-secrets / resource names).
+  ` + "`^(?:PGPASSWORD|[A-Z][A-Z0-9_]*_(?:PASSWORD|PASSWD|PWD)(?:_[A-Z0-9]+)*|(?:PASSWORD|PASSWD|PWD)_[A-Z0-9_]+):(?:latest|[0-9]+)$`" + `,
+  ` + "`^projects/[A-Za-z0-9-]+/secrets/[A-Za-z0-9_-]+/versions/(?:latest|[0-9]+)$`" + `
 ])
 // Do not let a CDATA capture backtrack across an earlier section's terminator.
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))
@@ -313,6 +316,19 @@ matchesAny(finding["secret"], [
 		rulebuilder.NoMatch("false positive 33", "Set `password: string` in the config."),
 		rulebuilder.NoMatch("false positive 34", "Set `password = process.env.PASSWORD` in the config."),
 		rulebuilder.NoMatch("false positive 35", "Set `password = undefined` in the config."),
+		rulebuilder.NoMatch("secret manager short latest reference", "DB_PASSWORD: DB_PASSWORD:latest"),
+		rulebuilder.NoMatch("secret manager short numeric version reference", "DB_PASSWORD: DB_PASSWORD:3"),
+		rulebuilder.NoMatch("secret manager PGPASSWORD reference", "PGPASSWORD: PGPASSWORD:latest"),
+		rulebuilder.NoMatch("secret manager prefixed PASSWORD reference", "PASSWORD: PASSWORD_PROD:12"),
+		rulebuilder.NoMatch("secret manager short reference with auth context", "username: alice\nDB_PASSWORD: DB_PASSWORD:latest"),
+		rulebuilder.NoMatch("secret manager full resource reference", "REDIS_PASSWORD: projects/my-project/secrets/REDIS_PASSWORD/versions/3"),
+		rulebuilder.NoMatch("secret manager numeric project latest reference", `REDIS_PASSWORD: "projects/123456789012/secrets/redis-password/versions/latest"`),
+		rulebuilder.Match("password literal with latest suffix", "password: hunter2:latest", "hunter2:latest"),
+		rulebuilder.Match("lowercase password name with version suffix", "password: my_password:1", "my_password:1"),
+		rulebuilder.Match("password with non-version secret manager path suffix", "password: projects/my-project/secrets/REDIS_PASSWORD/versions/latest-secret", "projects/my-project/secrets/REDIS_PASSWORD/versions/latest-secret"),
+		rulebuilder.Match("password with trailing slash after secret manager version", "password: projects/my-project/secrets/REDIS_PASSWORD/versions/3/extra", "projects/my-project/secrets/REDIS_PASSWORD/versions/3/extra"),
+		rulebuilder.Match("password with non-numeric short version suffix", "DB_PASSWORD: DB_PASSWORD:v1", "DB_PASSWORD:v1"),
+		rulebuilder.Match("password with trailing punctuation after secret manager ref", "DB_PASSWORD: DB_PASSWORD:latest!", "DB_PASSWORD:latest!"),
 	}
 	return r
 }
