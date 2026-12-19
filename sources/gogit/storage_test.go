@@ -365,6 +365,11 @@ func TestPartialClone(t *testing.T) {
 		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
 		require.NotErrorIs(t, err, ErrPartialClone)
 
+		// A nonexistent full SHA passed to Commits is not mislabeled as a partial-clone error.
+		err = (&Source{RepoPath: partial, Commits: []string{strings.Repeat("0", 40)}}).Fragments(t.Context(), discard)
+		require.ErrorIs(t, err, gitobj.ErrObjectNotFound)
+		require.NotErrorIs(t, err, ErrPartialClone)
+
 		// A range whose blobs exist locally succeeds without fetching historical blobs.
 		gitFixture(t, partial, "config", "user.name", "Partial Test")
 		gitFixture(t, partial, "config", "user.email", "partial@example.test")
