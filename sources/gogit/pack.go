@@ -54,6 +54,7 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 		path string
 	}
 	var candidates []packCandidate
+	hashLen := gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size() * 2
 	for _, root := range roots {
 		entries, err := root.ReadDir("objects/pack")
 		if errors.Is(err, os.ErrNotExist) {
@@ -67,11 +68,18 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 				return err
 			}
 			name := entry.Name()
+			if strings.HasPrefix(name, "pack-") && strings.HasSuffix(name, ".promisor") {
+				hex := strings.TrimSuffix(strings.TrimPrefix(name, "pack-"), ".promisor")
+				if gitobj.IsHash(hex) && len(hex) == hashLen {
+					s.partialClone = true
+				}
+				continue
+			}
 			if !strings.HasPrefix(name, "pack-") || !strings.HasSuffix(name, ".idx") {
 				continue
 			}
 			hex := strings.TrimSuffix(strings.TrimPrefix(name, "pack-"), ".idx")
-			if !gitobj.IsHash(hex) || len(hex) != gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size()*2 {
+			if !gitobj.IsHash(hex) || len(hex) != hashLen {
 				return errors.New("invalid pack filename")
 			}
 			candidates = append(candidates, packCandidate{fs: root, hex: hex, path: "objects/pack/pack-" + hex})

@@ -519,3 +519,56 @@ func TestGitJobsPropagatesToSourceWorkers(t *testing.T) {
 		require.NoError(t, src.Validate())
 	}
 }
+
+func TestGitPartialClone(t *testing.T) {
+	src := t.TempDir()
+	gitCmdT(t, src, "init", "-q", "-b", "main")
+	gitCmdT(t, src, "config", "user.name", "Partial Test")
+	gitCmdT(t, src, "config", "user.email", "partial@example.test")
+	gitCmdT(t, src, "config", "uploadpack.allowfilter", "true")
+	require.NoError(t, os.WriteFile(filepath.Join(src, "README.md"), []byte("readme\n"), 0600))
+	gitCmdT(t, src, "add", ".")
+	gitCmdT(t, src, "commit", "-qm", "init")
+	require.NoError(t, os.WriteFile(filepath.Join(src, "settings.py"), []byte("SECRET_HISTORY\n"), 0600))
+	gitCmdT(t, src, "add", ".")
+	gitCmdT(t, src, "commit", "-qm", "add secret")
+	gitCmdT(t, src, "rm", "-q", "settings.py")
+	gitCmdT(t, src, "commit", "-qm", "remove secret")
+
+	slashed := filepath.ToSlash(src)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	partial := filepath.Join(t.TempDir(), "partial")
+	gitCmdT(t, src, "clone", "-q", "--filter=blob:none", "file://"+slashed, partial)
+
+	configPath := writeTestConfig(t, "[[rules]]\nid='history-secret'\nregex='SECRET_[A-Z]+'\n")
+
+	root, stdout := newTestCLI(t)
+	var stderr bytes.Buffer
+	code := -1
+	root.runtime.stderr, root.runtime.exit = &stderr, func(n int) { code = n }
+	root.SetArgs([]string{"git", partial, "--config", configPath, "--no-banner", "--no-color", "--exit-code=10", "--output=-"})
+	require.NoError(t, root.Execute())
+	metadata, findings := decodeScanJSON(t, stdout.Bytes())
+	require.Equal(t, report.ScanStateIncomplete, metadata.State)
+	require.Empty(t, findings)
+	require.Equal(t, 1, code)
+	require.Contains(t, stderr.String(), "partial clone is missing required Git objects")
+	require.Contains(t, stderr.String(), "git fetch --refetch --no-filter")
+	require.Contains(t, stderr.String(), "git backfill --all")
+
+	// Refetching missing objects lets the scan complete and exit with --exit-code.
+	gitCmdT(t, partial, "fetch", "-q", "--refetch", "--no-filter")
+	root, stdout = newTestCLI(t)
+	stderr.Reset()
+	code = -1
+	root.runtime.stderr, root.runtime.exit = &stderr, func(n int) { code = n }
+	root.SetArgs([]string{"git", partial, "--config", configPath, "--no-banner", "--no-color", "--exit-code=10", "--output=-"})
+	require.NoError(t, root.Execute())
+	metadata, findings = decodeScanJSON(t, stdout.Bytes())
+	require.Equal(t, report.ScanStateComplete, metadata.State)
+	require.Len(t, findings, 1)
+	require.Equal(t, "SECRET_HISTORY", findings[0].Match.Value)
+	require.Equal(t, 10, code)
+}

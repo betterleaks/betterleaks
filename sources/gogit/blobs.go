@@ -118,7 +118,7 @@ func reachableObjects(ctx context.Context, r *repository, ids []gitobj.Hash) ([]
 	add := func(id gitobj.Hash, kind gitobj.ObjectType) error {
 		i, found := slices.BinarySearchFunc(ids, id, func(a, b gitobj.Hash) int { return a.Compare(b.Bytes()) })
 		if !found {
-			return fmt.Errorf("reachable object %s is missing from object inventory", id)
+			return fmt.Errorf("reachable object %s is missing from object inventory: %w", id, missingObjectError{})
 		}
 		if reached[i] != 0 {
 			return nil

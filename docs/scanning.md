@@ -954,7 +954,9 @@ and occasionally change findings between runs.
 Local SHA-1 and SHA-256 repositories work in the same binary, without build
 tags. Reftable repositories and partial clones missing required objects are
 not supported; these produce incomplete scans rather than fetching missing
-objects. Config files are limited to 16 MiB, individual refs to 1 MiB, and
+objects. To scan a partial clone's full history, fetch the missing objects
+first (`git fetch --refetch --no-filter` or `git backfill --all`) or clone
+without `--filter`. Config files are limited to 16 MiB, individual refs to 1 MiB, and
 ref directory nesting to 128 levels. Alternate traversal allows at most 4,096
 distinct object directories, including the primary store. Exceeding these
 bounds is an error.
