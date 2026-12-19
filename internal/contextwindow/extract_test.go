@@ -1,6 +1,7 @@
 package contextwindow
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -274,4 +275,50 @@ L19|tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt
 			}
 		})
 	}
+}
+
+func TestExtractContextOverflowAndInvalidBounds(t *testing.T) {
+	raw := "line0\nabcSECRETxyz\nline2"
+	matchStart := strings.Index(raw, "SECRET")
+	matchEnd := matchStart + len("SECRET")
+	matchIdx := []int{matchStart, matchEnd}
+
+	t.Run("ColsModeMaxIntOverflow", func(t *testing.T) {
+		spec, err := Parse("9223372036854775807C")
+		if err != nil {
+			// On 32-bit platforms fall back to MaxInt.
+			spec = Spec{Mode: ModeCols, ColsBefore: math.MaxInt, ColsAfter: math.MaxInt}
+		}
+		if got := Extract(raw, matchIdx, spec); got != raw {
+			t.Fatalf("Extract() = %q, want %q", got, raw)
+		}
+	})
+
+	t.Run("BoxModeMaxIntOverflow", func(t *testing.T) {
+		spec := Spec{
+			Mode:        ModeBox,
+			LinesBefore: 1,
+			LinesAfter:  1,
+			ColsBefore:  math.MaxInt,
+			ColsAfter:   math.MaxInt,
+		}
+		if got := Extract(raw, matchIdx, spec); got != raw {
+			t.Fatalf("Extract() = %q, want %q", got, raw)
+		}
+	})
+
+	t.Run("InvalidMatchIndex", func(t *testing.T) {
+		spec := Spec{Mode: ModeCols, ColsBefore: 2, ColsAfter: 2}
+		for _, idx := range [][]int{
+			nil,
+			{1},
+			{-1, 5},
+			{10, 5},
+			{0, len(raw) + 1},
+		} {
+			if got := Extract(raw, idx, spec); got != "" {
+				t.Fatalf("Extract(idx=%v) = %q, want empty", idx, got)
+			}
+		}
+	})
 }

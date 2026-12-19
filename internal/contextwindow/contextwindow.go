@@ -116,24 +116,47 @@ func applyDirection(target *direction, marker string, amount int) {
 
 // Extract returns the context selected by spec around matchIndex in raw.
 func Extract(raw string, matchIndex []int, spec Spec) string {
-	if spec.IsZero() || len(raw) == 0 {
+	if spec.IsZero() || len(raw) == 0 || len(matchIndex) < 2 {
+		return ""
+	}
+	matchStart, matchEnd := matchIndex[0], matchIndex[1]
+	if matchStart < 0 || matchEnd < matchStart || matchEnd > len(raw) {
 		return ""
 	}
 
 	switch spec.Mode {
 	case ModeCols:
-		start := max(matchIndex[0]-spec.ColsBefore, 0)
-		end := min(matchIndex[1]+spec.ColsAfter, len(raw))
+		start := subSatZero(matchStart, spec.ColsBefore)
+		end := addSatLimit(matchEnd, spec.ColsAfter, len(raw))
 		return raw[start:end]
 	case ModeBox:
-		return extractBox(raw, matchIndex, spec)
+		return extractBox(raw, matchStart, matchEnd, spec)
 	default:
 		return ""
 	}
 }
 
-func extractBox(raw string, matchIndex []int, spec Spec) string {
-	matchStart, matchEnd := matchIndex[0], matchIndex[1]
+func subSatZero(base, delta int) int {
+	if delta <= 0 {
+		return base
+	}
+	if delta >= base {
+		return 0
+	}
+	return base - delta
+}
+
+func addSatLimit(base, delta, limit int) int {
+	if delta <= 0 {
+		return min(base, limit)
+	}
+	if base >= limit || delta >= limit-base {
+		return limit
+	}
+	return base + delta
+}
+
+func extractBox(raw string, matchStart, matchEnd int, spec Spec) string {
 
 	lineStart := strings.LastIndexByte(raw[:matchStart], '\n') + 1
 	lineEnd := strings.IndexByte(raw[matchEnd:], '\n')
@@ -165,8 +188,7 @@ func extractBox(raw string, matchIndex []int, spec Spec) string {
 	if !strings.ContainsRune(raw[matchStart:matchEnd], '\n') && (spec.ColsBefore > 0 || spec.ColsAfter > 0) {
 		matchColumn := matchStart - lineStart
 		matchLength := matchEnd - matchStart
-		clipStart := max(matchColumn-spec.ColsBefore, 0)
-		clipEnd := matchColumn + matchLength + spec.ColsAfter
+		clipStart := subSatZero(matchColumn, spec.ColsBefore)
 
 		lines := strings.Split(extracted, "\n")
 		for i, line := range lines {
@@ -174,7 +196,11 @@ func extractBox(raw string, matchIndex []int, spec Spec) string {
 			if len(line) <= lineStart {
 				lineStart = 0
 			}
-			lines[i] = line[lineStart:min(clipEnd, len(line))]
+			lineEnd := addSatLimit(matchColumn+matchLength, spec.ColsAfter, len(line))
+			if lineEnd < lineStart {
+				lineEnd = lineStart
+			}
+			lines[i] = line[lineStart:lineEnd]
 		}
 		extracted = strings.Join(lines, "\n")
 	}
