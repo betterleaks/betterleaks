@@ -553,10 +553,11 @@ func TestGitPartialClone(t *testing.T) {
 	require.Equal(t, report.ScanStateIncomplete, metadata.State)
 	require.Empty(t, findings)
 	require.Contains(t, stderr.String(), "partial clone is missing required Git objects")
-	require.Contains(t, stderr.String(), "git fetch --refetch --no-filter")
-	require.Contains(t, stderr.String(), "git backfill --all")
+	require.Contains(t, stderr.String(), "git backfill --all on Git 2.54+")
+	require.Contains(t, stderr.String(), "git fetch && git fetch --refetch --no-filter")
 
 	// Refetching missing objects lets the scan complete and report findings.
+	gitCmdT(t, partial, "fetch", "-q")
 	gitCmdT(t, partial, "fetch", "-q", "--refetch", "--no-filter")
 	root, stdout = newTestCLI(t)
 	stderr.Reset()

@@ -106,7 +106,7 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 	if errors.Is(err, gogit.ErrExternalStore) {
 		runtime.Logger().Error("failed to scan Git repository; pass --allow-external-objects to read storage outside it", "error", err)
 	} else if errors.Is(err, gogit.ErrPartialClone) {
-		runtime.Logger().Error("failed to scan Git repository; fetch missing objects (for example, git fetch --refetch --no-filter or git backfill --all) or clone without --filter", "error", err)
+		runtime.Logger().Error("failed to scan Git repository; fetch missing objects (for example, git backfill --all on Git 2.54+, or git fetch && git fetch --refetch --no-filter) or clone without --filter", "error", err)
 	} else if err != nil {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}
