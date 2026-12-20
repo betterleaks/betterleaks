@@ -17,6 +17,7 @@ func TestRedactDiagnostics(t *testing.T) {
 		`Get "https://example.com/file?token=query-secret": failed`,
 		`parse "https://user:pa'ssword@example.com/%zz?token=query-secret": invalid escape`,
 		`hf://user:password@buckets/owner/bucket?token=query-secret#fragment-secret`,
+		`invalid proxy address "socks5://user:password@proxy.example:1080": invalid URL escape`,
 	} {
 		got := Redact(text)
 		for _, secret := range []string{"password", "pa'ssword", "query-secret", "fragment-secret", "access_token="} {

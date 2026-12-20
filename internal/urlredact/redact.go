@@ -31,7 +31,7 @@ func PublicString(raw string) string {
 }
 
 var urlsOnce = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`(?i)\b(?:https?|s3|hf)://[^\s<>]+`)
+	return regexp.MustCompile(`(?i)\b(?:https?|socks5h?|s3|hf)://[^\s<>]+`)
 })
 
 // Redact removes userinfo, queries, and fragments from URLs in diagnostic text.

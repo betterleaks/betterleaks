@@ -406,6 +406,14 @@ or cancellation, the byte count reflects work completed so far and already
 emitted findings remain in the report. Raw command
 arguments are not included.
 
+An incomplete scan also records `error`, the message that ended it, and
+`error_reason`: `partial_clone` when a partial Git clone lacks required objects,
+`cancelled` when the scan was interrupted, or `error` for any other failure.
+Cancellation takes precedence over other errors. A scan that hit several errors
+lists them, up to 4 KiB of text. URLs in `error` omit credentials, query strings,
+and fragments; other text is not covered by `--redact`. Complete scans omit both
+fields.
+
 JSON Schema definitions are available for [one finding](schemas/finding.schema.json)
 and [a JSON scan report](schemas/findings.schema.json), using
 [Draft 2020-12](https://json-schema.org/draft/2020-12). For CLI JSONL, validate each

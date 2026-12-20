@@ -19,7 +19,14 @@ type multipleErrors struct {
 	errs []error
 }
 
-func (e *multipleErrors) Error() string   { return e.msg }
+func (e *multipleErrors) Error() string {
+	var message strings.Builder
+	message.WriteString(e.msg)
+	for _, err := range e.errs {
+		fmt.Fprintf(&message, "\n%s", err)
+	}
+	return message.String()
+}
 func (e *multipleErrors) Unwrap() []error { return e.errs }
 
 type DirectoryCmd struct {

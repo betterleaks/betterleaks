@@ -19,12 +19,14 @@ import (
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/urlredact"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	regexpre2 "github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/gogit"
 	"github.com/betterleaks/betterleaks/v2/sources/prefilter"
 	"github.com/betterleaks/betterleaks/v2/version"
 	"golang.org/x/term"
@@ -615,13 +617,43 @@ func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	}
 }
 
-func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
+// maxScanErrorBytes bounds scan.error: some sources join one error per skipped file.
+const maxScanErrorBytes = 4096
+
+// scanErrorDetails returns the report message and reason for an incomplete scan.
+// Only runtimeErr means the run was interrupted: scans also cancel their own
+// internal contexts when they fail.
+func scanErrorDetails(scanErr, runtimeErr error) (string, report.ScanErrorReason) {
+	err := scanErr
 	if err == nil {
-		err = runtime.Err()
+		err = runtimeErr
+	} else if runtimeErr != nil && !errors.Is(err, runtimeErr) {
+		err = errors.Join(err, runtimeErr)
 	}
-	findings.scan.State = report.ScanStateIncomplete
-	if err == nil {
-		findings.scan.State = report.ScanStateComplete
+	reason := report.ScanErrorReasonError
+	switch {
+	case errors.Is(runtimeErr, context.Canceled):
+		reason = report.ScanErrorReasonCancelled
+	case errors.Is(err, gogit.ErrPartialClone):
+		reason = report.ScanErrorReasonPartialClone
+	}
+	message := urlredact.Error(err).Error()
+	if len(message) > maxScanErrorBytes {
+		const marker = "... (truncated)"
+		message = strings.ToValidUTF8(message[:maxScanErrorBytes-len(marker)], "") + marker
+	}
+	return message, reason
+}
+
+func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
+	findings.scan.State = report.ScanStateComplete
+	runtimeErr := runtime.Err()
+	if err != nil || runtimeErr != nil {
+		findings.scan.State = report.ScanStateIncomplete
+		findings.scan.Error, findings.scan.ErrorReason = scanErrorDetails(err, runtimeErr)
+		if err == nil {
+			err = runtimeErr
+		}
 	}
 	findings.scan.BytesScanned = summary.BytesInspected
 	// Resolve cancellation before finalization so interrupted reports cannot be

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
+	"github.com/betterleaks/betterleaks/v2/sources/gogit"
 	"github.com/betterleaks/betterleaks/v2/version"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -436,12 +438,22 @@ func TestFindingSummaryCancellation(t *testing.T) {
 	diagnosticsManager = &DiagnosticsManager{}
 	t.Cleanup(func() { diagnosticsManager = previousDiagnostics })
 	for _, tc := range []struct {
-		name     string
-		scanErr  error
-		canceled bool
+		name, wantError string
+		scanErr         error
+		canceled        bool
+		redact          redactFlag
+		wantReason      report.ScanErrorReason
 	}{
-		{"cancellation error", context.Canceled, false},
-		{"canceled context", nil, true},
+		{"internal cancellation after a failure", "disk full\ncontext canceled", errors.Join(errors.New("disk full"), context.Canceled), false, 0, report.ScanErrorReasonError},
+		{"cancellation error", "context canceled", context.Canceled, true, 0, report.ScanErrorReasonCancelled},
+		{"long error", strings.Repeat("a", 4080) + "... (truncated)", errors.New(strings.Repeat("a", 4080) + strings.Repeat("é", 20)), false, 0, report.ScanErrorReasonError},
+		{"canceled context", "context canceled", nil, true, 0, report.ScanErrorReasonCancelled},
+		{"cancellation takes precedence", "partial clone is missing required Git objects\ncontext canceled", gogit.ErrPartialClone, true, 0, report.ScanErrorReasonCancelled},
+		{
+			"sanitized URL with redact", `Get "https://example.test/file": matched-secret-value`,
+			&url.Error{Op: "Get", URL: "https://user:password@example.test/file?token=query-secret#fragment-secret", Err: errors.New("matched-secret-value")},
+			false, 100, report.ScanErrorReasonError,
+		},
 	} {
 		for _, jsonl := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/jsonl=%t", tc.name, jsonl), func(t *testing.T) {
@@ -454,7 +466,7 @@ func TestFindingSummaryCancellation(t *testing.T) {
 				if tc.canceled {
 					cancel()
 				}
-				collector, err := newFindingCollector(&ScanFlags{Output: "-", JSONL: jsonl}, true, output)
+				collector, err := newFindingCollector(&ScanFlags{Output: "-", JSONL: jsonl, Redact: tc.redact}, true, output)
 				require.NoError(t, err)
 				require.NoError(t, collector.Add(testOutputFinding("kept")))
 				summary := pipeline.ScanSummary{BytesInspected: 123}
@@ -467,6 +479,8 @@ func TestFindingSummaryCancellation(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, output.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+				assert.Equal(t, tc.wantReason, metadata.ErrorReason)
+				assert.Equal(t, tc.wantError, metadata.Error)
 				assert.Equal(t, 1, exitCode)
 				assert.Equal(t, summary.BytesInspected, metadata.BytesScanned)
 				assert.Equal(t, collector.Count(), len(findings), "incomplete scans retain emitted findings")

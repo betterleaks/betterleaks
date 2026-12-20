@@ -415,7 +415,8 @@ mode; use `Sum`, `SumWithKey`, or `Parse` to construct it, and `Format` to seria
 times, Betterleaks version, config hash, inspected bytes, finding count, and
 confidence/severity/status counts. A completed scan can still have findings or
 warnings about skipped inputs. Provider status `error` alone does not make the
-scan incomplete. An incomplete report retains findings emitted before failure.
+scan incomplete. An incomplete report retains findings emitted before failure
+and records why in `error` and `error_reason`.
 
 See [finding output](scanning.md#finding-output) and the linked JSON Schemas for
 the full contract. Direct `validate`, `analyze`, and `revoke` output uses the

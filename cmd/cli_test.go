@@ -836,7 +836,7 @@ func TestScanIgnoresImplicitConfigFiles(t *testing.T) {
 
 func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 	for _, jsonl := range []bool{false, true} {
-		for _, failure := range []string{"second target", "finding filter", "source prefilter"} {
+		for _, failure := range []string{"second target", "two targets", "finding filter", "source prefilter"} {
 			t.Run(fmt.Sprintf("%s/jsonl=%t", failure, jsonl), func(t *testing.T) {
 				configText := "[[rules]]\nid='token'\nregex='TOKEN'\n"
 				switch failure {
@@ -854,9 +854,14 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 				args := []string{"fs", dir}
 				wantCount := 0
 				var wantBytes uint64
+				var failedTargets []string
 				if failure == "second target" {
-					args = append(args, filepath.Join(t.TempDir(), "missing"))
+					failedTargets = []string{filepath.Join(t.TempDir(), "missing")}
+					args = append(args, failedTargets...)
 					wantCount, wantBytes = 1, uint64(len(content))
+				} else if failure == "two targets" {
+					failedTargets = []string{filepath.Join(t.TempDir(), "first"), filepath.Join(t.TempDir(), "second")}
+					args = append([]string{"fs"}, failedTargets...)
 				}
 				wantSource := report.ScanSource{Type: "filesystem", Targets: args[1:]}
 				args = append(args, "--config", configPath, "--no-banner", "--exit-code=0", "--output=-")
@@ -877,6 +882,11 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, stdout.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+				assert.Equal(t, report.ScanErrorReasonError, metadata.ErrorReason)
+				assert.Contains(t, metadata.Error, fmt.Sprintf("%d error(s) encountered during scan", max(1, len(failedTargets))))
+				for _, target := range failedTargets {
+					assert.Contains(t, metadata.Error, target)
+				}
 				assert.Equal(t, wantSource, metadata.Source)
 				assert.Equal(t, cfg.Hash(), metadata.ConfigHash)
 				assert.Equal(t, wantBytes, metadata.BytesScanned)
@@ -968,6 +978,8 @@ func TestStdinCancellationFinalizesIncompleteReport(t *testing.T) {
 			}
 			metadata, findings := decodeScanJSON(t, stdout.Bytes())
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+			assert.Equal(t, report.ScanErrorReasonCancelled, metadata.ErrorReason)
+			assert.Contains(t, metadata.Error, context.Canceled.Error())
 			assert.Equal(t, 1, exitCode)
 			assert.Empty(t, findings)
 			assert.Zero(t, metadata.BytesScanned)

@@ -12,17 +12,34 @@ const (
 	ScanStateIncomplete ScanState = "incomplete"
 )
 
+// ScanErrorReason classifies why a scan did not complete.
+type ScanErrorReason string
+
+const (
+	// ScanErrorReasonPartialClone means required objects were absent from a
+	// partial Git clone.
+	ScanErrorReasonPartialClone ScanErrorReason = "partial_clone"
+	// ScanErrorReasonCancelled means the caller or an operating-system signal
+	// canceled the scan.
+	ScanErrorReasonCancelled ScanErrorReason = "cancelled"
+	// ScanErrorReasonError covers every other fatal scan error.
+	ScanErrorReasonError ScanErrorReason = "error"
+)
+
 // ScanMetadata describes a CLI scan invocation. All targets use one resolved
 // configuration. ConfigHash includes detection policy and provider programs,
 // but excludes runtime options. Finished is the time report finalization begins, including
-// when the scan ends with an error.
+// when the scan ends with an error. Error and ErrorReason are set only when State is
+// incomplete; URLs in Error omit credentials, query strings, and fragments.
 type ScanMetadata struct {
-	State              ScanState  `json:"state"`
-	Source             ScanSource `json:"source"`
-	Started            time.Time  `json:"started"`
-	Finished           time.Time  `json:"finished"`
-	BetterleaksVersion string     `json:"betterleaks_version"`
-	ConfigHash         string     `json:"config_hash"`
+	State              ScanState       `json:"state"`
+	Error              string          `json:"error,omitempty"`
+	ErrorReason        ScanErrorReason `json:"error_reason,omitempty"`
+	Source             ScanSource      `json:"source"`
+	Started            time.Time       `json:"started"`
+	Finished           time.Time       `json:"finished"`
+	BetterleaksVersion string          `json:"betterleaks_version"`
+	ConfigHash         string          `json:"config_hash"`
 	// BytesScanned counts inspected fragment bytes across all targets, after
 	// exclusions and source archive expansion. It is not the input's disk size.
 	BytesScanned uint64 `json:"bytes_scanned"`

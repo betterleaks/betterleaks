@@ -49,6 +49,20 @@
           ],
           "description": "Complete when scanning finishes normally, including findings and recoverable warned skips. Incomplete when cancellation or a fatal scan error prevents normal completion."
         },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Message that ended an incomplete scan. Omitted from complete scans. URLs omit credentials, queries, and fragments. Other text is not redacted."
+        },
+        "error_reason": {
+          "type": "string",
+          "enum": [
+            "partial_clone",
+            "cancelled",
+            "error"
+          ],
+          "description": "Short reason an incomplete scan ended. partial_clone means a partial Git clone lacks required objects; cancelled means the scan was interrupted; error covers every other failure. Omitted from complete scans."
+        },
         "started": {
           "type": "string",
           "format": "date-time",

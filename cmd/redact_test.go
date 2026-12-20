@@ -45,6 +45,7 @@ regex = 'LOWSECRET'`)
 		{"", "BEGINvalueEND", "BEGINvalueEND", []string{"--set-attr", "path=ignored.skip"}},
 		{"", "line1 BEGINaEND\nline2 BEGINbEND", "line1 BEGIN[REDACTED]END\nline2 BEGIN[REDACTED]END", []string{"--line-buffered"}},
 		{"", "BEGINa\r\nbEND\r\n\r\nBEGINcEND", "BEGINa\r\nbEND\r\n\r\nBEGIN[REDACTED]END", []string{"--line-buffered", "-j", "3"}},
+		{"", `{"scan":{"error":"BEGINsecretEND","error_reason":"error"}}`, `{"scan":{"error":"BEGIN[REDACTED]END","error_reason":"error"}}`, []string{"--whole"}},
 		{"", "", "", []string{"--line-buffered"}},
 		{"long.jsonl", "BEGIN" + strings.Repeat("a", 150000) + "END\nshort\n", "BEGIN[REDACTED]END\nshort\n", []string{"--line-buffered"}},
 		{"ignored.skip", "BEGINaEND\n", "BEGINaEND\n", []string{"--line-buffered"}},
