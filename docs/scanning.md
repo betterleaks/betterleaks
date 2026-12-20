@@ -395,15 +395,19 @@ targets reflect removal of nested paths and default to `["."]` when no path
 is supplied. Local paths retain their spelling. Remote URLs omit credentials,
 query strings, and fragments. On incomplete scans the list can include targets
 that were not reached. It identifies the inputs, without recording source settings
-such as Git revisions or symlink handling.
+such as Git revisions or symlink handling. When a source reports summary counters
+or flags, `source.metadata` records them under source-prefixed keys (for example,
+`git.commits_scanned`, `git.partial_clone`, `fs.files_scanned`, or
+`github.repos_scanned`) rolled up across nested sources and multiple targets.
 
 Findings are streamed immediately; `scan` is appended during finalization, so
 metadata does not require retaining findings in memory. JSONL emits the same
 metadata as its last line, `{"schema_version":"1","scan":{...}}`. Consumers should
 distinguish this record from findings by the `scan` field. `finished` is recorded
 for both states; it does not by itself indicate successful completion. On errors
-or cancellation, the byte count reflects work completed so far and already
-emitted findings remain in the report. Raw command
+or cancellation, `scan.error` records the sanitized failure reason, the byte count
+reflects work completed so far, and already emitted findings remain in the report.
+`scan.error` is omitted when `state` is `complete`. Raw command
 arguments are not included.
 
 JSON Schema definitions are available for [one finding](schemas/finding.schema.json)

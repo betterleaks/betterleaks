@@ -18,6 +18,7 @@ const (
 // when the scan ends with an error.
 type ScanMetadata struct {
 	State              ScanState  `json:"state"`
+	Error              string     `json:"error,omitempty"`
 	Source             ScanSource `json:"source"`
 	Started            time.Time  `json:"started"`
 	Finished           time.Time  `json:"finished"`
@@ -39,8 +40,9 @@ type ScanMetadata struct {
 // not "auto". Targets is omitted for stdin; remote URLs omit credentials,
 // query strings, and fragments. Local paths retain the caller's spelling.
 type ScanSource struct {
-	Type    string   `json:"type"`
-	Targets []string `json:"targets,omitempty"`
+	Type     string         `json:"type"`
+	Targets  []string       `json:"targets,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
 // ConfidenceCounts groups findings by confidence. None counts unset confidence;

@@ -19,6 +19,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/urlredact"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	regexpre2 "github.com/betterleaks/betterleaks/v2/regexp/re2"
@@ -613,6 +614,26 @@ func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	for status, count := range next.ValidationCounts {
 		total.ValidationCounts[status] += count
 	}
+	sources.MergeMetadata(&total.Metadata, next.Metadata)
+}
+
+func formatScanError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var multi *multipleErrors
+	if errors.As(err, &multi) && len(multi.errs) > 0 {
+		parts := make([]string, 0, len(multi.errs))
+		for _, sub := range multi.errs {
+			if sub != nil {
+				parts = append(parts, urlredact.Error(sub).Error())
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "; ")
+		}
+	}
+	return urlredact.Error(err).Error()
 }
 
 func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
@@ -622,8 +643,11 @@ func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary
 	findings.scan.State = report.ScanStateIncomplete
 	if err == nil {
 		findings.scan.State = report.ScanStateComplete
+	} else {
+		findings.scan.Error = formatScanError(err)
 	}
 	findings.scan.BytesScanned = summary.BytesInspected
+	findings.scan.Source.Metadata = summary.Metadata
 	// Resolve cancellation before finalization so interrupted reports cannot be
 	// marked complete. Close still writes their metadata and JSON delimiters.
 	if outputErr := findings.Close(); outputErr != nil {

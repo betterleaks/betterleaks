@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitclone"
@@ -255,6 +256,12 @@ func (s *Source) Fragments(ctx context.Context, yield sources.FragmentsFunc) err
 	// One walk covers every commit resource. Reflogs, when selected, add the
 	// commits they record to it before it starts.
 	store := r.Storer.(*objectStorage)
+	if store.partialClone {
+		sources.SetMetadataFlag(ctx, "git.partial_clone")
+	}
+	if len(store.shallow) > 0 {
+		sources.SetMetadataFlag(ctx, "git.shallow")
+	}
 	wrap := func(err error) error {
 		if err != nil && store.partialClone && errors.Is(err, missingObjectError{}) {
 			return fmt.Errorf("%w: %w", ErrPartialClone, err)
@@ -303,6 +310,10 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
 	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	var scanned atomic.Int64
+	defer func() {
+		sources.AddMetadataCount(ctx, "git.commits_scanned", scanned.Load())
+	}()
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -320,6 +331,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 					if err := w.commit(workCtx, commit, yield); err != nil {
 						return fmt.Errorf("commit %s: %w", commit.Hash, err)
 					}
+					scanned.Add(1)
 				}
 			}
 		})
@@ -402,7 +414,8 @@ func (s *Source) checkBlobSize(id gitobj.Hash, size int64) error {
 // skip logs content that exceeded a limit. As sources.Source asks of skippable
 // input, it is a warning rather than a yielded error: a configured limit on one
 // large binary must not fail the scan of everything else.
-func (s *Source) skip(err error, format string, args ...any) {
+func (s *Source) skip(ctx context.Context, err error, format string, args ...any) {
+	sources.AddMetadataCount(ctx, "git.skipped_content", 1)
 	logging.OrDiscard(s.Logger).Warn("skipped Git content over a limit", "content", fmt.Sprintf(format, args...), "error", err)
 }
 
@@ -447,7 +460,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	}
 	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
-		w.source.skip(err, "commit %s", c.Hash)
+		w.source.skip(ctx, err, "commit %s", c.Hash)
 		return nil
 	}
 	if err != nil {
@@ -474,7 +487,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		}
 		err := w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
 		if isLimit(err) {
-			w.source.skip(err, "commit %s path %q", c.Hash, change.To.Name)
+			w.source.skip(ctx, err, "commit %s path %q", c.Hash, change.To.Name)
 			continue
 		}
 		if err != nil {

@@ -47,7 +47,7 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 		}
 		obj, err := store.EncodedObject(gitobj.AnyObject, id)
 		if isLimit(err) {
-			s.skip(err, "object %s", id)
+			s.skip(ctx, err, "object %s", id)
 			return nil
 		}
 		if err != nil {
@@ -57,7 +57,7 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 			return nil
 		}
 		if err := s.checkBlobSize(id, obj.Size()); err != nil {
-			s.skip(err, "object %s", id)
+			s.skip(ctx, err, "object %s", id)
 			return nil
 		}
 		reader, err := obj.Reader()

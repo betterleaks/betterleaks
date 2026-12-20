@@ -1237,4 +1237,52 @@ func TestGitHubResolveResources(t *testing.T) {
 	}
 }
 
+//nolint:exhaustruct // Fixtures specify only the options relevant to the scenario.
+func TestGitHub_scanRepo_metadata(t *testing.T) {
+	t.Parallel()
+
+	repoPath := createGitHubTestRepo(t)
+	noop := func(sources.Fragment, error) error { return nil }
+
+	t.Run("prefiltered increments repos_skipped", func(t *testing.T) {
+		ctx, collect := sources.WithMetadata(t.Context())
+		skip := compileGitHubPrefilter(t, `attributes["resource"] == "github.repository"`)
+		src := &Source{Prefilter: skip, resources: resourceSet{ResourceTypeRepos: true}}
+		require.NoError(t, src.scanRepo(ctx, nil, newTestGitHubRepo(repoPath), noop))
+		require.Equal(t, map[string]any{"github.repos_skipped": int64(1)}, collect())
+	})
+
+	t.Run("scanned repo rolls up git commits_scanned", func(t *testing.T) {
+		ctx, collect := sources.WithMetadata(t.Context())
+		src := &Source{resources: resourceSet{ResourceTypeRepos: true}}
+		require.NoError(t, src.scanRepo(ctx, nil, newTestGitHubRepo(repoPath), noop))
+		require.Equal(t, map[string]any{
+			"github.repos_scanned": int64(1),
+			"git.commits_scanned":  int64(1),
+		}, collect())
+	})
+
+	t.Run("failed clone increments repos_failed", func(t *testing.T) {
+		ctx, collect := sources.WithMetadata(t.Context())
+		src := &Source{resources: resourceSet{ResourceTypeRepos: true}}
+		bad := newTestGitHubRepo("http://127.0.0.1:1/nonexistent.git")
+		require.NoError(t, src.scanRepo(ctx, nil, bad, noop))
+		require.Equal(t, map[string]any{
+			"github.repos_scanned": int64(1),
+			"github.repos_failed":  int64(1),
+		}, collect())
+	})
+
+	t.Run("canceled context does not increment repos_failed", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ctx, collect := sources.WithMetadata(ctx)
+		src := &Source{resources: resourceSet{ResourceTypeRepos: true}}
+		require.NoError(t, src.scanRepo(ctx, nil, newTestGitHubRepo(repoPath), noop))
+		require.Equal(t, map[string]any{
+			"github.repos_scanned": int64(1),
+		}, collect())
+	})
+}
+
 var _ sources.Source = (*Source)(nil)

@@ -785,7 +785,10 @@ func TestScanReportMultipleTargets(t *testing.T) {
 				metadata, findings = decodeScanJSON(t, stdout.Bytes())
 			}
 			assert.Equal(t, wantHash, metadata.ConfigHash)
-			assert.Equal(t, report.ScanSource{Type: "filesystem", Targets: targets}, metadata.Source)
+			assert.Empty(t, metadata.Error)
+			assert.Equal(t, "filesystem", metadata.Source.Type)
+			assert.Equal(t, targets, metadata.Source.Targets)
+			assert.Equal(t, map[string]any{"fs.files_scanned": float64(6)}, metadata.Source.Metadata)
 			assert.Equal(t, uint64(3*(len("TOKEN_A")+len("invalid TOML ["))), metadata.BytesScanned)
 			assert.False(t, metadata.Started.Before(before))
 			assert.False(t, metadata.Finished.Before(metadata.Started))
@@ -877,7 +880,14 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, stdout.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-				assert.Equal(t, wantSource, metadata.Source)
+				assert.NotEmpty(t, metadata.Error)
+				assert.Equal(t, wantSource.Type, metadata.Source.Type)
+				assert.Equal(t, wantSource.Targets, metadata.Source.Targets)
+				if wantCount > 0 {
+					assert.Equal(t, map[string]any{"fs.files_scanned": float64(1)}, metadata.Source.Metadata)
+				} else {
+					assert.Nil(t, metadata.Source.Metadata)
+				}
 				assert.Equal(t, cfg.Hash(), metadata.ConfigHash)
 				assert.Equal(t, wantBytes, metadata.BytesScanned)
 				assert.Equal(t, wantCount, metadata.NumFindings)
