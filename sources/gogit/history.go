@@ -65,6 +65,10 @@ func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 		h.skipParents = true
 		for _, id := range s.Commits {
 			c, err := h.peel(ctx, gitobj.NewHash(id))
+			if errors.Is(err, gitobj.ErrObjectNotFound) {
+				// A missing user-selected ID is not a partial-clone gap.
+				return nil, fmt.Errorf("read history tip %s: %w", id, gitobj.ErrObjectNotFound)
+			}
 			if err != nil {
 				return nil, err
 			}

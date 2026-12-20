@@ -254,37 +254,44 @@ func (s *Source) Fragments(ctx context.Context, yield sources.FragmentsFunc) err
 	}
 	// One walk covers every commit resource. Reflogs, when selected, add the
 	// commits they record to it before it starts.
+	store := r.Storer.(*objectStorage)
+	wrap := func(err error) error {
+		if err != nil && store.partialClone && errors.Is(err, missingObjectError{}) {
+			return fmt.Errorf("%w: %w", ErrPartialClone, err)
+		}
+		return err
+	}
 	var walk *history
 	if sel.scope() != 0 {
 		if walk, err = resolved.history(ctx, r); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.reflogs {
-		if err := resolved.reflogs(ctx, r.Storer.(*objectStorage), walk, yield); err != nil {
-			return err
+		if err := resolved.reflogs(ctx, store, walk, yield); err != nil {
+			return wrap(err)
 		}
 	}
 	if walk != nil {
 		if err := resolved.commits(ctx, r, walk, sel, yield); err != nil {
-			return err
+			return wrap(err)
 		}
 		if sel.tags || sel.notes || sel.objects || sel.unreachable {
-			r.Storer.(*objectStorage).objects.Clear()
+			store.objects.Clear()
 		}
 	}
 	if sel.tags {
 		if err := resolved.tagMessages(ctx, r, yield); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.notes {
 		if err := resolved.notes(ctx, r, yield); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.objects || sel.unreachable {
-		return resolved.blobs(ctx, r, !sel.objects, yield)
+		return wrap(resolved.blobs(ctx, r, !sel.objects, yield))
 	}
 	return ctx.Err()
 }

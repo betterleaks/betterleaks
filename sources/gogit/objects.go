@@ -18,21 +18,34 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
+// ErrPartialClone reports a missing Git object in a repository configured with
+// a promisor remote or partial clone filter. Local Git scans read only on-disk
+// objects and never fetch omitted objects from a remote.
+var ErrPartialClone = errors.New("partial clone is missing required Git objects")
+
+// missingObjectError marks a genuinely absent object lookup (as opposed to an
+// object type mismatch or bogus revision) while matching gitobj.ErrObjectNotFound.
+type missingObjectError struct{}
+
+func (missingObjectError) Error() string { return gitobj.ErrObjectNotFound.Error() }
+func (missingObjectError) Unwrap() error { return gitobj.ErrObjectNotFound }
+
 // objectStorage reads immutable repository objects through the scanner's
 // bounded caches and lazy indexes. It owns no writable Git storage and checks
 // the scan context before reads and during decompression.
 type objectStorage struct {
-	fs         readOnlyFS
-	cfg        *config.Config
-	alternates []readOnlyFS
-	refsOnce   sync.Once
-	refs       map[gitobj.ReferenceName]*gitobj.Reference
-	refsErr    error
-	packedOnce sync.Once
-	packedRefs map[gitobj.ReferenceName]*gitobj.Reference
-	packedErr  error
-	objects    *objectCache
-	loads      [256]loadShard
+	fs           readOnlyFS
+	cfg          *config.Config
+	alternates   []readOnlyFS
+	partialClone bool
+	refsOnce     sync.Once
+	refs         map[gitobj.ReferenceName]*gitobj.Reference
+	refsErr      error
+	packedOnce   sync.Once
+	packedRefs   map[gitobj.ReferenceName]*gitobj.Reference
+	packedErr    error
+	objects      *objectCache
+	loads        [256]loadShard
 	// Cache decoded parents shared by the walk and its workers. Only commit
 	// bodies up to 4 KiB qualify, bounding their retained input cleanly even on
 	// 600k-commit monorepos.
@@ -145,7 +158,7 @@ func (s *objectStorage) looseObjectType(id gitobj.Hash) (gitobj.ObjectType, erro
 		kind, err := looseObjectType(contextReader{s.ctx, f})
 		return kind, errors.Join(err, f.Close())
 	}
-	return gitobj.AnyObject, gitobj.ErrObjectNotFound
+	return gitobj.AnyObject, missingObjectError{}
 }
 
 func looseObjectType(r io.Reader) (gitobj.ObjectType, error) {
