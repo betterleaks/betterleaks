@@ -617,16 +617,27 @@ func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	sources.MergeMetadata(&total.Metadata, next.Metadata)
 }
 
+// maxScanErrorBytes bounds scan.error so large multi-error strings cannot
+// bloat JSON reports or break line-buffered JSONL readers.
+const maxScanErrorBytes = 4096
+
 func formatScanError(err error) string {
 	if err == nil {
 		return ""
 	}
 	var parts []string
 	collectScanErrorParts(err, &parts)
+	var message string
 	if len(parts) > 0 {
-		return strings.Join(parts, "; ")
+		message = strings.Join(parts, "; ")
+	} else {
+		message = urlredact.Error(err).Error()
 	}
-	return urlredact.Error(err).Error()
+	if len(message) > maxScanErrorBytes {
+		const marker = "... (truncated)"
+		message = strings.ToValidUTF8(message[:maxScanErrorBytes-len(marker)], "") + marker
+	}
+	return message
 }
 
 func collectScanErrorParts(err error, parts *[]string) {
@@ -643,8 +654,11 @@ func collectScanErrorParts(err error, parts *[]string) {
 }
 
 func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
+	runtimeErr := runtime.Err()
 	if err == nil {
-		err = runtime.Err()
+		err = runtimeErr
+	} else if runtimeErr != nil && !errors.Is(err, runtimeErr) {
+		err = errors.Join(err, runtimeErr)
 	}
 	findings.scan.State = report.ScanStateIncomplete
 	if err == nil {

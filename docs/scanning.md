@@ -405,10 +405,11 @@ metadata does not require retaining findings in memory. JSONL emits the same
 metadata as its last line, `{"schema_version":"1","scan":{...}}`. Consumers should
 distinguish this record from findings by the `scan` field. `finished` is recorded
 for both states; it does not by itself indicate successful completion. On errors
-or cancellation, `scan.error` records the sanitized failure reason, the byte count
-reflects work completed so far, and already emitted findings remain in the report.
-`scan.error` is omitted when `state` is `complete`. Raw command
-arguments are not included.
+or cancellation, `scan.error` records the failure message (up to 4 KiB), the
+byte count reflects work completed so far, and already emitted findings remain
+in the report. URLs in `scan.error` omit credentials, query strings, and
+fragments; other text is not covered by `--redact`. `scan.error` is omitted when
+`state` is `complete`. Raw command arguments are not included.
 
 JSON Schema definitions are available for [one finding](schemas/finding.schema.json)
 and [a JSON scan report](schemas/findings.schema.json), using

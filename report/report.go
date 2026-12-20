@@ -15,7 +15,9 @@ const (
 // ScanMetadata describes a CLI scan invocation. All targets use one resolved
 // configuration. ConfigHash includes detection policy and provider programs,
 // but excludes runtime options. Finished is the time report finalization begins, including
-// when the scan ends with an error.
+// when the scan ends with an error. Error is set only when State is incomplete
+// (truncated to 4 KiB); URLs omit credentials, query strings, and fragments,
+// while other text is not covered by --redact.
 type ScanMetadata struct {
 	State              ScanState  `json:"state"`
 	Error              string     `json:"error,omitempty"`

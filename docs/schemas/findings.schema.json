@@ -52,7 +52,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Sanitized failure reason when state is incomplete. Omitted for complete scans."
+          "description": "Failure message when state is incomplete (truncated to 4 KiB). Omitted for complete scans. URLs omit credentials, queries, and fragments; other text is not covered by --redact."
         },
         "started": {
           "type": "string",

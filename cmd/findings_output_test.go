@@ -436,12 +436,15 @@ func TestFindingSummaryCancellation(t *testing.T) {
 	diagnosticsManager = &DiagnosticsManager{}
 	t.Cleanup(func() { diagnosticsManager = previousDiagnostics })
 	for _, tc := range []struct {
-		name     string
-		scanErr  error
-		canceled bool
+		name      string
+		scanErr   error
+		canceled  bool
+		wantError string
 	}{
-		{"cancellation error", context.Canceled, false},
-		{"canceled context", nil, true},
+		{"cancellation error", context.Canceled, false, "context canceled"},
+		{"canceled context", nil, true, "context canceled"},
+		{"scan error and canceled context", errors.New("disk full"), true, "disk full; context canceled"},
+		{"cancellation error and canceled context", context.Canceled, true, "context canceled"},
 	} {
 		for _, jsonl := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/jsonl=%t", tc.name, jsonl), func(t *testing.T) {
@@ -467,6 +470,7 @@ func TestFindingSummaryCancellation(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, output.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+				assert.Equal(t, tc.wantError, metadata.Error)
 				assert.Equal(t, 1, exitCode)
 				assert.Equal(t, summary.BytesInspected, metadata.BytesScanned)
 				assert.Equal(t, collector.Count(), len(findings), "incomplete scans retain emitted findings")

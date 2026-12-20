@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
@@ -219,4 +220,16 @@ func TestFormatScanError(t *testing.T) {
 
 	emptyMulti := &multipleErrors{msg: "fallback message", errs: nil}
 	require.Equal(t, "fallback message", formatScanError(emptyMulti))
+
+	longASCII := strings.Repeat("a", maxScanErrorBytes+100)
+	gotLong := formatScanError(errors.New(longASCII))
+	require.Len(t, gotLong, maxScanErrorBytes)
+	require.True(t, strings.HasSuffix(gotLong, "... (truncated)"))
+
+	// Multi-byte runes crossing the cut boundary must stay valid UTF-8.
+	longUTF8 := "x" + strings.Repeat("é", maxScanErrorBytes)
+	gotUTF8 := formatScanError(errors.New(longUTF8))
+	require.LessOrEqual(t, len(gotUTF8), maxScanErrorBytes)
+	require.True(t, utf8.ValidString(gotUTF8))
+	require.True(t, strings.HasSuffix(gotUTF8, "... (truncated)"))
 }
