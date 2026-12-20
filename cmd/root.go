@@ -621,19 +621,25 @@ func formatScanError(err error) string {
 	if err == nil {
 		return ""
 	}
-	var multi *multipleErrors
-	if errors.As(err, &multi) && len(multi.errs) > 0 {
-		parts := make([]string, 0, len(multi.errs))
-		for _, sub := range multi.errs {
-			if sub != nil {
-				parts = append(parts, urlredact.Error(sub).Error())
-			}
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, "; ")
-		}
+	var parts []string
+	collectScanErrorParts(err, &parts)
+	if len(parts) > 0 {
+		return strings.Join(parts, "; ")
 	}
 	return urlredact.Error(err).Error()
+}
+
+func collectScanErrorParts(err error, parts *[]string) {
+	if err == nil {
+		return
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range multi.Unwrap() {
+			collectScanErrorParts(sub, parts)
+		}
+		return
+	}
+	*parts = append(*parts, urlredact.Error(err).Error())
 }
 
 func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {

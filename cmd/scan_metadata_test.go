@@ -3,8 +3,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,7 +174,7 @@ func TestScanReportErrorAndSourceMetadata(t *testing.T) {
 
 	t.Run("url scan error redacts credentials and query tokens", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
+			w.WriteHeader(http.StatusBadRequest)
 		}))
 		defer srv.Close()
 
@@ -190,4 +192,31 @@ func TestScanReportErrorAndSourceMetadata(t *testing.T) {
 		require.NotContains(t, raw, "supersecret")
 		require.NotContains(t, raw, "privatequery")
 	})
+}
+
+func TestFormatScanError(t *testing.T) {
+	require.Empty(t, formatScanError(nil))
+
+	joined := errors.Join(
+		&url.Error{Op: "Get", URL: "https://alice:secret1@example.com/a?tok=one", Err: errors.New("boom a")},
+		&url.Error{Op: "Get", URL: "https://bob:secret2@example.com/b?tok=two", Err: errors.New("boom b")},
+	)
+	got := formatScanError(joined)
+	require.NotContains(t, got, "\n")
+	require.Contains(t, got, "; ")
+	require.NotContains(t, got, "secret1")
+	require.NotContains(t, got, "secret2")
+	require.NotContains(t, got, "tok=one")
+	require.NotContains(t, got, "tok=two")
+	require.Contains(t, got, "https://example.com/a")
+	require.Contains(t, got, "https://example.com/b")
+
+	multi := &multipleErrors{
+		msg:  "2 error(s)",
+		errs: []error{errors.New("first"), errors.Join(errors.New("second"), errors.New("third"))},
+	}
+	require.Equal(t, "first; second; third", formatScanError(multi))
+
+	emptyMulti := &multipleErrors{msg: "fallback message", errs: nil}
+	require.Equal(t, "fallback message", formatScanError(emptyMulti))
 }

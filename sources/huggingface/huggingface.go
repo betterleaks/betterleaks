@@ -644,9 +644,9 @@ func (s *Source) scanBucket(ctx context.Context, bucket huggingFaceBucket, yield
 	if maxSize <= 0 {
 		maxSize = huggingFaceDefaultMaxBucketObjectSize
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	bucketCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := errgroup.WithContext(bucketCtx)
 	g.SetLimit(4)
 	var scanned atomic.Int64
 	var queued int
@@ -694,8 +694,11 @@ func (s *Source) scanBucket(ctx context.Context, bucket huggingFaceBucket, yield
 	if listErr != nil {
 		cancel()
 	}
-	if err := errors.Join(listErr, g.Wait()); err != nil {
-		if !errors.Is(err, context.Canceled) {
+	waitErr := g.Wait()
+	if err := errors.Join(listErr, waitErr); err != nil {
+		listFailed := listErr != nil && !errors.Is(listErr, context.Canceled)
+		waitFailed := waitErr != nil && !errors.Is(waitErr, context.Canceled)
+		if listFailed || waitFailed {
 			sources.AddMetadataCount(ctx, "huggingface.buckets_failed", 1)
 		}
 		return err
