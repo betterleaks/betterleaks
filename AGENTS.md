@@ -54,7 +54,7 @@ Prefer targeted package tests while iterating (`make test` runs slow Git and rul
 - **Report schemas:** update `docs/schemas/` when changing JSON/JSONL fields in `report/`.
 - **Code & tests** (`.github/CONTRIBUTING.md`): default to keeping a struct, its methods, and its helpers in one file (model: `analyze/analyzer.go`); avoid per-feature/helper file splits and split only for build tags or substantial distinct subsystems (preferring cohesive domain types/functions over scattering one struct's methods); extend existing test files/tables rather than adding one per fix; respect `.golangci.yaml` (`exhaustruct` everywhere except `rules/` and `internal/rulebuilder/`, `revive` at error severity).
 - **Rules workflow:** edit `rules/*.go` → `go test ./rules -run TestRules/<provider>` → `make bench-rules` → `make config`.
-- **Branch reviews:** `.agents/commands/review-branch` (and the `review-branch` skill).
+- **Agent skills:** `.agents/skills/` (`add-rule`, `benchmark`, `review-branch`, `review-pr`, `review-issue`).
 
 ## Issues and PR Guidelines
 
