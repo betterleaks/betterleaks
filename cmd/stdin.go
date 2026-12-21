@@ -75,6 +75,9 @@ func runStdIn(runtime *commandRuntime, globals *GlobalFlags, options *StdinCmd) 
 // it may remain blocked until input arrives or the process exits. Keep this
 // bridge at the CLI boundary: SDK sources leave reader ownership to callers.
 func cancellableStdin(ctx context.Context, content io.Reader) (io.Reader, func()) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	reader, writer := io.Pipe()
 	stop := context.AfterFunc(ctx, func() { _ = writer.CloseWithError(ctx.Err()) })
 	go func() {

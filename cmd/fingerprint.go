@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,12 @@ func (cmd *FingerprintCmd) Run(runtime *commandRuntime) error {
 	if err != nil {
 		return err
 	}
-	secret, err := readFingerprintInput(runtime.stdin, runtime.stderr, term.IsTerminal, term.ReadPassword)
+	secret, err := readFingerprintInput(runtime.logContext(), runtime.stdin, runtime.stderr, terminalPrompt{
+		isTerminal:   term.IsTerminal,
+		getState:     term.GetState,
+		restore:      term.Restore,
+		readPassword: term.ReadPassword,
+	})
 	if err != nil {
 		return err
 	}
@@ -54,12 +60,55 @@ func (cmd *FingerprintCmd) Run(runtime *commandRuntime) error {
 	return err
 }
 
-func readFingerprintInput(in io.Reader, stderr io.Writer, isTerminal func(int) bool, readPassword func(int) ([]byte, error)) ([]byte, error) {
-	if file, ok := in.(interface{ Fd() uintptr }); ok && isTerminal(int(file.Fd())) {
-		_, _ = fmt.Fprint(stderr, "Secret: ")
-		secret, err := readPassword(int(file.Fd()))
-		_, _ = fmt.Fprintln(stderr)
-		return secret, err
+type terminalPrompt struct {
+	isTerminal   func(int) bool
+	getState     func(int) (*term.State, error)
+	restore      func(int, *term.State) error
+	readPassword func(int) ([]byte, error)
+}
+
+func readFingerprintInput(ctx context.Context, in io.Reader, stderr io.Writer, prompt terminalPrompt) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return io.ReadAll(io.LimitReader(in, maxFingerprintBytes+1))
+	if file, ok := in.(interface{ Fd() uintptr }); ok && prompt.isTerminal(int(file.Fd())) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fd := int(file.Fd())
+		var (
+			state    *term.State
+			stateErr error
+		)
+		if prompt.getState != nil {
+			state, stateErr = prompt.getState(fd)
+		}
+		_, _ = fmt.Fprint(stderr, "Secret: ")
+		type passwordResult struct {
+			secret []byte
+			err    error
+		}
+		done := make(chan passwordResult, 1)
+		go func() {
+			if ctx.Err() != nil {
+				return
+			}
+			secret, err := prompt.readPassword(fd)
+			done <- passwordResult{secret: secret, err: err}
+		}()
+		select {
+		case res := <-done:
+			_, _ = fmt.Fprintln(stderr)
+			return res.secret, res.err
+		case <-ctx.Done():
+			if stateErr == nil && state != nil && prompt.restore != nil {
+				_ = prompt.restore(fd, state)
+			}
+			_, _ = fmt.Fprintln(stderr)
+			return nil, ctx.Err()
+		}
+	}
+	input, closeInput := cancellableStdin(ctx, in)
+	defer closeInput()
+	return io.ReadAll(io.LimitReader(input, maxFingerprintBytes+1))
 }

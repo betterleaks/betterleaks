@@ -10,9 +10,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/term"
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	blfingerprint "github.com/betterleaks/betterleaks/v2/fingerprint"
@@ -42,19 +44,138 @@ func TestFingerprintCommandHashesExactPipedBytes(t *testing.T) {
 }
 
 func TestFingerprintTerminalInputUsesHiddenReader(t *testing.T) {
-	stderr := new(bytes.Buffer)
-	secret, err := readFingerprintInput(
-		fakeTerminal{strings.NewReader("ignored")},
-		stderr,
-		func(int) bool { return true },
-		func(fd int) ([]byte, error) {
-			assert.Equal(t, 42, fd)
-			return []byte("hidden"), nil
-		},
-	)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("hidden"), secret)
-	assert.Equal(t, "Secret: \n", stderr.String())
+	t.Run("reads hidden secret", func(t *testing.T) {
+		stderr := new(bytes.Buffer)
+		saved := new(term.State)
+		restored := false
+		secret, err := readFingerprintInput(
+			t.Context(),
+			fakeTerminal{strings.NewReader("ignored")},
+			stderr,
+			terminalPrompt{
+				isTerminal: func(int) bool { return true },
+				getState: func(fd int) (*term.State, error) {
+					assert.Equal(t, 42, fd)
+					return saved, nil
+				},
+				restore: func(int, *term.State) error {
+					restored = true
+					return nil
+				},
+				readPassword: func(fd int) ([]byte, error) {
+					assert.Equal(t, 42, fd)
+					return []byte("hidden"), nil
+				},
+			},
+		)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("hidden"), secret)
+		assert.Equal(t, "Secret: \n", stderr.String())
+		assert.False(t, restored)
+	})
+
+	t.Run("cancellation unblocks prompt and restores terminal state", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		stderr := new(bytes.Buffer)
+		saved := new(term.State)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		readerDone := make(chan struct{})
+		promptStarted := false
+		defer func() {
+			cancel()
+			close(release)
+			if promptStarted {
+				<-readerDone
+			}
+		}()
+
+		var restoredFD int
+		var restoredState *term.State
+		var restoreCalls int
+
+		type result struct {
+			secret []byte
+			err    error
+		}
+		done := make(chan result, 1)
+		go func() {
+			secret, err := readFingerprintInput(
+				ctx,
+				fakeTerminal{strings.NewReader("ignored")},
+				stderr,
+				terminalPrompt{
+					isTerminal: func(int) bool { return true },
+					getState: func(fd int) (*term.State, error) {
+						assert.Equal(t, 42, fd)
+						return saved, nil
+					},
+					restore: func(fd int, state *term.State) error {
+						restoreCalls++
+						restoredFD = fd
+						restoredState = state
+						return nil
+					},
+					readPassword: func(fd int) ([]byte, error) {
+						defer close(readerDone)
+						assert.Equal(t, 42, fd)
+						close(started)
+						<-release
+						return nil, io.EOF
+					},
+				},
+			)
+			done <- result{secret: secret, err: err}
+		}()
+
+		select {
+		case <-started:
+			promptStarted = true
+		case <-time.After(5 * time.Second):
+			t.Fatal("terminal prompt did not start reading")
+		}
+		cancel()
+
+		select {
+		case res := <-done:
+			require.ErrorIs(t, res.err, context.Canceled)
+			assert.Nil(t, res.secret)
+		case <-time.After(5 * time.Second):
+			t.Fatal("canceling context did not unblock terminal prompt")
+		}
+		assert.Equal(t, 1, restoreCalls)
+		assert.Equal(t, 42, restoredFD)
+		assert.Same(t, saved, restoredState)
+		assert.Equal(t, "Secret: \n", stderr.String())
+	})
+
+	t.Run("pre-canceled context skips prompt", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		stderr := new(bytes.Buffer)
+		called := false
+		secret, err := readFingerprintInput(
+			ctx,
+			fakeTerminal{strings.NewReader("ignored")},
+			stderr,
+			terminalPrompt{
+				isTerminal: func(int) bool { return true },
+				getState:   func(int) (*term.State, error) { called = true; return nil, nil },
+				restore:    func(int, *term.State) error { called = true; return nil },
+				readPassword: func(int) ([]byte, error) {
+					called = true
+					return []byte("hidden"), nil
+				},
+			},
+		)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, secret)
+		assert.False(t, called)
+		assert.Empty(t, stderr.String())
+	})
 }
 
 func TestFingerprintCommandRejectsInvalidInputAndPositionalSecret(t *testing.T) {
