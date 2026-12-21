@@ -19,6 +19,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/urlredact"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	regexpre2 "github.com/betterleaks/betterleaks/v2/regexp/re2"
@@ -613,17 +614,60 @@ func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	for status, count := range next.ValidationCounts {
 		total.ValidationCounts[status] += count
 	}
+	sources.MergeMetadata(&total.Metadata, next.Metadata)
+}
+
+// maxScanErrorBytes bounds scan.error so large multi-error strings cannot
+// bloat JSON reports or break line-buffered JSONL readers.
+const maxScanErrorBytes = 4096
+
+func formatScanError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var parts []string
+	collectScanErrorParts(err, &parts)
+	var message string
+	if len(parts) > 0 {
+		message = strings.Join(parts, "; ")
+	} else {
+		message = urlredact.Error(err).Error()
+	}
+	if len(message) > maxScanErrorBytes {
+		const marker = "... (truncated)"
+		message = strings.ToValidUTF8(message[:maxScanErrorBytes-len(marker)], "") + marker
+	}
+	return message
+}
+
+func collectScanErrorParts(err error, parts *[]string) {
+	if err == nil {
+		return
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range multi.Unwrap() {
+			collectScanErrorParts(sub, parts)
+		}
+		return
+	}
+	*parts = append(*parts, urlredact.Error(err).Error())
 }
 
 func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
+	runtimeErr := runtime.Err()
 	if err == nil {
-		err = runtime.Err()
+		err = runtimeErr
+	} else if runtimeErr != nil && !errors.Is(err, runtimeErr) {
+		err = errors.Join(err, runtimeErr)
 	}
 	findings.scan.State = report.ScanStateIncomplete
 	if err == nil {
 		findings.scan.State = report.ScanStateComplete
+	} else {
+		findings.scan.Error = formatScanError(err)
 	}
 	findings.scan.BytesScanned = summary.BytesInspected
+	findings.scan.Source.Metadata = summary.Metadata
 	// Resolve cancellation before finalization so interrupted reports cannot be
 	// marked complete. Close still writes their metadata and JSON delimiters.
 	if outputErr := findings.Close(); outputErr != nil {

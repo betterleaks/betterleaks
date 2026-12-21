@@ -670,4 +670,59 @@ func TestGitLab_scanCIJobs_StopsAtSinceBoundary(t *testing.T) {
 	}
 }
 
+//nolint:exhaustruct // Fixtures specify only the options relevant to the scenario.
+func TestGitLab_scanProject_metadata(t *testing.T) {
+	noop := func(sources.Fragment, error) error { return nil }
+	proj := &gitlabProject{ID: 1, PathWithNamespace: "g/p"}
+
+	t.Run("prefiltered", func(t *testing.T) {
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{
+			Prefilter: func(attrs map[string]string) bool { return attrs[sources.AttrResource] == ResourceProject },
+			resources: resourceSet{ResourceTypeRepos: true},
+		}
+		if err := s.scanProject(ctx, proj, noop); err != nil {
+			t.Fatalf("scanProject: %v", err)
+		}
+		got := collect()
+		if got["gitlab.projects_skipped"] != int64(1) || len(got) != 1 {
+			t.Fatalf("metadata = %v, want gitlab.projects_skipped=1", got)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer srv.Close()
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{URL: srv.URL + "/g/p", BaseURL: srv.URL + "/", Token: "t", resources: resourceSet{ResourceTypeSnippets: true}}
+		if err := s.scanProject(ctx, proj, noop); err == nil {
+			t.Fatal("expected error from 400 server")
+		}
+		got := collect()
+		if got["gitlab.projects_scanned"] != int64(1) || got["gitlab.projects_failed"] != int64(1) {
+			t.Fatalf("metadata = %v, want scanned=1 failed=1", got)
+		}
+	})
+
+	t.Run("canceled", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ctx, collect := sources.WithMetadata(ctx)
+		s := &Source{URL: srv.URL + "/g/p", BaseURL: srv.URL + "/", Token: "t", resources: resourceSet{ResourceTypeSnippets: true}}
+		if err := s.scanProject(ctx, proj, noop); err == nil {
+			t.Fatal("expected cancellation error")
+		}
+		got := collect()
+		if got["gitlab.projects_scanned"] != int64(1) || got["gitlab.projects_failed"] != nil {
+			t.Fatalf("metadata = %v, want scanned=1 without failed", got)
+		}
+	})
+}
+
 var _ sources.Source = (*Source)(nil)

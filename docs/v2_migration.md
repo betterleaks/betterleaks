@@ -411,11 +411,14 @@ replaces invalid UTF-8 bytes with U+FFFD, so reports are not a lossless binary f
 `fingerprint.Hash` is now an opaque comparable value carrying both digest and
 mode; use `Sum`, `SumWithKey`, or `Parse` to construct it, and `Format` to serialize it.
 
-`scan` records state (`complete` or `incomplete`), source targets, start/finish
-times, Betterleaks version, config hash, inspected bytes, finding count, and
+`scan` records state (`complete` or `incomplete`), source targets (plus optional
+source-prefixed `source.metadata` counts and flags), start/finish times,
+Betterleaks version, config hash, inspected bytes, finding count, and
 confidence/severity/status counts. A completed scan can still have findings or
 warnings about skipped inputs. Provider status `error` alone does not make the
-scan incomplete. An incomplete report retains findings emitted before failure.
+scan incomplete. An incomplete report retains findings emitted before failure
+and records why in `scan.error` (up to 4 KiB; URLs omit credentials, queries,
+and fragments, while other text is not covered by `--redact`).
 
 See [finding output](scanning.md#finding-output) and the linked JSON Schemas for
 the full contract. Direct `validate`, `analyze`, and `revoke` output uses the
