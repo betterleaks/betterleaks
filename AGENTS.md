@@ -26,7 +26,7 @@ Prefer targeted package tests while iterating (`make test` runs slow Git and rul
 
 ## Directory Structure
 
-- SDK (public, stable, silent by default, safe for concurrent reuse):
+- Public Go pkgs (SDK):
   - `config` — TOML loading, validation, and embedded `config/betterleaks.toml`
   - `scan` — local detection engine (no network/provider requests)
   - `analyze` — provider validation, identity/permission analysis, and explicit revocation
@@ -46,7 +46,7 @@ Prefer targeted package tests while iterating (`make test` runs slow Git and rul
 
 ## Invariants & Conventions
 
-- **SDK boundaries** (`go test ./scan -run 'TestSDK|TestSourceProtocol'`): core SDK packages must never import `go-re2`/WASM or concrete source deps (`go-git`, `mholt/archives`, `fastwalk`); `sources` and `scm` must have zero third-party imports.
+- **SDK boundaries** (`go test ./scan -run 'TestSDK|TestSourceProtocol'`): core SDK packages must never import `go-re2`/WASM or concrete source deps (`go-git`, `mholt/archives`, `fastwalk`).
 - **Regex engine parity:** CLI and native bindings default to `re2`; Go SDK defaults to `regexp.Stdlib`. Rules and filters must work well on both.
 - **Pure-Go Git source:** `sources/gogit` must never shell out to `git`, run hooks, or read outside the repo unless `AllowExternalObjects` is set.
 - **Secret & provider safety:** never commit real secrets or log unredacted values. `scan` makes no network calls; `ValidateExpr`/`AnalyzeExpr` must never mutate provider state or revoke credentials (revocation lives only in `RevokeExpr` / `betterleaks revoke`).
