@@ -81,3 +81,38 @@ func TestRunSmokeSpotlightRule(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeRuleIgnoresPathGateToExerciseContentRegex(t *testing.T) {
+	// A rule with a Path gate that does not match an empty path must still
+	// execute its content regex during probeRule.
+	//nolint:exhaustruct // Minimal rule fixture.
+	gated := config.Rule{
+		ID:       "path-gated-heavy",
+		Path:     `(?i)\.only-this-extension$`,
+		Regex:    `(?i)gatedkw[a-z0-9_=-]{0,200}tail`,
+		Keywords: []string{"gatedkw"},
+	}
+	//nolint:exhaustruct // Minimal rule fixture.
+	ungated := config.Rule{
+		ID:       "ungated-heavy",
+		Regex:    gated.Regex,
+		Keywords: gated.Keywords,
+	}
+
+	prGated, err := probeRule(gated, map[string]config.Rule{gated.ID: gated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prUngated, err := probeRule(ungated, map[string]config.Rule{ungated.ID: ungated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prGated.oneLineRE2 == 0 || prGated.oneLineStd == 0 || prGated.multiRE2 == 0 || prGated.multiStd == 0 {
+		t.Fatalf("expected non-zero probe durations for path-gated rule: %+v", prGated)
+	}
+	// If Path were not stripped, the gated rule would bail out in nanoseconds
+	// without running the regex on 64 KB. Verify both run in the same order of magnitude.
+	if prGated.multiStd*10 < prUngated.multiStd {
+		t.Fatalf("path-gated probe appears to have skipped regex: gated=%v ungated=%v", prGated.multiStd, prUngated.multiStd)
+	}
+}

@@ -344,11 +344,17 @@ func analyzeRuleStatic(r config.Rule, liveRules bool) staticInfo {
 			info.narrowing = "UNBOUNDED"
 			info.warnings = append(info.warnings, "regexspan narrowing disabled (scans full fragment on every keyword hit)")
 		}
+		if r.Path != "" {
+			info.narrowing += " +path"
+		}
 		return info
 	}
 	info.narrowing = formatPlan(plan)
 	if r.SkipReport {
 		info.narrowing += " (comp)"
+	}
+	if r.Path != "" {
+		info.narrowing += " +path"
 	}
 	return info
 }
@@ -494,12 +500,14 @@ func probeRule(rule config.Rule, allByID map[string]config.Rule) (probeResult, e
 	}
 	// If probing a standalone SkipReport component rule, unset SkipReport in the
 	// isolated probe config so its regex + filter actually executes. Clear Tests
-	// so component-only RuleTest assertions don't reject the probe config.
+	// (so component-only assertions don't reject the config) and Path (so
+	// path-gated rules still exercise their content regex on the 64 KB probe).
 	if subRules[0].SkipReport {
 		subRules[0].SkipReport = false
 	}
 	for i := range subRules {
 		subRules[i].Tests = nil
+		subRules[i].Path = ""
 	}
 	//nolint:exhaustruct // Minimal config for isolated single-rule probing.
 	subCfg := &config.Config{Rules: subRules}

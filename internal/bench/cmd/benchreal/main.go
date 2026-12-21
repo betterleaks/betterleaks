@@ -173,16 +173,29 @@ func prepareRepo(cacheDir, pinsDir, localRoot string, spec repoSpec, force bool)
 	target := filepath.Join(cacheDir, spec.Name)
 	pinFile := filepath.Join(pinsDir, spec.Name)
 
-	if !force && isGitRepo(target) {
-		pinBytes, pinErr := os.ReadFile(pinFile)
+	targetExists := false
+	if _, err := os.Lstat(target); err == nil {
+		targetExists = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	pinBytes, pinErr := os.ReadFile(pinFile)
+	managed := pinErr == nil && strings.TrimSpace(string(pinBytes)) != ""
+	if targetExists && !managed {
+		return fmt.Errorf("refusing to modify unmanaged path %s (missing ownership marker %s); use a dedicated BENCH_CACHE directory or remove %s manually",
+			target, pinFile, target)
+	}
+
+	if !force && managed && isGitRepo(target) {
 		actual, headErr := gitRevParse(target, "HEAD")
-		if pinErr == nil && headErr == nil && strings.TrimSpace(string(pinBytes)) == spec.Commit && actual == spec.Commit {
+		if headErr == nil && strings.TrimSpace(string(pinBytes)) == spec.Commit && actual == spec.Commit {
 			fmt.Fprintf(os.Stderr, "  [cached] %s (%s)\n", spec.Name, shortSHA(spec.Commit))
 			return nil
 		}
 	}
 
-	if isGitRepo(target) {
+	if managed && isGitRepo(target) {
 		fmt.Fprintf(os.Stderr, "  [update] %s -> %s\n", spec.Name, shortSHA(spec.Commit))
 		if err := ensureCommitPresent(target, localRoot, spec); err != nil {
 			return err
@@ -221,8 +234,10 @@ func prepareRepo(cacheDir, pinsDir, localRoot string, spec repoSpec, force bool)
 	if err := pinAndCleanRepo(staging, spec.Commit); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(target); err != nil {
-		return err
+	if targetExists {
+		if err := os.RemoveAll(target); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(staging, target); err != nil {
 		return err
@@ -756,12 +771,24 @@ type jsonlScan struct {
 }
 
 type jsonlFinding struct {
-	RuleID        string            `json:"rule_id"`
-	Match         jsonlMatch        `json:"match"`
-	Location      jsonlLocation     `json:"location"`
-	Attributes    map[string]string `json:"attributes"`
-	DecodeDepth   int               `json:"decode_depth"`
-	ComponentSets []json.RawMessage `json:"component_sets"`
+	RuleID        string              `json:"rule_id"`
+	Match         jsonlMatch          `json:"match"`
+	Location      jsonlLocation       `json:"location"`
+	Attributes    map[string]string   `json:"attributes"`
+	DecodeDepth   int                 `json:"decode_depth"`
+	ComponentSets []jsonlComponentSet `json:"component_sets"`
+}
+
+type jsonlComponentSet struct {
+	Components []jsonlComponentFinding `json:"components"`
+}
+
+type jsonlComponentFinding struct {
+	RuleID      string        `json:"rule_id"`
+	Optional    bool          `json:"optional"`
+	Match       jsonlMatch    `json:"match"`
+	Location    jsonlLocation `json:"location"`
+	DecodeDepth int           `json:"decode_depth"`
 }
 
 type jsonlMatch struct {
@@ -774,6 +801,30 @@ type jsonlLocation struct {
 	EndLine     int    `json:"end_line"`
 	StartColumn int    `json:"start_column"`
 	EndColumn   int    `json:"end_column"`
+}
+
+func canonicalComponentSets(sets []jsonlComponentSet) string {
+	if len(sets) == 0 {
+		return ""
+	}
+	encodedSets := make([]string, len(sets))
+	for i, set := range sets {
+		comps := make([]string, len(set.Components))
+		for j, c := range set.Components {
+			comps[j] = fmt.Sprintf("%s\x1f%t\x1f%s\x1f%d:%d:%d:%d\x1f%s\x1f%d",
+				c.RuleID,
+				c.Optional,
+				c.Location.Path,
+				c.Location.StartLine, c.Location.EndLine, c.Location.StartColumn, c.Location.EndColumn,
+				c.Match.Fingerprint,
+				c.DecodeDepth,
+			)
+		}
+		sort.Strings(comps)
+		encodedSets[i] = strings.Join(comps, "\x1e")
+	}
+	sort.Strings(encodedSets)
+	return strings.Join(encodedSets, "\x1d")
 }
 
 func parseJSONLReport(path string) (parsedReport, error) {
@@ -801,7 +852,7 @@ func parseJSONLReport(path string) (parsedReport, error) {
 		if env.Finding != nil {
 			fi := env.Finding
 			ruleCounts[fi.RuleID]++
-			tuples = append(tuples, fmt.Sprintf("%s\x00%s\x00%d:%d:%d:%d\x00%s\x00%s\x00%s\x00%d\x00%d",
+			tuples = append(tuples, fmt.Sprintf("%s\x00%s\x00%d:%d:%d:%d\x00%s\x00%s\x00%s\x00%d\x00%s",
 				fi.RuleID,
 				fi.Location.Path,
 				fi.Location.StartLine, fi.Location.EndLine, fi.Location.StartColumn, fi.Location.EndColumn,
@@ -809,7 +860,7 @@ func parseJSONLReport(path string) (parsedReport, error) {
 				fi.Attributes["git.sha"],
 				fi.Attributes["resource"],
 				fi.DecodeDepth,
-				len(fi.ComponentSets),
+				canonicalComponentSets(fi.ComponentSets),
 			))
 		}
 		if env.Scan != nil {

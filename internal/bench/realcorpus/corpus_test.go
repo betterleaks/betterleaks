@@ -74,30 +74,35 @@ func TestSelect(t *testing.T) {
 }
 
 func TestResolveCacheDirPrecedence(t *testing.T) {
+	base := t.TempDir()
+	xdgDir := filepath.Join(base, "xdg-test")
+	envDir := filepath.Join(base, "env-bench")
+	flagDir := filepath.Join(base, "flag-bench")
+
 	t.Setenv("BETTERLEAKS_BENCH_CACHE", "")
-	t.Setenv("XDG_CACHE_HOME", "/tmp/xdg-test")
+	t.Setenv("XDG_CACHE_HOME", xdgDir)
 	got, err := ResolveCacheDir("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join("/tmp/xdg-test", "betterleaks", "bench-repos"); got != want {
+	if want := filepath.Join(xdgDir, "betterleaks", "bench-repos"); got != want {
 		t.Fatalf("XDG cache=%q want=%q", got, want)
 	}
 
-	t.Setenv("BETTERLEAKS_BENCH_CACHE", "/tmp/env-bench")
+	t.Setenv("BETTERLEAKS_BENCH_CACHE", envDir)
 	got, err = ResolveCacheDir("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "/tmp/env-bench" {
-		t.Fatalf("env cache=%q want=/tmp/env-bench", got)
+	if got != envDir {
+		t.Fatalf("env cache=%q want=%q", got, envDir)
 	}
 
-	got, err = ResolveCacheDir("/tmp/flag-bench")
+	got, err = ResolveCacheDir(flagDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "/tmp/flag-bench" {
-		t.Fatalf("flag cache=%q want=/tmp/flag-bench", got)
+	if got != flagDir {
+		t.Fatalf("flag cache=%q want=%q", got, flagDir)
 	}
 }

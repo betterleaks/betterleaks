@@ -155,27 +155,26 @@ func BenchmarkStartup(b *testing.B) {
 // --- Pure in-memory scanner engine ---
 
 func BenchmarkScan(b *testing.B) {
-	fx := getScanFixtures(b)
-
 	b.Run("Clean", func(b *testing.B) {
+		fx := getScanCleanFixture(b)
 		runWithEngines(b, func(b *testing.B, eng regexp.Engine) {
 			scanner, _ := newCLIScanner(b, eng)
-			src := &sliceSource{fragments: fx.cleanFragments}
+			src := &sliceSource{fragments: fx.fragments}
 			warm, err := scanner.Scan(b.Context(), src, nil)
 			if err != nil {
 				b.Fatal(err)
 			}
-			if warm.Findings != 0 || warm.BytesInspected != uint64(fx.cleanBytes) {
-				b.Fatalf("warmup mismatch: findings=%d bytes=%d want=0/%d", warm.Findings, warm.BytesInspected, fx.cleanBytes)
+			if warm.Findings != 0 || warm.BytesInspected != uint64(fx.bytes) {
+				b.Fatalf("warmup mismatch: findings=%d bytes=%d want=0/%d", warm.Findings, warm.BytesInspected, fx.bytes)
 			}
 			b.ReportAllocs()
-			b.SetBytes(fx.cleanBytes)
+			b.SetBytes(fx.bytes)
 			for b.Loop() {
 				summary, err := scanner.Scan(b.Context(), src, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				if summary.Findings != 0 || summary.BytesInspected != uint64(fx.cleanBytes) {
+				if summary.Findings != 0 || summary.BytesInspected != uint64(fx.bytes) {
 					b.Fatalf("scan mismatch: findings=%d bytes=%d", summary.Findings, summary.BytesInspected)
 				}
 			}
@@ -183,24 +182,25 @@ func BenchmarkScan(b *testing.B) {
 	})
 
 	b.Run("NearMiss", func(b *testing.B) {
+		fx := getScanNearMissFixture(b)
 		runWithEngines(b, func(b *testing.B, eng regexp.Engine) {
 			scanner, _ := newCLIScanner(b, eng)
-			src := &sliceSource{fragments: fx.nearMissFragments}
+			src := &sliceSource{fragments: fx.fragments}
 			warm, err := scanner.Scan(b.Context(), src, nil)
 			if err != nil {
 				b.Fatal(err)
 			}
-			if warm.Findings != 0 || warm.BytesInspected != uint64(fx.nearMissBytes) {
-				b.Fatalf("warmup mismatch: findings=%d bytes=%d want=0/%d", warm.Findings, warm.BytesInspected, fx.nearMissBytes)
+			if warm.Findings != 0 || warm.BytesInspected != uint64(fx.bytes) {
+				b.Fatalf("warmup mismatch: findings=%d bytes=%d want=0/%d", warm.Findings, warm.BytesInspected, fx.bytes)
 			}
 			b.ReportAllocs()
-			b.SetBytes(fx.nearMissBytes)
+			b.SetBytes(fx.bytes)
 			for b.Loop() {
 				summary, err := scanner.Scan(b.Context(), src, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				if summary.Findings != 0 || summary.BytesInspected != uint64(fx.nearMissBytes) {
+				if summary.Findings != 0 || summary.BytesInspected != uint64(fx.bytes) {
 					b.Fatalf("scan mismatch: findings=%d bytes=%d", summary.Findings, summary.BytesInspected)
 				}
 			}
@@ -208,9 +208,10 @@ func BenchmarkScan(b *testing.B) {
 	})
 
 	b.Run("Detection", func(b *testing.B) {
+		fx := getScanDetectionFixture(b)
 		runWithEngines(b, func(b *testing.B, eng regexp.Engine) {
 			scanner, _ := newCLIScanner(b, eng)
-			src := &sliceSource{fragments: fx.detectionFragments}
+			src := &sliceSource{fragments: fx.fragments}
 			rules := make(map[string]int)
 			var multipart int
 			warm, err := scanner.Scan(b.Context(), src, func(f report.Finding) error {
@@ -223,18 +224,18 @@ func BenchmarkScan(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if warm.Findings != fx.detectionExpected || multipart != fx.detectionMultipart {
+			if warm.Findings != fx.expected || multipart != fx.multipart {
 				b.Fatalf("warmup mismatch: findings=%d (want %d) multipart=%d (want %d) rules=%v",
-					warm.Findings, fx.detectionExpected, multipart, fx.detectionMultipart, rules)
+					warm.Findings, fx.expected, multipart, fx.multipart, rules)
 			}
 			b.ReportAllocs()
-			b.SetBytes(fx.detectionBytes)
+			b.SetBytes(fx.bytes)
 			for b.Loop() {
 				summary, err := scanner.Scan(b.Context(), src, nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				if summary.Findings != fx.detectionExpected || summary.BytesInspected != uint64(fx.detectionBytes) {
+				if summary.Findings != fx.expected || summary.BytesInspected != uint64(fx.bytes) {
 					b.Fatalf("scan mismatch: findings=%d bytes=%d", summary.Findings, summary.BytesInspected)
 				}
 			}
@@ -242,6 +243,7 @@ func BenchmarkScan(b *testing.B) {
 	})
 
 	b.Run("Redact", func(b *testing.B) {
+		fx := getScanRedactFixture(b)
 		runWithEngines(b, func(b *testing.B, eng regexp.Engine) {
 			cfg := defaultConfig(b)
 			redactor, err := redact.New(
@@ -252,20 +254,20 @@ func BenchmarkScan(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			warmOut, err := redactor.String(fx.redactInput)
+			warmOut, err := redactor.String(fx.input)
 			if err != nil {
 				b.Fatal(err)
 			}
-			for _, secret := range fx.redactSecrets {
+			for _, secret := range fx.secrets {
 				if strings.Contains(warmOut, secret) {
 					b.Fatalf("redactor failed to mask secret prefix %s...", secret[:8])
 				}
 			}
 			wantLen := len(warmOut)
 			b.ReportAllocs()
-			b.SetBytes(int64(len(fx.redactInput)))
+			b.SetBytes(int64(len(fx.input)))
 			for b.Loop() {
-				out, err := redactor.String(fx.redactInput)
+				out, err := redactor.String(fx.input)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -369,21 +371,20 @@ func BenchmarkFS(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if warm.Findings != fx.expectedFindings || warm.BytesInspected == 0 {
-				b.Fatalf("warmup mismatch: findings=%d (want %d) bytes=%d rules=%v",
-					warm.Findings, fx.expectedFindings, warm.BytesInspected, rules)
+			if warm.Findings != fx.expectedFindings || warm.BytesInspected != fx.expectedBytes {
+				b.Fatalf("warmup mismatch: findings=%d (want %d) bytes=%d (want %d) rules=%v",
+					warm.Findings, fx.expectedFindings, warm.BytesInspected, fx.expectedBytes, rules)
 			}
-			wantBytes := warm.BytesInspected
 			b.ReportAllocs()
-			b.SetBytes(int64(wantBytes))
+			b.SetBytes(int64(fx.expectedBytes))
 			for b.Loop() {
 				summary, err := scanner.Scan(b.Context(), newSource(), nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				if summary.Findings != fx.expectedFindings || summary.BytesInspected != wantBytes {
+				if summary.Findings != fx.expectedFindings || summary.BytesInspected != fx.expectedBytes {
 					b.Fatalf("scan mismatch: findings=%d (want %d) bytes=%d (want %d)",
-						summary.Findings, fx.expectedFindings, summary.BytesInspected, wantBytes)
+						summary.Findings, fx.expectedFindings, summary.BytesInspected, fx.expectedBytes)
 				}
 			}
 		})
@@ -396,30 +397,8 @@ func BenchmarkGit(b *testing.B) {
 	fx := getGitFixtures(b)
 
 	b.Run("History", func(b *testing.B) {
-		var wantFrags, wantBytes atomic.Int64
-		//nolint:exhaustruct // Exercise standard gogit defaults.
-		warmSrc := &gogit.Source{
-			RepoPath:              fx.repoDir,
-			MaxArchiveDepth:       defaultArchiveDepth,
-			BuiltinArchiveFormats: true,
-		}
-		if err := warmSrc.Fragments(b.Context(), func(f sources.Fragment, err error) error {
-			if err == nil {
-				wantFrags.Add(1)
-				wantBytes.Add(int64(len(f.Raw)))
-			}
-			return err
-		}); err != nil {
-			b.Fatal(err)
-		}
-		if wantFrags.Load() == 0 || wantBytes.Load() == 0 {
-			b.Fatal("git history fixture yielded no fragments")
-		}
-		expectedFrags := wantFrags.Load()
-		expectedBytes := wantBytes.Load()
-
 		b.ReportAllocs()
-		b.SetBytes(expectedBytes)
+		b.SetBytes(fx.historyBytes)
 		for b.Loop() {
 			var frags, nbytes atomic.Int64
 			//nolint:exhaustruct // Exercise standard gogit defaults.
@@ -438,39 +417,16 @@ func BenchmarkGit(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if frags.Load() != expectedFrags || nbytes.Load() != expectedBytes {
+			if frags.Load() != fx.historyFrags || nbytes.Load() != fx.historyBytes {
 				b.Fatalf("git history mismatch: frags=%d/%d bytes=%d/%d",
-					frags.Load(), expectedFrags, nbytes.Load(), expectedBytes)
+					frags.Load(), fx.historyFrags, nbytes.Load(), fx.historyBytes)
 			}
 		}
 	})
 
 	b.Run("Incremental", func(b *testing.B) {
-		var wantFrags, wantBytes atomic.Int64
-		//nolint:exhaustruct // Exercise standard gogit incremental range defaults.
-		warmSrc := &gogit.Source{
-			RepoPath:              fx.repoDir,
-			Revision:              fx.incrementalRevision,
-			MaxArchiveDepth:       defaultArchiveDepth,
-			BuiltinArchiveFormats: true,
-		}
-		if err := warmSrc.Fragments(b.Context(), func(f sources.Fragment, err error) error {
-			if err == nil {
-				wantFrags.Add(1)
-				wantBytes.Add(int64(len(f.Raw)))
-			}
-			return err
-		}); err != nil {
-			b.Fatal(err)
-		}
-		if wantFrags.Load() == 0 || wantBytes.Load() == 0 {
-			b.Fatal("git incremental fixture yielded no fragments")
-		}
-		expectedFrags := wantFrags.Load()
-		expectedBytes := wantBytes.Load()
-
 		b.ReportAllocs()
-		b.SetBytes(expectedBytes)
+		b.SetBytes(fx.incrementalBytes)
 		for b.Loop() {
 			var frags, nbytes atomic.Int64
 			//nolint:exhaustruct // Exercise standard gogit incremental range defaults.
@@ -490,40 +446,16 @@ func BenchmarkGit(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if frags.Load() != expectedFrags || nbytes.Load() != expectedBytes {
+			if frags.Load() != fx.incrementalFrags || nbytes.Load() != fx.incrementalBytes {
 				b.Fatalf("git incremental mismatch: frags=%d/%d bytes=%d/%d",
-					frags.Load(), expectedFrags, nbytes.Load(), expectedBytes)
+					frags.Load(), fx.incrementalFrags, nbytes.Load(), fx.incrementalBytes)
 			}
 		}
 	})
 
 	b.Run("Objects", func(b *testing.B) {
-		var wantFrags, wantBytes atomic.Int64
-		//nolint:exhaustruct // Exercise whole-blob pack scanning.
-		warmSrc := &gogit.Source{
-			RepoPath:              fx.repoDir,
-			Include:               []string{"objects"},
-			Exclude:               []string{"history"},
-			MaxArchiveDepth:       defaultArchiveDepth,
-			BuiltinArchiveFormats: true,
-		}
-		if err := warmSrc.Fragments(b.Context(), func(f sources.Fragment, err error) error {
-			if err == nil {
-				wantFrags.Add(1)
-				wantBytes.Add(int64(len(f.Raw)))
-			}
-			return err
-		}); err != nil {
-			b.Fatal(err)
-		}
-		if wantFrags.Load() == 0 || wantBytes.Load() == 0 {
-			b.Fatal("git objects fixture yielded no fragments")
-		}
-		expectedFrags := wantFrags.Load()
-		expectedBytes := wantBytes.Load()
-
 		b.ReportAllocs()
-		b.SetBytes(expectedBytes)
+		b.SetBytes(fx.objectsBytes)
 		for b.Loop() {
 			var frags, nbytes atomic.Int64
 			//nolint:exhaustruct // Exercise whole-blob pack scanning.
@@ -544,9 +476,9 @@ func BenchmarkGit(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if frags.Load() != expectedFrags || nbytes.Load() != expectedBytes {
+			if frags.Load() != fx.objectsBlobs || nbytes.Load() != fx.objectsBytes {
 				b.Fatalf("git objects mismatch: frags=%d/%d bytes=%d/%d",
-					frags.Load(), expectedFrags, nbytes.Load(), expectedBytes)
+					frags.Load(), fx.objectsBlobs, nbytes.Load(), fx.objectsBytes)
 			}
 		}
 	})
@@ -571,21 +503,20 @@ func BenchmarkGit(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if warm.Findings != fx.expectedFindings || warm.BytesInspected == 0 {
-				b.Fatalf("warmup mismatch: findings=%d (want %d) bytes=%d rules=%v",
-					warm.Findings, fx.expectedFindings, warm.BytesInspected, rules)
+			if warm.Findings != fx.expectedFindings || warm.BytesInspected != fx.combinedBytes {
+				b.Fatalf("warmup mismatch: findings=%d (want %d) bytes=%d (want %d) rules=%v",
+					warm.Findings, fx.expectedFindings, warm.BytesInspected, fx.combinedBytes, rules)
 			}
-			wantBytes := warm.BytesInspected
 			b.ReportAllocs()
-			b.SetBytes(int64(wantBytes))
+			b.SetBytes(int64(fx.combinedBytes))
 			for b.Loop() {
 				summary, err := scanner.Scan(b.Context(), newSource(), nil)
 				if err != nil {
 					b.Fatal(err)
 				}
-				if summary.Findings != fx.expectedFindings || summary.BytesInspected != wantBytes {
+				if summary.Findings != fx.expectedFindings || summary.BytesInspected != fx.combinedBytes {
 					b.Fatalf("scan mismatch: findings=%d (want %d) bytes=%d (want %d)",
-						summary.Findings, fx.expectedFindings, summary.BytesInspected, wantBytes)
+						summary.Findings, fx.expectedFindings, summary.BytesInspected, fx.combinedBytes)
 				}
 			}
 		})

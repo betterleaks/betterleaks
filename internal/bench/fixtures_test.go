@@ -5,8 +5,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"os"
@@ -21,7 +23,7 @@ import (
 )
 
 const (
-	fixtureSchemaVersion = "v1"
+	fixtureSchemaVersion = "v2"
 
 	smallFileDirs        = 64
 	smallFilesPerDir     = 64 // 4,096 files total
@@ -47,9 +49,14 @@ var (
 	ownedFixtureRoot   string
 	externalFixtureDir = os.Getenv("BETTERLEAKS_BENCH_FIXTURE_DIR")
 
-	scanFixtureOnce sync.Once
-	scanFixtureVal  *scanFixtures
-	scanFixtureErr  error
+	scanCleanOnce     sync.Once
+	scanCleanVal      *scanCleanFixture
+	scanNearMissOnce  sync.Once
+	scanNearMissVal   *scanNearMissFixture
+	scanDetectionOnce sync.Once
+	scanDetectionVal  *scanDetectionFixture
+	scanRedactOnce    sync.Once
+	scanRedactVal     *scanRedactFixture
 
 	fsSmallOnce sync.Once
 	fsSmallVal  *fsSmallFixture
@@ -250,146 +257,172 @@ func makeBinaryPayload(seed, size int) []byte {
 	return buf
 }
 
-// --- In-memory Scan fixtures ---
+// --- In-memory Scan fixtures (built independently so memory benchmarks never
+// retain unrelated 40 MB fixtures in the process heap) ---
 
-type scanFixtures struct {
-	cleanFragments     []sources.Fragment
-	cleanBytes         int64
-	nearMissFragments  []sources.Fragment
-	nearMissBytes      int64
-	detectionFragments []sources.Fragment
-	detectionBytes     int64
-	detectionExpected  int
-	detectionMultipart int
-	redactInput        string
-	redactSecrets      []string
+type scanCleanFixture struct {
+	fragments []sources.Fragment
+	bytes     int64
 }
 
-func getScanFixtures(b *testing.B) *scanFixtures {
+func getScanCleanFixture(b *testing.B) *scanCleanFixture {
 	b.Helper()
-	scanFixtureOnce.Do(func() {
-		scanFixtureVal = buildScanFixtures()
+	scanCleanOnce.Do(func() {
+		const cleanFrags = 640
+		const cleanFragBytes = throughputBytesTotal / cleanFrags
+		frags := make([]sources.Fragment, cleanFrags)
+		var total int64
+		for i := range cleanFrags {
+			raw := string(makeCleanLogBytes(i+1, cleanFragBytes))
+			frags[i] = sources.Fragment{
+				Raw:               raw,
+				StartLine:         1,
+				StartColumnOffset: 0,
+				Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("logs/app-%03d.log", i)},
+			}
+			total += int64(len(raw))
+		}
+		scanCleanVal = &scanCleanFixture{fragments: frags, bytes: total}
 	})
-	if scanFixtureErr != nil {
-		b.Fatal(scanFixtureErr)
-	}
-	return scanFixtureVal
+	return scanCleanVal
 }
 
-func buildScanFixtures() *scanFixtures {
-	var f scanFixtures
+type scanNearMissFixture struct {
+	fragments []sources.Fragment
+	bytes     int64
+}
 
-	// 1. Clean: 40 MB across 640 x 62.5 KB fragments.
-	const cleanFrags = 640
-	const cleanFragBytes = throughputBytesTotal / cleanFrags
-	f.cleanFragments = make([]sources.Fragment, cleanFrags)
-	for i := range cleanFrags {
-		raw := string(makeCleanLogBytes(i+1, cleanFragBytes))
-		f.cleanFragments[i] = sources.Fragment{
-			Raw:               raw,
-			StartLine:         1,
-			StartColumnOffset: 0,
-			Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("logs/app-%03d.log", i)},
+func getScanNearMissFixture(b *testing.B) *scanNearMissFixture {
+	b.Helper()
+	scanNearMissOnce.Do(func() {
+		const nearMissFrags = 16
+		frags := make([]sources.Fragment, nearMissFrags)
+		var total int64
+		for i := range nearMissFrags {
+			var sb strings.Builder
+			sb.Grow(16 * 1024)
+			for j := range 16 {
+				sb.WriteString(makeNearMissBlock(i*16 + j))
+				sb.WriteByte('\n')
+			}
+			raw := sb.String()
+			frags[i] = sources.Fragment{
+				Raw:               raw,
+				StartLine:         1,
+				StartColumnOffset: 0,
+				Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("deploy/service-%02d.toml", i)},
+			}
+			total += int64(len(raw))
 		}
-		f.cleanBytes += int64(len(raw))
-	}
+		scanNearMissVal = &scanNearMissFixture{fragments: frags, bytes: total}
+	})
+	return scanNearMissVal
+}
 
-	// 2. NearMiss: ~256 KB across 16 fragments of keyword-dense non-secrets.
-	const nearMissFrags = 16
-	f.nearMissFragments = make([]sources.Fragment, nearMissFrags)
-	for i := range nearMissFrags {
-		var sb strings.Builder
-		sb.Grow(16 * 1024)
-		for j := range 16 {
-			sb.WriteString(makeNearMissBlock(i*16 + j))
-			sb.WriteByte('\n')
-		}
-		raw := sb.String()
-		f.nearMissFragments[i] = sources.Fragment{
-			Raw:               raw,
-			StartLine:         1,
-			StartColumnOffset: 0,
-			Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("deploy/service-%02d.toml", i)},
-		}
-		f.nearMissBytes += int64(len(raw))
-	}
+type scanDetectionFixture struct {
+	fragments []sources.Fragment
+	bytes     int64
+	expected  int
+	multipart int
+}
 
-	// 3. Detection: 256 config fragments with 64 findings (32 raw, 16 encoded, 16 multipart).
-	gen := newSyntheticSecrets(42)
-	const detFrags = 256
-	f.detectionFragments = make([]sources.Fragment, detFrags)
-	for i := range detFrags {
-		var sb strings.Builder
-		sb.Grow(4096)
-		sb.WriteString(makeCleanCodeBlock(i, 24))
-		sb.WriteString(makeNearMissBlock(i))
-		switch {
-		case i < 32:
+func getScanDetectionFixture(b *testing.B) *scanDetectionFixture {
+	b.Helper()
+	scanDetectionOnce.Do(func() {
+		gen := newSyntheticSecrets(42)
+		const detFrags = 256
+		frags := make([]sources.Fragment, detFrags)
+		var total int64
+		var expected, multipart int
+		for i := range detFrags {
+			var sb strings.Builder
+			sb.Grow(4096)
+			sb.WriteString(makeCleanCodeBlock(i, 24))
+			sb.WriteString(makeNearMissBlock(i))
+			switch {
+			case i < 32:
+				switch i % 3 {
+				case 0:
+					fmt.Fprintf(&sb, "GITHUB_TOKEN=%q\n", gen.githubPAT())
+				case 1:
+					fmt.Fprintf(&sb, "STRIPE_KEY=%q\n", gen.stripeKey())
+				default:
+					fmt.Fprintf(&sb, "AWS_ACCESS_KEY_ID=%q\n", gen.awsAccessKey())
+				}
+				expected++
+			case i < 48:
+				idx := i - 32
+				switch idx % 3 {
+				case 0:
+					// Single base64 encoded token (neutral field name so only the decoded rule fires).
+					enc := base64.StdEncoding.EncodeToString([]byte("value=" + gen.githubPAT()))
+					fmt.Fprintf(&sb, "PAYLOAD_B64=%q\n", enc)
+				case 1:
+					// Double base64 encoded token (exercises recursive decode depth).
+					inner := base64.StdEncoding.EncodeToString([]byte("value=" + gen.stripeKey()))
+					outer := base64.StdEncoding.EncodeToString([]byte(inner))
+					fmt.Fprintf(&sb, "PAYLOAD_NESTED=%q\n", outer)
+				default:
+					// Hex encoded token.
+					enc := hex.EncodeToString([]byte("value=" + gen.githubOAuth()))
+					fmt.Fprintf(&sb, "PAYLOAD_HEX=%q\n", enc)
+				}
+				expected++
+			case i < 64:
+				// Required multipart rule: github-app-client-secret + github-app-client-id.
+				cid, csec := gen.githubAppPair()
+				fmt.Fprintf(&sb, "github_client_id = %q\ngithub_client_secret = %q\n", cid, csec)
+				expected++
+				multipart++
+			}
+			raw := sb.String()
+			frags[i] = sources.Fragment{
+				Raw:               raw,
+				StartLine:         1,
+				StartColumnOffset: 0,
+				Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("deploy/service-%03d.conf", i)},
+			}
+			total += int64(len(raw))
+		}
+		scanDetectionVal = &scanDetectionFixture{
+			fragments: frags,
+			bytes:     total,
+			expected:  expected,
+			multipart: multipart,
+		}
+	})
+	return scanDetectionVal
+}
+
+type scanRedactFixture struct {
+	input   string
+	secrets []string
+}
+
+func getScanRedactFixture(b *testing.B) *scanRedactFixture {
+	b.Helper()
+	scanRedactOnce.Do(func() {
+		redactGen := newSyntheticSecrets(99)
+		var rb strings.Builder
+		rb.Grow(512 * 1024)
+		var secrets []string
+		for i := range 32 {
+			rb.Write(makeCleanLogBytes(i+500, 14*1024))
+			var sec string
 			switch i % 3 {
 			case 0:
-				fmt.Fprintf(&sb, "GITHUB_TOKEN=%q\n", gen.githubPAT())
+				sec = redactGen.githubPAT()
 			case 1:
-				fmt.Fprintf(&sb, "STRIPE_KEY=%q\n", gen.stripeKey())
+				sec = redactGen.stripeKey()
 			default:
-				fmt.Fprintf(&sb, "AWS_ACCESS_KEY_ID=%q\n", gen.awsAccessKey())
+				sec = redactGen.githubOAuth()
 			}
-			f.detectionExpected++
-		case i < 48:
-			idx := i - 32
-			switch idx % 3 {
-			case 0:
-				// Single base64 encoded token (neutral field name so only the decoded rule fires).
-				enc := base64.StdEncoding.EncodeToString([]byte("value=" + gen.githubPAT()))
-				fmt.Fprintf(&sb, "PAYLOAD_B64=%q\n", enc)
-			case 1:
-				// Double base64 encoded token (exercises recursive decode depth).
-				inner := base64.StdEncoding.EncodeToString([]byte("value=" + gen.stripeKey()))
-				outer := base64.StdEncoding.EncodeToString([]byte(inner))
-				fmt.Fprintf(&sb, "PAYLOAD_NESTED=%q\n", outer)
-			default:
-				// Hex encoded token.
-				enc := hex.EncodeToString([]byte("value=" + gen.githubOAuth()))
-				fmt.Fprintf(&sb, "PAYLOAD_HEX=%q\n", enc)
-			}
-			f.detectionExpected++
-		case i < 64:
-			// Required multipart rule: github-app-client-secret + github-app-client-id.
-			cid, csec := gen.githubAppPair()
-			fmt.Fprintf(&sb, "github_client_id = %q\ngithub_client_secret = %q\n", cid, csec)
-			f.detectionExpected++
-			f.detectionMultipart++
+			secrets = append(secrets, sec)
+			fmt.Fprintf(&rb, "2026-12-21T09:10:%02dZ WARN request failed auth=%s retry_auth=%s\n", i%60, sec, sec)
 		}
-		raw := sb.String()
-		f.detectionFragments[i] = sources.Fragment{
-			Raw:               raw,
-			StartLine:         1,
-			StartColumnOffset: 0,
-			Attributes:        map[string]string{sources.AttrPath: fmt.Sprintf("deploy/service-%03d.conf", i)},
-		}
-		f.detectionBytes += int64(len(raw))
-	}
-
-	// 4. Redact: ~512 KB log stream with 32 unique secrets (each repeated twice).
-	redactGen := newSyntheticSecrets(99)
-	var rb strings.Builder
-	rb.Grow(512 * 1024)
-	for i := range 32 {
-		rb.Write(makeCleanLogBytes(i+500, 14*1024))
-		var sec string
-		switch i % 3 {
-		case 0:
-			sec = redactGen.githubPAT()
-		case 1:
-			sec = redactGen.stripeKey()
-		default:
-			sec = redactGen.githubOAuth()
-		}
-		f.redactSecrets = append(f.redactSecrets, sec)
-		fmt.Fprintf(&rb, "2026-12-21T09:10:%02dZ WARN request failed auth=%s retry_auth=%s\n", i%60, sec, sec)
-	}
-	f.redactInput = rb.String()
-
-	return &f
+		scanRedactVal = &scanRedactFixture{input: rb.String(), secrets: secrets}
+	})
+	return scanRedactVal
 }
 
 // --- Filesystem fixtures ---
@@ -477,21 +510,42 @@ func getFSThroughputFixture(b *testing.B) *fsThroughputFixture {
 type fsMixedFixture struct {
 	dir              string
 	expectedFindings int
+	expectedBytes    uint64
 }
 
 func getFSMixedFixture(b *testing.B) *fsMixedFixture {
 	b.Helper()
 	fsMixedOnce.Do(func() {
+		var expectedBytes uint64
 		dir, err := ensureFixtureDir("fs-mixed", func(root string) error {
-			return buildFSMixedTree(filepath.Join(root, "data"))
+			n, err := buildFSMixedTree(filepath.Join(root, "data"))
+			if err != nil {
+				return err
+			}
+			expectedBytes = n
+			return os.WriteFile(filepath.Join(root, "bytes.txt"), []byte(strconv.FormatUint(n, 10)+"\n"), 0o600)
 		})
 		if err != nil {
 			fsMixedErr = err
 			return
 		}
+		if expectedBytes == 0 {
+			raw, readErr := os.ReadFile(filepath.Join(dir, "bytes.txt"))
+			if readErr != nil {
+				fsMixedErr = readErr
+				return
+			}
+			parsed, parseErr := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+			if parseErr != nil {
+				fsMixedErr = parseErr
+				return
+			}
+			expectedBytes = parsed
+		}
 		fsMixedVal = &fsMixedFixture{
 			dir:              filepath.Join(dir, "data"),
 			expectedFindings: mixedRawFindings + mixedEncodedFindings + mixedMultiFindings + mixedArchiveFindings,
+			expectedBytes:    expectedBytes,
 		}
 	})
 	if fsMixedErr != nil {
@@ -500,14 +554,15 @@ func getFSMixedFixture(b *testing.B) *fsMixedFixture {
 	return fsMixedVal
 }
 
-func buildFSMixedTree(root string) error {
+func buildFSMixedTree(root string) (uint64, error) {
 	gen := newSyntheticSecrets(1337)
+	var expectedTextBytes uint64
 
 	// 1. 512 config/source files across subdirectories, with 64 findings + near-misses.
 	for i := range mixedConfigFiles {
 		sub := filepath.Join(root, "services", fmt.Sprintf("svc_%02d", i%16))
 		if err := os.MkdirAll(sub, 0o755); err != nil {
-			return err
+			return 0, err
 		}
 		var sb strings.Builder
 		sb.Grow(2048)
@@ -539,8 +594,10 @@ func buildFSMixedTree(root string) error {
 			cid, csec := gen.githubAppPair()
 			fmt.Fprintf(&sb, "github_client_id = %q\ngithub_client_secret = %q\n", cid, csec)
 		}
-		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("config_%03d.toml", i)), []byte(sb.String()), 0o600); err != nil {
-			return err
+		data := []byte(sb.String())
+		expectedTextBytes += uint64(len(data))
+		if err := os.WriteFile(filepath.Join(sub, fmt.Sprintf("config_%03d.toml", i)), data, 0o600); err != nil {
+			return 0, err
 		}
 	}
 
@@ -550,71 +607,86 @@ func buildFSMixedTree(root string) error {
 	for pkg := range 16 {
 		nmDir := filepath.Join(root, "node_modules", fmt.Sprintf("dep-%02d", pkg))
 		if err := os.MkdirAll(nmDir, 0o755); err != nil {
-			return err
+			return 0, err
 		}
 		for f := range 16 {
 			body := fmt.Sprintf("// prefiltered dependency %d-%d\nconst ignored = %q;\n", pkg, f, gen.githubPAT())
 			if err := os.WriteFile(filepath.Join(nmDir, fmt.Sprintf("mod_%02d.js", f)), []byte(body), 0o600); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
 	if err := os.WriteFile(filepath.Join(root, "package-lock.json"), []byte(`{"ignored":"`+gen.githubPAT()+`"}`), 0o600); err != nil {
-		return err
+		return 0, err
 	}
 	if err := os.WriteFile(filepath.Join(root, "go.sum"), []byte("example.com/mod v1.0.0 h1:deadbeef\n"), 0o600); err != nil {
-		return err
+		return 0, err
 	}
 	if err := os.MkdirAll(filepath.Join(root, "assets"), 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	for i := range 8 {
 		if err := os.WriteFile(filepath.Join(root, "assets", fmt.Sprintf("img_%02d.png", i)), makeBinaryPayload(i, 32*1024), 0o600); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
-	// 3. Non-archive binaries (not prefiltered by path; must be probed & skipped quickly).
+	// 3. Non-archive binaries (not prefiltered by path; probed as non-archives and scanned raw).
 	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	for i := range 8 {
-		if err := os.WriteFile(filepath.Join(root, "bin", fmt.Sprintf("blob_%02d.dat", i)), makeBinaryPayload(i+100, 256*1024), 0o600); err != nil {
-			return err
+		blob := makeBinaryPayload(i+100, 256*1024)
+		expectedTextBytes += uint64(len(blob))
+		if err := os.WriteFile(filepath.Join(root, "bin", fmt.Sprintf("blob_%02d.dat", i)), blob, 0o600); err != nil {
+			return 0, err
 		}
 	}
 
 	// 4. Archives (.zip and nested .tar.gz containing .zip) with 6 synthetic findings.
 	if err := os.MkdirAll(filepath.Join(root, "archives"), 0o755); err != nil {
-		return err
+		return 0, err
 	}
-	zipBytes, err := buildZipArchive(map[string][]byte{
+	zipEntries := map[string][]byte{
 		"clean.txt":    []byte(makeCleanCodeBlock(1, 20)),
 		"secrets1.env": []byte("TOKEN_A=" + gen.githubPAT() + "\nTOKEN_B=" + gen.stripeKey() + "\n"),
 		"secrets2.env": []byte("AWS_KEY=" + gen.awsAccessKey() + "\n"),
-	})
+	}
+	for _, data := range zipEntries {
+		expectedTextBytes += uint64(len(data))
+	}
+	zipBytes, err := buildZipArchive(zipEntries)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := os.WriteFile(filepath.Join(root, "archives", "bundle.zip"), zipBytes, 0o600); err != nil {
-		return err
+		return 0, err
 	}
 
-	innerZip, err := buildZipArchive(map[string][]byte{
+	innerEntries := map[string][]byte{
 		"nested/creds.env": []byte("NESTED_GH=" + gen.githubOAuth() + "\nNESTED_STRIPE=" + gen.stripeKey() + "\n"),
-	})
-	if err != nil {
-		return err
 	}
-	targzBytes, err := buildTarGzArchive(map[string][]byte{
+	for _, data := range innerEntries {
+		expectedTextBytes += uint64(len(data))
+	}
+	innerZip, err := buildZipArchive(innerEntries)
+	if err != nil {
+		return 0, err
+	}
+	tarEntries := map[string][]byte{
 		"readme.txt": []byte(makeCleanCodeBlock(2, 16)),
 		"top.env":    []byte("TOP_TOKEN=" + gen.githubPAT() + "\n"),
 		"inner.zip":  innerZip,
-	})
-	if err != nil {
-		return err
 	}
-	return os.WriteFile(filepath.Join(root, "archives", "release.tar.gz"), targzBytes, 0o600)
+	expectedTextBytes += uint64(len(tarEntries["readme.txt"]) + len(tarEntries["top.env"]))
+	targzBytes, err := buildTarGzArchive(tarEntries)
+	if err != nil {
+		return 0, err
+	}
+	if err := os.WriteFile(filepath.Join(root, "archives", "release.tar.gz"), targzBytes, 0o600); err != nil {
+		return 0, err
+	}
+	return expectedTextBytes, nil
 }
 
 func buildZipArchive(entries map[string][]byte) ([]byte, error) {
@@ -683,6 +755,13 @@ type gitFixtures struct {
 	repoDir             string
 	incrementalRevision string
 	expectedFindings    int
+	historyFrags        int64
+	historyBytes        int64
+	combinedBytes       uint64
+	incrementalFrags    int64
+	incrementalBytes    int64
+	objectsBlobs        int64
+	objectsBytes        int64
 }
 
 func getGitFixtures(b *testing.B) *gitFixtures {
@@ -701,7 +780,7 @@ func getGitFixtures(b *testing.B) *gitFixtures {
 			gitFixtureErr = err
 			return
 		}
-		if meta.expectedFindings == 0 {
+		if meta.ExpectedFindings == 0 {
 			meta, err = readGitFixtureMeta(dir)
 			if err != nil {
 				gitFixtureErr = err
@@ -710,8 +789,15 @@ func getGitFixtures(b *testing.B) *gitFixtures {
 		}
 		gitFixtureVal = &gitFixtures{
 			repoDir:             filepath.Join(dir, "repo.git"),
-			incrementalRevision: meta.incrementalRevision,
-			expectedFindings:    meta.expectedFindings,
+			incrementalRevision: meta.IncrementalRevision,
+			expectedFindings:    meta.ExpectedFindings,
+			historyFrags:        meta.HistoryFrags,
+			historyBytes:        meta.HistoryBytes,
+			combinedBytes:       meta.CombinedBytes,
+			incrementalFrags:    meta.IncrementalFrags,
+			incrementalBytes:    meta.IncrementalBytes,
+			objectsBlobs:        meta.ObjectsBlobs,
+			objectsBytes:        meta.ObjectsBytes,
 		}
 	})
 	if gitFixtureErr != nil {
@@ -721,32 +807,35 @@ func getGitFixtures(b *testing.B) *gitFixtures {
 }
 
 type gitFixtureMeta struct {
-	incrementalRevision string
-	expectedFindings    int
+	IncrementalRevision string `json:"incremental_revision"`
+	ExpectedFindings    int    `json:"expected_findings"`
+	HistoryFrags        int64  `json:"history_frags"`
+	HistoryBytes        int64  `json:"history_bytes"`
+	CombinedBytes       uint64 `json:"combined_bytes"`
+	IncrementalFrags    int64  `json:"incremental_frags"`
+	IncrementalBytes    int64  `json:"incremental_bytes"`
+	ObjectsBlobs        int64  `json:"objects_blobs"`
+	ObjectsBytes        int64  `json:"objects_bytes"`
 }
 
 func writeGitFixtureMeta(root string, meta gitFixtureMeta) error {
-	content := fmt.Sprintf("%s\n%d\n", meta.incrementalRevision, meta.expectedFindings)
-	return os.WriteFile(filepath.Join(root, "meta.txt"), []byte(content), 0o600)
+	raw, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(root, "meta.json"), raw, 0o600)
 }
 
 func readGitFixtureMeta(root string) (gitFixtureMeta, error) {
-	raw, err := os.ReadFile(filepath.Join(root, "meta.txt"))
+	raw, err := os.ReadFile(filepath.Join(root, "meta.json"))
 	if err != nil {
 		return gitFixtureMeta{}, err
 	}
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		return gitFixtureMeta{}, fmt.Errorf("invalid git fixture meta: %q", string(raw))
-	}
-	findings, err := strconv.Atoi(lines[1])
-	if err != nil {
+	var meta gitFixtureMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
 		return gitFixtureMeta{}, err
 	}
-	return gitFixtureMeta{
-		incrementalRevision: lines[0],
-		expectedFindings:    findings,
-	}, nil
+	return meta, nil
 }
 
 func buildPackedGitRepo(root string) (gitFixtureMeta, error) {
@@ -771,11 +860,20 @@ func buildPackedGitRepo(root string) (gitFixtureMeta, error) {
 			fmt.Fprintf(&stream, "merge :%d\n", mergeMark)
 		}
 	}
+	// Track unique blobs independently (using Git's own blob SHA-1) so Objects
+	// benchmarks assert exact ground truth rather than gogit's own output.
+	uniqueBlobs := make(map[[sha1.Size]byte]int64)
 	writeModify := func(path string, data []byte) {
 		fmt.Fprintf(&stream, "M 100644 inline %s\n", path)
 		fmt.Fprintf(&stream, "data %d\n", len(data))
 		stream.Write(data)
 		stream.WriteByte('\n')
+		h := sha1.New()
+		fmt.Fprintf(h, "blob %d\x00", len(data))
+		_, _ = h.Write(data)
+		var sum [sha1.Size]byte
+		copy(sum[:], h.Sum(nil))
+		uniqueBlobs[sum] = int64(len(data))
 	}
 	writeDelete := func(path string) {
 		fmt.Fprintf(&stream, "D %s\n", path)
@@ -944,10 +1042,84 @@ func buildPackedGitRepo(root string) (gitFixtureMeta, error) {
 		return gitFixtureMeta{}, err
 	}
 
+	var objectsBytes int64
+	for _, n := range uniqueBlobs {
+		objectsBytes += n
+	}
+
+	incRev := baseSHA + ".." + headSHA
+	histFrags, histBytes, combinedBytes, err := countGitDiffWorkload(repoDir, "main")
+	if err != nil {
+		return gitFixtureMeta{}, fmt.Errorf("measure git history ground truth: %w", err)
+	}
+	incFrags, incBytes, _, err := countGitDiffWorkload(repoDir, incRev)
+	if err != nil {
+		return gitFixtureMeta{}, fmt.Errorf("measure git incremental ground truth: %w", err)
+	}
+
 	return gitFixtureMeta{
-		incrementalRevision: baseSHA + ".." + headSHA,
-		expectedFindings:    expectedFindings,
+		IncrementalRevision: incRev,
+		ExpectedFindings:    expectedFindings,
+		HistoryFrags:        histFrags,
+		HistoryBytes:        histBytes,
+		CombinedBytes:       combinedBytes,
+		IncrementalFrags:    incFrags,
+		IncrementalBytes:    incBytes,
+		ObjectsBlobs:        int64(len(uniqueBlobs)),
+		ObjectsBytes:        objectsBytes,
 	}, nil
+}
+
+// countGitDiffWorkload computes independent expected fragment and added-line
+// byte counts using `git log --no-merges -M -p -U0` so Git benchmarks never
+// validate gogit against its own output.
+func countGitDiffWorkload(repoDir, rev string) (int64, int64, uint64, error) {
+	cmd := hermeticGitCmd(repoDir, "log", "--no-merges", "-M", "-p", "-U0", "--no-color", "--format=", rev)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("git log %s: %w: %s", rev, err, out)
+	}
+
+	var (
+		frags         int64
+		totalBytes    int64
+		combinedBytes uint64
+		currentPath   string
+		inHunk        bool
+		hunkBytes     int64
+	)
+	flushHunk := func() {
+		if hunkBytes > 0 {
+			frags++
+			totalBytes += hunkBytes
+			if !strings.HasPrefix(currentPath, "node_modules/") {
+				combinedBytes += uint64(hunkBytes)
+			}
+			hunkBytes = 0
+		}
+	}
+
+	for line := range strings.Lines(string(out)) {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			flushHunk()
+			inHunk = false
+			currentPath = ""
+			if idx := strings.LastIndex(line, " b/"); idx >= 0 {
+				currentPath = strings.TrimSpace(line[idx+3:])
+			}
+		case strings.HasPrefix(line, "Binary files "):
+			flushHunk()
+			inHunk = false
+		case strings.HasPrefix(line, "@@ "):
+			flushHunk()
+			inHunk = true
+		case inHunk && strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ "):
+			hunkBytes += int64(len(line) - 1)
+		}
+	}
+	flushHunk()
+	return frags, totalBytes, combinedBytes, nil
 }
 
 func hermeticGitCmd(gitDir string, args ...string) *exec.Cmd {
