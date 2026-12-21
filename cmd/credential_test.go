@@ -702,6 +702,7 @@ revoke = '''{"result": "revoked"}'''
 
 func TestReadCredentialInputLimitsStdin(t *testing.T) {
 	_, err := readCredentialInput(
+		t.Context(),
 		strings.NewReader(strings.Repeat("x", maxCredentialInputBytes+1)),
 		&CredentialFlags{},
 	)

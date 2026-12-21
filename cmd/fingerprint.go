@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -40,7 +41,7 @@ func (cmd *FingerprintCmd) Run(runtime *commandRuntime) error {
 	if err != nil {
 		return err
 	}
-	secret, err := readFingerprintInput(runtime.stdin, runtime.stderr, term.IsTerminal, term.ReadPassword)
+	secret, err := readFingerprintInput(runtime.logContext(), runtime.stdin, runtime.stderr, term.IsTerminal, term.ReadPassword)
 	if err != nil {
 		return err
 	}
@@ -54,12 +55,14 @@ func (cmd *FingerprintCmd) Run(runtime *commandRuntime) error {
 	return err
 }
 
-func readFingerprintInput(in io.Reader, stderr io.Writer, isTerminal func(int) bool, readPassword func(int) ([]byte, error)) ([]byte, error) {
+func readFingerprintInput(ctx context.Context, in io.Reader, stderr io.Writer, isTerminal func(int) bool, readPassword func(int) ([]byte, error)) ([]byte, error) {
 	if file, ok := in.(interface{ Fd() uintptr }); ok && isTerminal(int(file.Fd())) {
 		_, _ = fmt.Fprint(stderr, "Secret: ")
 		secret, err := readPassword(int(file.Fd()))
 		_, _ = fmt.Fprintln(stderr)
 		return secret, err
 	}
-	return io.ReadAll(io.LimitReader(in, maxFingerprintBytes+1))
+	input, closeInput := cancellableStdin(ctx, in)
+	defer closeInput()
+	return io.ReadAll(io.LimitReader(input, maxFingerprintBytes+1))
 }

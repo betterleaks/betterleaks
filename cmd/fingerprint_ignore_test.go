@@ -44,6 +44,7 @@ func TestFingerprintCommandHashesExactPipedBytes(t *testing.T) {
 func TestFingerprintTerminalInputUsesHiddenReader(t *testing.T) {
 	stderr := new(bytes.Buffer)
 	secret, err := readFingerprintInput(
+		t.Context(),
 		fakeTerminal{strings.NewReader("ignored")},
 		stderr,
 		func(int) bool { return true },
