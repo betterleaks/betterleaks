@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
+	"github.com/betterleaks/betterleaks/v2/scan"
 )
 
 func TestAnalyzeRuleStatic(t *testing.T) {
@@ -35,12 +37,24 @@ func TestAnalyzeRuleStatic(t *testing.T) {
 	}
 
 	//nolint:exhaustruct // Minimal rule fixture.
-	noKW := analyzeRuleStatic(config.Rule{
-		ID:    "no-kw",
+	noKWUnbounded := analyzeRuleStatic(config.Rule{
+		ID:    "no-kw-unbounded",
+		Regex: `(?i)[a-z0-9]{40}`,
+	}, false)
+	if !noKWUnbounded.noKeywords || !noKWUnbounded.unbounded {
+		t.Fatalf("expected noKeywords + unbounded for keyword-less rule without exact literal: %+v", noKWUnbounded)
+	}
+
+	// A keyword-less rule with a mandatory exact ASCII literal still warns
+	// about missing keywords (runs on every fragment) but is narrowed via
+	// scan's literalGuard fallback.
+	//nolint:exhaustruct // Minimal rule fixture.
+	noKWLit := analyzeRuleStatic(config.Rule{
+		ID:    "no-kw-lit",
 		Regex: `secret_[0-9]{16}`,
 	}, false)
-	if !noKW.noKeywords || !noKW.unbounded {
-		t.Fatalf("expected noKeywords + unbounded for keyword-less rule: %+v", noKW)
+	if !noKWLit.noKeywords || noKWLit.unbounded || !strings.Contains(noKWLit.narrowing, "(lit)") {
+		t.Fatalf("expected noKeywords + (lit) narrowing for exact-literal rule: %+v", noKWLit)
 	}
 }
 
@@ -82,6 +96,45 @@ func TestRunSmokeSpotlightRule(t *testing.T) {
 	}
 }
 
+func TestAnalyzeRuleStaticFallbacks(t *testing.T) {
+	// Prefix-trimmed keyword fallback (trailing punctuation separated by
+	// optional whitespace in the regex).
+	//nolint:exhaustruct // Minimal rule fixture.
+	prefixInfo := analyzeRuleStatic(config.Rule{
+		ID:       "prefix-fallback",
+		Regex:    `(?i)tok_key\s{0,4}=\s{0,4}([a-z0-9]{32})`,
+		Keywords: []string{"tok_key="},
+	}, false)
+	if prefixInfo.unbounded || !strings.Contains(prefixInfo.narrowing, "(prefix)") {
+		t.Fatalf("expected (prefix) fallback narrowing, got: %+v", prefixInfo)
+	}
+
+	// Literal anchor fallback on a real built-in rule whose context keyword
+	// ("resend") does not appear inside the token regex ("re_...").
+	cfg, err := rulebuilder.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range cfg.Rules {
+		if r.ID == "resend-api-key.1" {
+			found = true
+			info := analyzeRuleStatic(r, true)
+			if info.unbounded || !strings.Contains(info.narrowing, "(anchor)") {
+				t.Fatalf("expected resend-api-key.1 to use (anchor) fallback narrowing, got: %+v", info)
+			}
+			for _, w := range info.warnings {
+				if strings.Contains(w, "narrowing disabled") {
+					t.Fatalf("unexpected unbounded warning for resend-api-key.1: %v", info.warnings)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("resend-api-key.1 not found in live rules")
+	}
+}
+
 func TestProbeRuleIgnoresPathGateToExerciseContentRegex(t *testing.T) {
 	// A rule with a Path gate that does not match an empty path must still
 	// execute its content regex during probeRule.
@@ -92,27 +145,33 @@ func TestProbeRuleIgnoresPathGateToExerciseContentRegex(t *testing.T) {
 		Regex:    `(?i)gatedkw[a-z0-9_=-]{0,200}tail`,
 		Keywords: []string{"gatedkw"},
 	}
-	//nolint:exhaustruct // Minimal rule fixture.
-	ungated := config.Rule{
-		ID:       "ungated-heavy",
-		Regex:    gated.Regex,
-		Keywords: gated.Keywords,
+	const sample = "gatedkw_abc123_tail"
+
+	// Confirm the original rule skips ScanString (empty path).
+	//nolint:exhaustruct // Minimal config fixture.
+	rawScanner, err := scan.New(&config.Config{Rules: []config.Rule{gated}}, scan.WithWorkers(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rawScanner.ScanString(sample); len(got) != 0 {
+		t.Fatalf("expected raw path-gated rule to skip empty path, got %d findings", len(got))
 	}
 
-	prGated, err := probeRule(gated, map[string]config.Rule{gated.ID: gated})
+	// Confirm buildProbeConfig removes the path gate so ScanString exercises the content regex.
+	probeCfg := buildProbeConfig(gated, map[string]config.Rule{gated.ID: gated})
+	if probeCfg.Rules[0].Path != "" {
+		t.Fatalf("expected probe config to clear Path, got %q", probeCfg.Rules[0].Path)
+	}
+	probeScanner, err := scan.New(probeCfg, scan.WithWorkers(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	prUngated, err := probeRule(ungated, map[string]config.Rule{ungated.ID: ungated})
-	if err != nil {
-		t.Fatal(err)
+	if got := probeScanner.ScanString(sample); len(got) != 1 {
+		t.Fatalf("expected probe config to match content regex on empty path, got %d findings", len(got))
 	}
-	if prGated.oneLineRE2 == 0 || prGated.oneLineStd == 0 || prGated.multiRE2 == 0 || prGated.multiStd == 0 {
-		t.Fatalf("expected non-zero probe durations for path-gated rule: %+v", prGated)
-	}
-	// If Path were not stripped, the gated rule would bail out in nanoseconds
-	// without running the regex on 64 KB. Verify both run in the same order of magnitude.
-	if prGated.multiStd*10 < prUngated.multiStd {
-		t.Fatalf("path-gated probe appears to have skipped regex: gated=%v ungated=%v", prGated.multiStd, prUngated.multiStd)
+
+	// Also smoke-check probeRule itself without asserting platform-dependent clock ticks.
+	if _, err := probeRule(gated, map[string]config.Rule{gated.ID: gated}); err != nil {
+		t.Fatalf("probeRule failed: %v", err)
 	}
 }

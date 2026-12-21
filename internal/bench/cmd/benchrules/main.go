@@ -46,7 +46,7 @@ const (
 	maxOfflineFileBytes   = 512 << 10
 	probeSizeBytes        = 64 << 10
 	probeMinIterations    = 5
-	probeMaxIterations    = 40
+	probeMaxIterations    = 1024
 	probeTimeBudget       = 15 * time.Millisecond
 	warnRE2ProbeThreshold = 1 * time.Millisecond
 	warnStdProbeThreshold = 5 * time.Millisecond
@@ -335,7 +335,7 @@ func analyzeRuleStatic(r config.Rule, liveRules bool) staticInfo {
 		info.warnings = append(info.warnings, fmt.Sprintf("regex parse error: %v", err))
 		return info
 	}
-	plan := regexspan.Compile(parsed, r.Keywords)
+	plan, strategy := resolveNarrowingPlan(parsed, r.Keywords)
 	if plan == nil {
 		if r.SkipReport {
 			info.narrowing = "component"
@@ -350,6 +350,9 @@ func analyzeRuleStatic(r config.Rule, liveRules bool) staticInfo {
 		return info
 	}
 	info.narrowing = formatPlan(plan)
+	if strategy != "" {
+		info.narrowing += " (" + strategy + ")"
+	}
 	if r.SkipReport {
 		info.narrowing += " (comp)"
 	}
@@ -357,6 +360,53 @@ func analyzeRuleStatic(r config.Rule, liveRules bool) staticInfo {
 		info.narrowing += " +path"
 	}
 	return info
+}
+
+// resolveNarrowingPlan mirrors scan/scanner.go's narrowing fallback sequence:
+// direct keyword windows -> punctuation-trimmed keyword prefix windows ->
+// regex literal anchor windows -> exact mandatory literal guard windows.
+func resolveNarrowingPlan(re *syntax.Regexp, keywords []string) (*regexspan.Plan, string) {
+	if plan := regexspan.Compile(re, keywords); plan != nil {
+		return plan, ""
+	}
+	if plan := compilePrefixWindows(re, keywords); plan != nil {
+		return plan, "prefix"
+	}
+	if plan := compileLiteralWindows(re, keywords); plan != nil {
+		return plan, "anchor"
+	}
+	if lit, before, after := regexspan.RequiredExactLiteral(re); len(lit) >= 2 {
+		if plan := regexspan.MeasurePlan(before, after); plan != nil {
+			return plan, "lit"
+		}
+	}
+	return nil, ""
+}
+
+func compilePrefixWindows(re *syntax.Regexp, keywords []string) *regexspan.Plan {
+	prefixes := make([]string, len(keywords))
+	changed := false
+	for i, keyword := range keywords {
+		prefixes[i] = strings.TrimRightFunc(keyword, func(r rune) bool {
+			return r < 128 && !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+		})
+		changed = changed || prefixes[i] != keyword
+	}
+	if !changed {
+		return nil
+	}
+	return regexspan.Compile(re, prefixes)
+}
+
+func compileLiteralWindows(re *syntax.Regexp, keywords []string) *regexspan.Plan {
+	if len(keywords) == 0 {
+		return nil
+	}
+	anchors := regexspan.Anchors(re)
+	if anchors == nil {
+		return nil
+	}
+	return regexspan.Compile(re, anchors)
 }
 
 func formatPlan(p *regexspan.Plan) string {
@@ -480,12 +530,7 @@ func detectChangedRuleFiles(repoRoot, baseRef string) []string {
 
 // --- Adversarial per-rule probe ---
 
-func probeRule(rule config.Rule, allByID map[string]config.Rule) (probeResult, error) {
-	var res probeResult
-	if rule.Regex == "" {
-		return res, nil
-	}
-
+func buildProbeConfig(rule config.Rule, allByID map[string]config.Rule) *config.Config {
 	// Include target rule and any direct component dependencies.
 	subRules := []config.Rule{rule}
 	added := map[string]bool{rule.ID: true}
@@ -510,7 +555,16 @@ func probeRule(rule config.Rule, allByID map[string]config.Rule) (probeResult, e
 		subRules[i].Path = ""
 	}
 	//nolint:exhaustruct // Minimal config for isolated single-rule probing.
-	subCfg := &config.Config{Rules: subRules}
+	return &config.Config{Rules: subRules}
+}
+
+func probeRule(rule config.Rule, allByID map[string]config.Rule) (probeResult, error) {
+	var res probeResult
+	if rule.Regex == "" {
+		return res, nil
+	}
+
+	subCfg := buildProbeConfig(rule, allByID)
 
 	oneLine := buildSingleLineProbe(rule.Keywords, probeSizeBytes)
 	multiLine := buildMultiLineProbe(rule.Keywords, probeSizeBytes)
@@ -560,13 +614,25 @@ func measureMedianScan(scanner *scan.Scanner, input string) time.Duration {
 	// Warm up once before timing.
 	_ = scanner.ScanString(input)
 
-	samples := make([]time.Duration, 0, probeMaxIterations)
+	// Measure batched samples so fast rules remain measurable even on systems
+	// with coarse monotonic clocks (e.g. Windows).
+	const batchTarget = 2 * time.Millisecond
+	samples := make([]time.Duration, 0, probeMinIterations)
 	budgetStart := time.Now()
-	for i := range probeMaxIterations {
+	for len(samples) < probeMinIterations {
 		start := time.Now()
-		_ = scanner.ScanString(input)
-		samples = append(samples, time.Since(start))
-		if i+1 >= probeMinIterations && time.Since(budgetStart) >= probeTimeBudget {
+		iters := 0
+		var elapsed time.Duration
+		for iters < probeMaxIterations {
+			_ = scanner.ScanString(input)
+			iters++
+			elapsed = time.Since(start)
+			if elapsed >= batchTarget {
+				break
+			}
+		}
+		samples = append(samples, elapsed/time.Duration(iters))
+		if len(samples) >= 3 && time.Since(budgetStart) >= probeTimeBudget {
 			break
 		}
 	}

@@ -712,6 +712,8 @@ func runCLISample(binPath, mode, targetDir, engine string, jobs int, tmpDir stri
 		mode,
 		"--silent",
 		"--exit-code=0",
+		"--validate=false",
+		"--analyze=false",
 		"--redact",
 		"--jsonl",
 		"--output=" + reportPath,
@@ -723,6 +725,7 @@ func runCLISample(binPath, mode, targetDir, engine string, jobs int, tmpDir stri
 
 	var stderr bytes.Buffer
 	cmd := exec.Command(binPath, args...)
+	cmd.Env = sanitizedCLIEnv(os.Environ())
 	cmd.Stderr = &stderr
 
 	start := time.Now()
@@ -749,6 +752,29 @@ func runCLISample(binPath, mode, targetDir, engine string, jobs int, tmpDir stri
 		parityDigest: parsed.parityDigest,
 		ruleCounts:   parsed.ruleCounts,
 	}, nil
+}
+
+// sanitizedCLIEnv strips developer scan/config/git environment overrides so
+// real-world benchmarks always measure Betterleaks' embedded default config
+// without inherited validation, analysis, ignore files, or alternate Git dirs.
+func sanitizedCLIEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "BETTERLEAKS_") {
+			continue
+		}
+		switch upper {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 type parsedReport struct {

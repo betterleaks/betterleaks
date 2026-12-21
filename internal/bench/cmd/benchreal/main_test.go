@@ -114,3 +114,25 @@ func TestPrepareRepoRefusesUnmanagedDirectory(t *testing.T) {
 		t.Fatalf("unmanaged directory was modified: err=%v content=%q", readErr, string(got))
 	}
 }
+
+func TestSanitizedCLIEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"HOME=/Users/dev",
+		"BETTERLEAKS_VALIDATE=true",
+		"BETTERLEAKS_ANALYZE=1",
+		"BETTERLEAKS_CONFIG=/tmp/custom.toml",
+		"BETTERLEAKS_CONFIG_TOML=[[rules]]",
+		"BETTERLEAKS_IGNORE_FILE=/tmp/.ignore",
+		"BETTERLEAKS_FINGERPRINT_HMAC_KEY=secret",
+		"betterleaks_validate=true",
+		"GIT_OBJECT_DIRECTORY=/tmp/other",
+		"GIT_DIR=/tmp/other.git",
+		"KEEP_ME=1",
+	}
+	got := sanitizedCLIEnv(in)
+	want := []string{"PATH=/usr/bin", "HOME=/Users/dev", "KEEP_ME=1"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("sanitized env = %v, want %v", got, want)
+	}
+}
