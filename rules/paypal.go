@@ -21,6 +21,8 @@ const (
 // Payload: `grant_type=client_credentials`
 // Valid: 200, `{...,"access_token":"...",...}`
 // Invalid: 401, `{"error":"invalid_client","error_description":"Client Authentication failed"}`
+// A valid response's app_id and scope are passed to paypalAnalyzeExpr.
+// Scope contracts: https://github.com/paypal/paypal-rest-api-specifications/tree/main/openapi
 const paypalClientSecretValidateExpr = `let headers = {
   "Authorization": "Basic " + base64.encode(bytes(strings.urlQueryEscape(client_id) + ":" + strings.urlQueryEscape(client_secret))),
   "Content-Type": "application/x-www-form-urlencoded",
@@ -28,13 +30,36 @@ const paypalClientSecretValidateExpr = `let headers = {
 };
 let live = http.post("https://api-m.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
 let liveError = type(live.json) == "map" ? string(live.json?.error ?? "") : "";
-live.status == 200 && type(live.json) == "map" && type(live.json?.access_token) == "string" && live.json.access_token != "" ? {"result": "valid", "reason": "Live accepted the client ID and secret"} :
+live.status == 200 && type(live.json) == "map" && type(live.json?.access_token) == "string" && live.json.access_token != "" ? {
+  "result": "valid", "reason": "Live accepted the client ID and secret",
+  "analysis": {
+    "app_id": type(live.json?.app_id) == "string" ? live.json.app_id : "",
+    "scopes": type(live.json?.scope) == "string" ? strings.splitTrim(live.json.scope, " ") : []
+  }
+} :
 !(live.status == 401 && liveError == "invalid_client") ? validate.unknown(live) : (
 let sandbox = http.post("https://api-m.sandbox.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
 let sandboxError = type(sandbox.json) == "map" ? string(sandbox.json?.error ?? "") : "";
-sandbox.status == 200 && type(sandbox.json) == "map" && type(sandbox.json?.access_token) == "string" && sandbox.json.access_token != "" ? {"result": "valid", "reason": "Sandbox accepted the client ID and secret"} :
+sandbox.status == 200 && type(sandbox.json) == "map" && type(sandbox.json?.access_token) == "string" && sandbox.json.access_token != "" ? {
+  "result": "valid", "reason": "Sandbox accepted the client ID and secret",
+  "analysis": {
+    "app_id": type(sandbox.json?.app_id) == "string" ? sandbox.json.app_id : "",
+    "scopes": type(sandbox.json?.scope) == "string" ? strings.splitTrim(sandbox.json.scope, " ") : []
+  }
+} :
 sandbox.status == 401 && sandboxError == "invalid_client" ? {"result": "invalid", "reason": "Live and sandbox rejected the client ID and secret"} :
 validate.unknown(sandbox))`
+
+const paypalAnalyzeExpr = `let input = validation.analysis;
+let scopes = input["scopes"] ?? [];
+let capabilities = analysis.capabilities({
+  "read": any(scopes, {# in ["https://uri.paypal.com/services/disputes/read-buyer", "https://uri.paypal.com/services/disputes/read-seller", "https://uri.paypal.com/services/reporting/search/read", "https://uri.paypal.com/services/vault/payment-tokens/read"]}),
+  "write": any(scopes, {# in ["https://uri.paypal.com/services/payments/refund", "https://uri.paypal.com/services/payments/payment/authcapture", "https://uri.paypal.com/payments/payouts", "https://uri.paypal.com/services/disputes/update-seller"]})
+});
+{
+  "metadata": fromPairs(filter(toPairs({"app_id": input["app_id"] ?? "", "scopes": scopes}), {#[1] != nil && #[1] != "" && #[1] != []})),
+  "capabilities": capabilities
+}`
 
 var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 	Keywords: []string{"paypal"},
@@ -46,6 +71,7 @@ var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 		ExtraFields: []string{"o auth client secret"},
 	},
 	ValidateExpr: paypalClientSecretValidateExpr,
+	AnalyzeExpr:  paypalAnalyzeExpr,
 	Tests: []config.RuleTest{
 		rulebuilder.Pair("env file", "PAYPAL_CLIENT_SECRET="+paypalTestClientSecret+"\nPAYPAL_CLIENT_ID="+paypalTestClientID, paypalTestClientID, paypalTestClientSecret),
 		rulebuilder.Pair("server SDK", "client = PaypalServersdkClient(\n  client_credentials_auth_credentials=ClientCredentialsAuthCredentials(\n    o_auth_client_id=\""+paypalTestClientID+"\",\n    o_auth_client_secret=\""+paypalTestClientSecret+"\",\n  ),\n)", paypalTestClientID, paypalTestClientSecret),

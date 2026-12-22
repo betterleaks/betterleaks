@@ -171,7 +171,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "adobe-client-secret"
 description = "Adobe OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(p8e-[a-zA-Z0-9-_]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(p8e-[a-zA-Z0-9-_]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["p8e-"]
 validate = '''
@@ -244,7 +244,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "aikido-client-id"
 description = "Aikido OAuth client ID, used as a component of the aikido-client-secret rule."
-regex = '''\b(AIK_CLIENT_[A-Za-z0-9]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(AIK_CLIENT_[A-Za-z0-9]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = ["aik_client_"]
 skipReport = true
@@ -258,7 +258,7 @@ entropy(finding["secret"]) < 2.5
 [[rules]]
 id = "aikido-client-secret"
 description = "Aikido OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(AIK_SECRET_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(AIK_SECRET_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["aik_secret_"]
 validate = '''
@@ -1795,7 +1795,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "canva-client-id"
 description = "Canva OAuth client ID, used as a component of the canva-client-secret rule."
-regex = '''\b(OC-[A-Za-z0-9_-]{8,16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(OC-[A-Za-z0-9_-]{8,16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = ["oc-"]
 skipReport = true
@@ -1809,7 +1809,7 @@ entropy(finding["secret"]) < 2.5
 [[rules]]
 id = "canva-client-secret"
 description = "Canva OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(cnvca[a-zA-Z0-9_-]{51})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(cnvca[a-zA-Z0-9_-]{51})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["cnvca"]
 validate = '''
@@ -5306,7 +5306,7 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "github-app-client-id"
 description = "Github OAuth client ID, used as a component of the github-app-client-secret rule."
-regex = '''(?i)\b(Iv1\.[0-9a-f]{16}|Iv23[A-Za-z0-9]{16}|Ov23[A-Za-z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(Iv1\.[0-9a-f]{16}|Iv23[A-Za-z0-9]{16}|Ov23[A-Za-z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = [
     "iv1.",
@@ -5875,7 +5875,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "gitlab-oauth-app-secret"
 description = "Gitlab OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(gloas-[0-9a-zA-Z_\-]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(gloas-[0-9a-zA-Z_\-]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["gloas-"]
 validate = '''
@@ -7003,7 +7003,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "intra42-client-id"
 description = "Intra42 OAuth client ID, used as a component of the intra42-client-secret rule."
-regex = '''\b(u-s4t2(?:ud|af)-[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(u-s4t2(?:ud|af)-[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = [
     "u-s4t2ud-",
@@ -7020,7 +7020,7 @@ entropy(finding["secret"]) < 2.5
 [[rules]]
 id = "intra42-client-secret"
 description = "Intra42 OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(s-s4t2(?:ud|af)-(?i)[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(s-s4t2(?:ud|af)-(?i)[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "s-s4t2ud-",
@@ -7415,7 +7415,7 @@ components = [
 [[rules]]
 id = "lark-app-id"
 description = "Lark OAuth client ID, used as a component of the lark-app-secret rule."
-regex = '''\b(cli_[A-Za-z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(cli_[A-Za-z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = ["cli_"]
 skipReport = true
@@ -7816,7 +7816,7 @@ components = [
 [[rules]]
 id = "linkedin-client-secret.2"
 description = "Linkedin OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(WPL_AP[0-9]\.[A-Za-z0-9]{16}\.[A-Za-z0-9+/]{6}==)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(WPL_AP[0-9]\.[A-Za-z0-9]{16}\.[A-Za-z0-9+/]{6}==)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["wpl_ap"]
 validate = '''
@@ -9493,14 +9493,38 @@ let headers = {
 };
 let live = http.post("https://api-m.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
 let liveError = type(live.json) == "map" ? string(live.json?.error ?? "") : "";
-live.status == 200 && type(live.json) == "map" && type(live.json?.access_token) == "string" && live.json.access_token != "" ? {"result": "valid", "reason": "Live accepted the client ID and secret"} :
+live.status == 200 && type(live.json) == "map" && type(live.json?.access_token) == "string" && live.json.access_token != "" ? {
+  "result": "valid", "reason": "Live accepted the client ID and secret",
+  "analysis": {
+    "app_id": type(live.json?.app_id) == "string" ? live.json.app_id : "",
+    "scopes": type(live.json?.scope) == "string" ? strings.splitTrim(live.json.scope, " ") : []
+  }
+} :
 !(live.status == 401 && liveError == "invalid_client") ? validate.unknown(live) : (
 let sandbox = http.post("https://api-m.sandbox.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
 let sandboxError = type(sandbox.json) == "map" ? string(sandbox.json?.error ?? "") : "";
-sandbox.status == 200 && type(sandbox.json) == "map" && type(sandbox.json?.access_token) == "string" && sandbox.json.access_token != "" ? {"result": "valid", "reason": "Sandbox accepted the client ID and secret"} :
+sandbox.status == 200 && type(sandbox.json) == "map" && type(sandbox.json?.access_token) == "string" && sandbox.json.access_token != "" ? {
+  "result": "valid", "reason": "Sandbox accepted the client ID and secret",
+  "analysis": {
+    "app_id": type(sandbox.json?.app_id) == "string" ? sandbox.json.app_id : "",
+    "scopes": type(sandbox.json?.scope) == "string" ? strings.splitTrim(sandbox.json.scope, " ") : []
+  }
+} :
 sandbox.status == 401 && sandboxError == "invalid_client" ? {"result": "invalid", "reason": "Live and sandbox rejected the client ID and secret"} :
 validate.unknown(sandbox))
 )
+'''
+analyze = '''
+let input = validation.analysis;
+let scopes = input["scopes"] ?? [];
+let capabilities = analysis.capabilities({
+  "read": any(scopes, {# in ["https://uri.paypal.com/services/disputes/read-buyer", "https://uri.paypal.com/services/disputes/read-seller", "https://uri.paypal.com/services/reporting/search/read", "https://uri.paypal.com/services/vault/payment-tokens/read"]}),
+  "write": any(scopes, {# in ["https://uri.paypal.com/services/payments/refund", "https://uri.paypal.com/services/payments/payment/authcapture", "https://uri.paypal.com/payments/payouts", "https://uri.paypal.com/services/disputes/update-seller"]})
+});
+{
+  "metadata": fromPairs(filter(toPairs({"app_id": input["app_id"] ?? "", "scopes": scopes}), {#[1] != nil && #[1] != "" && #[1] != []})),
+  "capabilities": capabilities
+}
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -10253,7 +10277,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "ramp-client-id"
 description = "Ramp OAuth client ID, used as a component of the ramp-client-secret rule."
-regex = '''\b(ramp_id_[A-Za-z0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ramp_id_[A-Za-z0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = ["ramp_id_"]
 skipReport = true
@@ -10267,7 +10291,7 @@ entropy(finding["secret"]) < 2.5
 [[rules]]
 id = "ramp-client-secret"
 description = "Ramp OAuth client secret, which may allow OAuth client authentication."
-regex = '''\b(ramp_sec_[A-Za-z0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ramp_sec_[A-Za-z0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ramp_sec_"]
 validate = '''
