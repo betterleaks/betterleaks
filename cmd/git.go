@@ -105,6 +105,8 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 	}
 	if errors.Is(err, gogit.ErrExternalStore) {
 		runtime.Logger().Error("failed to scan Git repository; pass --allow-external-objects to read storage outside it", "error", err)
+	} else if errors.Is(err, gogit.ErrPartialClone) {
+		runtime.Logger().Error("failed to scan Git repository; fetch missing objects (for example, git backfill --all on Git 2.54+, or git fetch && git fetch --refetch --no-filter) or clone without --filter", "error", err)
 	} else if err != nil {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}
@@ -170,11 +172,16 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 		}
 		return nil, err
 	}
+	workers := 0
+	if cmd.Jobs > 0 {
+		workers = min(cmd.Jobs, 16)
+	}
 	return &gogit.Source{
 		RepoPath: repo, URL: url, Token: token,
 		CloneRefs: cmd.CloneRefs, CloneAllRefs: cmd.CloneAllRefs,
 		Revision: cmd.Revision, Commits: commits, MaxCount: cmd.MaxCommits,
 		Since: since, Until: until, Author: cmd.Author, Committer: cmd.Committer,
+		Workers:      workers,
 		MaxBlobBytes: int64(cmd.GitMaxBlobMiB) << 20, Include: cmd.Include, Exclude: cmd.Exclude,
 		AllowExternalObjects: cmd.AllowExternal, Platform: platform, MaxArchiveDepth: cmd.MaxArchiveDepth,
 		BuiltinArchiveFormats: true,

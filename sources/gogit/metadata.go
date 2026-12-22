@@ -75,7 +75,7 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 	}
 	changes, err := treeChanges(ctx, r, commit, parent)
 	if isLimit(err) {
-		s.skip(err, "notes commit %s", commit.Hash)
+		s.skip(ctx, err, "notes commit %s", commit.Hash)
 		return nil
 	}
 	if err != nil {
@@ -98,7 +98,7 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 		}
 		obj, err := store.read(id)
 		if isLimit(err) {
-			s.skip(err, "note %s", id)
+			s.skip(ctx, err, "note %s", id)
 			continue
 		}
 		if err != nil {
@@ -108,7 +108,7 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 			return gitobj.ErrObjectNotFound
 		}
 		if err := s.checkBlobSize(id, obj.Size()); err != nil {
-			s.skip(err, "note %s", id)
+			s.skip(ctx, err, "note %s", id)
 			continue
 		}
 		if err := yield(sources.Fragment{Raw: obj.raw, StartLine: 1, Attributes: attrs}, nil); err != nil {

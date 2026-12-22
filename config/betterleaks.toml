@@ -686,7 +686,7 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "anthropic-admin-api-key"
 description = "Detected an Anthropic Admin API Key, risking unauthorized access to administrative functions and sensitive AI model configurations."
-regex = '''\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-ant-admin01"]
 validate = '''
@@ -718,7 +718,7 @@ let input = validation.analysis;
 [[rules]]
 id = "anthropic-api-key"
 description = "Identified an Anthropic API Key, which may compromise AI assistant integrations and expose sensitive data to unauthorized access."
-regex = '''\b(sk-ant-api03-[a-zA-Z0-9_\-]{93}AA)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-ant-api03-[a-zA-Z0-9_\-]{93}AA)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-ant-api03"]
 validate = '''
@@ -739,7 +739,7 @@ let r = http.get("https://api.anthropic.com/v1/models", {
 [[rules]]
 id = "anthropic-oauth-access-token"
 description = "Found an Anthropic OAuth access token, which grants access to a Claude subscription and its usage."
-regex = '''\b(sk-ant-oat01-[a-zA-Z0-9_\-]{80,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-ant-oat01-[a-zA-Z0-9_\-]{80,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-ant-oat01"]
 filter = '''
@@ -752,7 +752,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "anthropic-oauth-refresh-token"
 description = "Found an Anthropic OAuth refresh token, which can be used to mint new access tokens for a Claude subscription."
-regex = '''\b(sk-ant-ort01-[a-zA-Z0-9_\-]{80,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-ant-ort01-[a-zA-Z0-9_\-]{80,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-ant-ort01"]
 filter = '''
@@ -991,7 +991,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "atlassian-api-token"
 description = "Detected an Atlassian Cloud API token, posing a threat to project management and collaboration tool security and data confidentiality."
-regex = '''\b(ATAT[A-Za-z0-9_\-=]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ATAT[A-Za-z0-9_\-=]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["atat"]
 filter = '''
@@ -1055,7 +1055,7 @@ components = [
 [[rules]]
 id = "auth0-domain.1"
 description = "Auth0 tenant domain, used as a component of the Auth0 client-secret composite rule."
-regex = '''(?i)\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+auth0\.com)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+auth0\.com)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["auth0.com"]
 skipReport = true
@@ -1140,7 +1140,7 @@ components = [
 [[rules]]
 id = "aws-amazon-bedrock-api-key-long-lived"
 description = "Identified a pattern that may indicate long-lived Amazon Bedrock API keys, risking unauthorized Amazon Bedrock usage"
-regex = '''\b(ABSK[A-Za-z0-9+/]{109,269}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ABSK[A-Za-z0-9+/]{109,269}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["absk"]
 filter = '''
@@ -1443,7 +1443,7 @@ components = [
 [[rules]]
 id = "bitbucket-data-center-token"
 description = "Discovered a Bitbucket Data Center HTTP access token, risking unauthorized repository and project access."
-regex = '''\b(BBDC-[A-Za-z0-9+/=]{32,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(BBDC-[A-Za-z0-9+/=]{32,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["bbdc"]
 filter = '''
@@ -1746,7 +1746,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "cal-api-key"
 description = "Detected a Cal.com API key, which may allow programmatic access to scheduling and booking APIs."
-regex = '''\b(cal_live_[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(cal_live_[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["cal_live_"]
 validate = '''
@@ -1842,7 +1842,7 @@ components = [
 [[rules]]
 id = "cartesia-api-key.1"
 description = "Cartesia API key, which grants server-side access to Cartesia voice APIs."
-regex = '''\b(sk_car_[A-Za-z0-9_]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk_car_[A-Za-z0-9_]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk_car_"]
 validate = '''
@@ -1867,7 +1867,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "cerebras-api-key"
 description = "Identified a Cerebras AI API Key, which may expose AI inference services to unauthorized access."
-regex = '''(?i)\b(csk-[a-z0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(csk-[a-z0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["csk-"]
 validate = '''
@@ -2247,7 +2247,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "cloudflare-api-key.2"
 description = "Detected a Cloudflare API key version 2 (cfut/cfat format), potentially granting access to Cloudflare account and service resources."
-regex = '''\b(cf[ua]t_[A-Za-z0-9]{40}[a-f0-9]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(cf[ua]t_[A-Za-z0-9]{40}[a-f0-9]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "cfut_",
@@ -2355,7 +2355,7 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "cloudflare-origin-ca-key"
 description = "Detected a Cloudflare Origin CA Key, potentially compromising cloud application deployments and operational security."
-regex = '''\b(v1\.0-[a-f0-9]{24}-[a-f0-9]{146})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(v1\.0-[a-f0-9]{24}-[a-f0-9]{146})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "cloudflare",
@@ -2424,7 +2424,7 @@ skipReport = true
 [[rules]]
 id = "cloudsmith-api-key"
 description = "Detected a Cloudsmith API key, which may expose package repositories and artifact management operations to unauthorized access."
-regex = '''\b(csa_[a-f0-9]{30}[A-Za-z0-9]{6})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(csa_[a-f0-9]{30}[A-Za-z0-9]{6})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["csa_"]
 validate = '''
@@ -2588,7 +2588,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "configcat-sdk-key-extended"
 description = "Detected an extended ConfigCat SDK key, which may allow access to feature flag configuration data."
-regex = '''\b(configcat-sdk-1/[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(configcat-sdk-1/[A-Za-z0-9_-]{22}/[A-Za-z0-9_-]{22})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["configcat-sdk-1"]
 validate = '''
@@ -2934,7 +2934,7 @@ let r = http.get("https://hist.databento.com/v0/metadata.list_datasets", {
 [[rules]]
 id = "databricks-api-token"
 description = "Uncovered a Databricks API token, which may compromise big data analytics platforms and sensitive data processing."
-regex = '''\b(dapi[a-f0-9]{32}(?:-\d)?)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(dapi[a-f0-9]{32}(?:-\d)?)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dapi"]
 filter = '''
@@ -3031,7 +3031,7 @@ entropy(finding["secret"]) < 4.0
 [[rules]]
 id = "daytona-api-key"
 description = "Detected a Daytona API key, which may allow access to Daytona workspace management and development environment orchestration."
-regex = '''\b(dtn_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(dtn_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dtn_"]
 validate = '''
@@ -3167,7 +3167,7 @@ let input = validation.analysis ?? {};
 [[rules]]
 id = "deno-account-token"
 description = "Detected a Deno account token, which may expose Deno Deploy account access."
-regex = '''\b(ddp_[A-Za-z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ddp_[A-Za-z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ddp_"]
 validate = '''
@@ -3217,7 +3217,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "devin-personal-api-key"
 description = "Detected a Cognition Devin personal API key, which may expose Devin sessions and user data."
-regex = '''\b(apk_user_[A-Za-z0-9+/]{120,180}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(apk_user_[A-Za-z0-9+/]{120,180}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["apk_user_"]
 validate = '''
@@ -3243,7 +3243,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "devin-service-api-key"
 description = "Detected a Cognition Devin service API key, which may expose Devin sessions and organization access."
-regex = '''\b(apk_[A-Za-z0-9+/]{80,100}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(apk_[A-Za-z0-9+/]{80,100}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["apk_"]
 validate = '''
@@ -3269,7 +3269,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "devin-service-user-token"
 description = "Detected a Cognition Devin service user token, which may expose Devin service user access."
-regex = '''\b(cog_[a-z2-7]{52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(cog_[a-z2-7]{52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["cog_"]
 validate = '''
@@ -3307,9 +3307,32 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "digitalocean-access-token"
 description = "Found a DigitalOcean OAuth Access Token, risking unauthorized cloud resource access and data compromise."
-regex = '''\b(doo_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(doo_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["doo_v1_"]
+validate = '''
+let r = http.get("https://api.digitalocean.com/v2/account", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["account", "uuid"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["account", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["account", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
@@ -3320,7 +3343,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "digitalocean-pat"
 description = "Discovered a DigitalOcean Personal Access Token, posing a threat to cloud infrastructure security and data privacy."
-regex = '''\b(dop_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(dop_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dop_v1_"]
 filter = '''
@@ -3333,7 +3356,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "digitalocean-refresh-token"
 description = "Uncovered a DigitalOcean OAuth Refresh Token, which could allow prolonged unauthorized access and resource manipulation."
-regex = '''(?i)\b(dor_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(dor_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dor_v1_"]
 
@@ -3471,7 +3494,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "dockerhub-organization-access-token"
 description = "Detected a Docker Hub organization access token, which may expose organization repositories."
-regex = '''\b(dckr_oat_[A-Za-z0-9_-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(dckr_oat_[A-Za-z0-9_-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dckr_oat_"]
 filter = '''
@@ -3484,12 +3507,35 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "dockerhub-personal-access-token"
 description = "Detected a Docker Hub personal access token, which may expose Docker Hub account access."
-regex = '''\b(dckr_pat_[A-Za-z0-9_-]{27})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(dckr_pat_[A-Za-z0-9_-]{27})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["dckr_pat_"]
+validate = '''
+let identifier = components["dockerhub-personal-access-token-identifier"]?.secret ?? "";
+identifier == "" ? {"result": "needs_validation", "reason": "validation needs the Docker Hub username set beside the token"} : (
+let r = http.post("https://hub.docker.com/v2/auth/token", {"Content-Type": "application/json", "Accept": "application/json"}, "{\"identifier\": \"" + identifier + "\", \"secret\": \"" + finding["secret"] + "\"}");
+r.status == 200 ? {"result": "valid"} :
+r.status == 401 ? {"result": "invalid", "reason": "Docker Hub rejected the token for username " + identifier} :
+validate.unknown(r)
+)
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5
 '''
+components = [
+    { id = "dockerhub-personal-access-token-identifier", optional = true, within = "-7L,3L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# dockerhub-personal-access-token-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "dockerhub-personal-access-token-identifier"
+description = "Docker Hub username, assigned or passed to docker login, used as a component of Docker Hub token validation."
+regex = '''(?:(?i)(?:(?i:(?:\b|_|(?:^|[\s"'\x60(])(?-i:-D))(?:docker[ _.-]?hub|docker)[ :_.-]?(?:username|user[ _.-]?name|user|id|identifier)[ \t]{0,20}[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:docker[ _.-]?hub|docker)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:docker[ _.-]?hub|docker)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:docker[ _.-]?hub|docker)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:username|user[ _.-]?name|user|id|identifier)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:docker[ _.-]?hub|docker)[ :_.-]?(?:username|user[ _.-]?name|user|id|identifier)["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9]{4,30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$))|(?:(?i)\bdocker[ \t]+login\b(?:[^\n;&|\\]|\\[^nr\r\n])*?(?:\\\r?\n(?:[^\n;&|\\]|\\[^nr\r\n])*?){0,3}(?:[ \t]|\\\r?\n)(?:-u|--username)(?:=|[ \t]+)\\?["']?([a-z0-9]{4,30})(?:\\?['"\x60]|[\s;)&|]|\\[nr]|$))'''
+confidence = "medium"
+keywords = ["docker"]
+skipReport = true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # doppler-api-token
@@ -3661,7 +3707,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "dropbox-short-lived-api-token.2"
 description = "Discovered a Dropbox short-lived API token (sl.u. format), posing a risk of temporary but potentially harmful data access and manipulation."
-regex = '''\b(sl\.u\.A[A-Za-z0-9_-]{999}[A-Za-z0-9_-]{0,1000})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sl\.u\.A[A-Za-z0-9_-]{999}[A-Za-z0-9_-]{0,1000})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sl.u.a"]
 validate = '''
@@ -3718,6 +3764,13 @@ description = "Uncovered a Duffel API token, which may compromise travel platfor
 regex = '''duffel_(?:test|live)_(?i)[a-z0-9_\-=]{43}'''
 confidence = "high"
 keywords = ["duffel_"]
+validate = '''
+let r = http.get("https://api.duffel.com/air/aircraft?" + "limit=1", {"Authorization": "Bearer " + finding["secret"], "Duffel-Version": "v2", "Accept": "application/json"});
+(r.body contains "expired_access_token") ? {"result": "revoked"} :
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) <= 2.0
 '''
@@ -3741,7 +3794,7 @@ entropy(finding["secret"]) <= 4.0
 [[rules]]
 id = "e2b-api-key"
 description = "Detected an E2B API key, which may allow unauthorized provisioning and management of E2B sandboxes."
-regex = '''\b(e2b_[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(e2b_[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["e2b_"]
 validate = '''
@@ -3829,7 +3882,7 @@ components = [
 [[rules]]
 id = "elastic-cloud-api-key"
 description = "Identified an Elastic Cloud Serverless API key, which may expose Elasticsearch and Kibana resources to unauthorized access."
-regex = '''\b(essu_[A-Za-z0-9_\-]{60,200}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(essu_[A-Za-z0-9_\-]{60,200}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["essu_"]
 validate = '''
@@ -3941,7 +3994,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "exoscale-api-key"
 description = "Identified an Exoscale API key paired with a secret, which together grant programmatic access to Exoscale cloud resources."
-regex = '''\b(EXO[a-zA-Z0-9]{24,30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(EXO[a-zA-Z0-9]{24,30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["exo"]
 validate = '''
@@ -3984,7 +4037,7 @@ entropy(finding["secret"]) < 4.0
 [[rules]]
 id = "facebook-access-token"
 description = "Discovered a Facebook Access Token, posing a risk of unauthorized access to Facebook accounts and personal data exposure."
-regex = '''(?i)\b(\d{15,16}(\||%)[0-9a-z\-_]{27,40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(\d{15,16}(\||%)[0-9a-z\-_]{27,40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["facebook"]
 filter = '''
@@ -4014,7 +4067,7 @@ entropy(finding["secret"]) < 2.5
 [[rules]]
 id = "facebook-page-access-token"
 description = "Discovered a Facebook Page Access Token, posing a risk of unauthorized access to Facebook accounts and personal data exposure."
-regex = '''\b(EAA[MC](?i)[a-z0-9]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(EAA[MC](?i)[a-z0-9]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "eaam",
@@ -4199,7 +4252,7 @@ let input = validation.analysis;
 [[rules]]
 id = "figma-personal-access-token"
 description = "Uncovered a Figma Personal Access Token, which may compromise design assets and team collaboration."
-regex = '''(?i)\b(figd_[A-Z0-9_-]{38,42})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(figd_[A-Z0-9_-]{38,42})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["figd_"]
 validate = '''
@@ -4344,7 +4397,7 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "firecrawl-api-key"
 description = "Detected a Firecrawl API key, which may allow unauthorized web scraping, crawling, and account credit usage."
-regex = '''\b(fc-[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(fc-[a-f0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["fc-"]
 validate = '''
@@ -4402,7 +4455,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "flyio-access-token"
 description = "Uncovered a Fly.io API key"
-regex = '''\b(FlyV1\s[A-Za-z0-9=_\-,/+]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(FlyV1\s[A-Za-z0-9=_\-,/+]{100,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["flyv1"]
 validate = '''
@@ -4524,7 +4577,7 @@ entropy(finding["secret"]) < 3.3
 [[rules]]
 id = "gcp-api-key"
 description = "Uncovered a GCP API key, which could lead to unauthorized access to Google Cloud services and data breaches."
-regex = '''\b(AIza[\w-]{35})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(AIza[\w-]{35})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["aiza"]
 validate = '''
@@ -4618,7 +4671,7 @@ let r = gcp.validate(finding["secret"]); r.status == 200 ? {
 [[rules]]
 id = "gcp-gemini-api"
 description = "Detected a Google Gemini API key, which may expose Gemini model access and usage to unauthorized parties."
-regex = '''\b(AQ\.Ab8RN6[A-Za-z0-9_-]{44})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(AQ\.Ab8RN6[A-Za-z0-9_-]{44})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["aq.ab8rn6"]
 validate = '''
@@ -4972,7 +5025,7 @@ isInstructionalPlaceholder
 [[rules]]
 id = "generic-password"
 description = "Detected a potential hardcoded password literal, which may expose account credentials."
-regex = '''(?i)(?:(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:(?:(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>))?[ \t]*(?:\r?\n[ \t]*)?(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?(?:"[\w.-]+"[ \t]*:[ \t]*(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)[ \t]*,[ \t]*(?:\r?\n[ \t]*)?){1,5}?"value"[ \t]*(?:\r?\n[ \t]*)?:|(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>)){0,2})[ \t]*(?:\r?\n[ \t]*)?(?:"((?:\\.|[^"\\\r\n]){5,250})"|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249}))|,[ \t]*(?:\r?\n[ \t]*)?"?value"?[ \t]*(?:\r?\n[ \t]*)?:[ \t]*(?:\r?\n[ \t]*)?"((?:\\.|[^"\\\r\n]){5,250})")(?:[ \t]*[,;)}\]\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])|\b(?:login|log_in|authenticate)\b[ \t]*\([ \t]*[^,()\r\n]{1,250}[ \t]*,[ \t]*(?:"((?:\\.|[^"\\\r\n]){4,250})"|'((?:\\.|[^'\\\r\n]){4,250})'|\x60((?:\\.|[^\x60\\\r\n]){4,250})\x60)[ \t]*\)|<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>(?:(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>))?[ \t]*(?:\r?\n[ \t]*)?(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?(?:"[\w.-]+"[ \t]*:[ \t]*(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)[ \t]*,[ \t]*(?:\r?\n[ \t]*)?){1,5}?"value"[ \t]*(?:\r?\n[ \t]*)?:|(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>)){0,2})[ \t]*(?:\r?\n[ \t]*)?(?:<!\[CDATA\[(?:[ \t]*\r?\n[ \t]*)?([^\r\n]{5,250}?)(?:[ \t]*\r?\n[ \t]*)?\]\]>|([^<\r\n]{5,250}?))[ \t]*(?:\r?\n[ \t]*)?</[\w.:-]{1,64}[ \t]*(?:\r?\n[ \t]*)?>)'''
+regex = '''(?i)(?:(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:(?:(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>))?[ \t]*(?:\r?\n[ \t]*)?(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?(?:"[\w.-]+"[ \t]*:[ \t]*(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)[ \t]*,[ \t]*(?:\r?\n[ \t]*)?){1,5}?"value"[ \t]*(?:\r?\n[ \t]*)?:|(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>)){0,2})[ \t]*(?:\r?\n[ \t]*)?(?:"((?:\\.|[^"\\\r\n]){5,250})"|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249}))|,[ \t]*(?:\r?\n[ \t]*)?"?value"?[ \t]*(?:\r?\n[ \t]*)?:[ \t]*(?:\r?\n[ \t]*)?"((?:\\.|[^"\\\r\n]){5,250})")(?:[ \t]*[,;)}\]\x60\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])|\b(?:login|log_in|authenticate)\b[ \t]*\([ \t]*[^,()\r\n]{1,250}[ \t]*,[ \t]*(?:"((?:\\.|[^"\\\r\n]){4,250})"|'((?:\\.|[^'\\\r\n]){4,250})'|\x60((?:\\.|[^\x60\\\r\n]){4,250})\x60)[ \t]*\)|<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>(?:(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>))?[ \t]*(?:\r?\n[ \t]*)?(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?(?:"[\w.-]+"[ \t]*:[ \t]*(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)[ \t]*,[ \t]*(?:\r?\n[ \t]*)?){1,5}?"value"[ \t]*(?:\r?\n[ \t]*)?:|(?:[ \t]*(?:\r?\n[ \t]*)?(?:(?:\[[ \t]*(?:\r?\n[ \t]*)?)?\{[ \t]*(?:\r?\n[ \t]*)?"[\w.-]{1,64}"[ \t]*(?:\r?\n[ \t]*)?:|<[\w.:-]{1,64}(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[\w.:-]{1,64}[ \t]*=[ \t]*(?:"[^"<\r\n]*"|'[^'<\r\n]*')){0,5}[ \t]*(?:\r?\n[ \t]*)?>)){0,2})[ \t]*(?:\r?\n[ \t]*)?(?:<!\[CDATA\[(?:[ \t]*\r?\n[ \t]*)?([^\r\n]{5,250}?)(?:[ \t]*\r?\n[ \t]*)?\]\]>|([^<\r\n]{5,250}?))[ \t]*(?:\r?\n[ \t]*)?</[\w.:-]{1,64}[ \t]*(?:\r?\n[ \t]*)?>)'''
 specificity = -80
 confidence = "low"
 keywords = [
@@ -5174,8 +5227,8 @@ matchesAny(finding["secret"], [
 || isUnquotedExpression
 || hasNestedUnquotedAssignment
 || matchesAny(finding["match"], [
-  `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \t]*[,;)}\]\r\n]|[ \t]*$|\\[nr])`,
-  `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\]|\([^,\r\n)]*\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\[[^]\r\n]+\]|\([^,\r\n)]*\)?)(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\]|\([^,\r\n)]*\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\]]*\\?(?:[ \t]*[,;)}\]\r\n]|[ \t]*$|\\[nr])`
+  `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*(?i:nil|null|none|undefined|true|false|string|str|text|integer|int|number|boolean|bool|object)(?:[ \t]*[,;)}\]\x60\r\n]|[ \t]*$|\\[nr])`,
+  `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*(?:[$@][A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\]|\([^,\r\n)]*\)?)*|:[A-Za-z_][A-Za-z0-9_]*|(?:::)?[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*::[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*|(?i:process\.env|config|settings|credentials?|secrets?|var|local|module|data)(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\])+|[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*(?:\[[^]\r\n]+\]|\([^,\r\n)]*\)?)(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*|\[[^]\r\n]+\]|\([^,\r\n)]*\)?)*|[A-Za-z_][A-Za-z0-9_]*(?:(?:\.|::)[A-Za-z_][A-Za-z0-9_]*)*\.(?i:(?:[a-z0-9]+_)*(?:passw(?:or)?d|psw|token|secret|hex)))[)}\]]*\\?(?:[ \t]*[,;)}\]\x60\r\n]|[ \t]*$|\\[nr])`
 ])
 )
 '''
@@ -6244,7 +6297,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "grafana-api-key"
 description = "Identified a Grafana API key, which could compromise monitoring dashboards and sensitive data analytics."
-regex = '''\b(eyJrIjoi[A-Za-z0-9+/]{40,380}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(eyJrIjoi[A-Za-z0-9+/]{40,380}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["eyjrijoi"]
 filter = '''
@@ -6257,7 +6310,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "grafana-cloud-api-token"
 description = "Found a Grafana cloud API token, risking unauthorized access to cloud-based monitoring services and data exposure."
-regex = '''\b(glc_[A-Za-z0-9+/]{40,150}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(glc_[A-Za-z0-9+/]{40,150}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["glc_"]
 validate = '''
@@ -6283,7 +6336,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "grafana-service-account-token"
 description = "Discovered a Grafana service account token, posing a risk of compromised monitoring services and data integrity."
-regex = '''\b(glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(glsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["glsa_"]
 filter = '''
@@ -6309,7 +6362,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "groq-api-key"
 description = "Identified a Groq API Key, which may expose high-speed AI inference services to unauthorized access."
-regex = '''(?i)\b(gsk_[A-Z0-9]{52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(gsk_[A-Z0-9]{52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["gsk_"]
 validate = '''
@@ -6458,7 +6511,7 @@ keywords = ["heroku"]
 [[rules]]
 id = "heroku-api-key-v2"
 description = "Detected a Heroku API Key, potentially compromising cloud application deployments and operational security."
-regex = '''\b((HRKU-AA[0-9a-zA-Z_-]{58}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b((HRKU-AA[0-9a-zA-Z_-]{58}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["hrku-aa"]
 filter = '''
@@ -6563,7 +6616,7 @@ keywords = ["hubspot"]
 [[rules]]
 id = "huggingface-access-token"
 description = "Discovered a Hugging Face Access token, which could lead to unauthorized access to AI models and sensitive data."
-regex = '''\b(hf_(?i:[a-z]{34}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(hf_(?i:[a-z]{34}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["hf_"]
 validate = '''
@@ -6651,7 +6704,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "huggingface-organization-api-token"
 description = "Uncovered a Hugging Face Organization API token, potentially compromising AI organization accounts and associated data."
-regex = '''\b(api_org_(?i:[a-z]{34}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(api_org_(?i:[a-z]{34}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["api_org_"]
 validate = '''
@@ -6848,7 +6901,7 @@ entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "infracost-api-token"
 description = "Detected an Infracost API Token, risking unauthorized access to cloud cost estimation tools and financial data."
-regex = '''\b(ico-[a-zA-Z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ico-[a-zA-Z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ico-"]
 filter = '''
@@ -6911,6 +6964,35 @@ description = "Identified an Intercom API Token, which could compromise customer
 regex = '''(?i)(?:(?i:(?:intercom)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:intercom)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:intercom)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:intercom)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:intercom)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9=_\-]{60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
 keywords = ["intercom"]
+validate = '''
+let r = http.get("https://api.intercom.io/me", {"Authorization": "Bearer " + finding["secret"], "Intercom-Version": "2.11", "Accept": "application/json"});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_id": reduce(["app", "id_code"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_name": reduce(["app", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : "",
+    "account": {
+      "id": type(input["account_id"]) == "string" ? input["account_id"] : type(input["account_id"]) in ["int", "float"] ? toJSON(input["account_id"]) : "",
+      "name": type(input["account_name"]) == "string" ? input["account_name"] : ""
+    }
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
@@ -6957,7 +7039,7 @@ components = [
 [[rules]]
 id = "ionic-personal-access-token"
 description = "Ionic personal access token."
-regex = '''\b(ion_[A-Za-z0-9]{42})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ion_[A-Za-z0-9]{42})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ionic"]
 validate = '''
@@ -6982,7 +7064,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "jina-ai-api-key"
 description = "Detected a Jina AI API key, which may allow unauthorized access to embeddings, rerankers, and other Jina AI services."
-regex = '''\b(jina_[A-Za-z0-9_\-]{60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(jina_[A-Za-z0-9_\-]{60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["jina_"]
 validate = '''
@@ -7025,7 +7107,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "jwt"
 description = "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data."
-regex = '''\b(ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["eyj"]
 filter = '''
@@ -7180,7 +7262,7 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "labelbox-api-key"
 description = "Detected a Labelbox API key, which can read and modify projects, datasets, and annotations in a Labelbox organization."
-regex = '''\b(lbx_[\w-]{42}[AEIMQUYcgkosw048])(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(lbx_[\w-]{42}[AEIMQUYcgkosw048])(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["lbx_"]
 validate = '''
@@ -7220,7 +7302,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "labelbox-recursion-api-key"
 description = "Detected a Labelbox Recursion API key, which acts as its owner to run and manage agents, sessions, and credentials."
-regex = '''\b(rma_[\w-]{42}[AEIMQUYcgkosw048])(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rma_[\w-]{42}[AEIMQUYcgkosw048])(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rma_"]
 validate = '''
@@ -7295,7 +7377,7 @@ entropy(finding["secret"]) < 4.0
 [[rules]]
 id = "langfuse-public-key.1"
 description = "Langfuse public key, used as a component of the Langfuse secret-key composite rule."
-regex = '''\b(pk-lf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pk-lf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pk-lf-"]
 skipReport = true
@@ -7309,7 +7391,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "langfuse-secret-key.1"
 description = "Langfuse secret key, which authenticates project API access when paired with its public key."
-regex = '''\b(sk-lf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-lf-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-lf-"]
 validate = '''
@@ -7503,7 +7585,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "lichess-personal-access-token"
 description = "Lichess personal access token."
-regex = '''\b(lip_[A-Za-z0-9_]{16,60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(lip_[A-Za-z0-9_]{16,60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["lip_"]
 validate = '''
@@ -7769,7 +7851,7 @@ components = [
 [[rules]]
 id = "llama-cloud-api-key.1"
 description = "LlamaCloud API key, which may allow access to managed parsing, ingestion, and retrieval projects."
-regex = '''\b(llx-[A-Za-z0-9]{44,52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(llx-[A-Za-z0-9]{44,52})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["llx-"]
 validate = '''
@@ -7874,7 +7956,7 @@ let input = validation.analysis;
 [[rules]]
 id = "mailersend-api-token"
 description = "MailerSend API token."
-regex = '''\b(mlsn\.[A-Za-z0-9]{30,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(mlsn\.[A-Za-z0-9]{30,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["mlsn."]
 validate = '''
@@ -8114,7 +8196,7 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "maxmind-license-key"
 description = "Discovered a potential MaxMind license key."
-regex = '''\b([A-Za-z0-9]{6}_[A-Za-z0-9]{29}_mmk)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b([A-Za-z0-9]{6}_[A-Za-z0-9]{29}_mmk)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["_mmk"]
 filter = '''
@@ -8152,7 +8234,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "mercury-production-api-token"
 description = "Mercury production API token."
-regex = '''\b(mercury_production_[a-z]{3,6}_[A-Za-z0-9]{40,50}_yrucrem)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(mercury_production_[a-z]{3,6}_[A-Za-z0-9]{40,50}_yrucrem)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["mercury_production_"]
 validate = '''
@@ -8176,7 +8258,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "mergify-application-key"
 description = "Mergify application API key."
-regex = '''\b(mergify_application_key_[A-Za-z0-9_-]{40,200})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(mergify_application_key_[A-Za-z0-9_-]{40,200})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["mergify_application_key_"]
 validate = '''
@@ -8277,7 +8359,7 @@ entropy(finding["secret"]) < 2.8
 [[rules]]
 id = "minimax-api-key"
 description = "Detected a MiniMax API key, which may expose AI model, speech, image, video, or file services to unauthorized access."
-regex = '''(?i)\b(sk-api-[A-Za-z0-9_-]{119})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(sk-api-[A-Za-z0-9_-]{119})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "sk-api-",
@@ -8304,7 +8386,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "miro-access-token"
 description = "Detected a Miro OAuth access token, which may allow unauthorized access to Miro users, teams, boards, and content."
-regex = '''\b(eyJtaXJv[A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(eyJtaXJv[A-Za-z0-9-]{10,64}_[A-Za-z0-9_-]{20,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["miro"]
 validate = '''
@@ -8457,7 +8539,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "mongodb-atlas-service-account-id"
 description = "Found a MongoDB Atlas service account client ID."
-regex = '''\b(mdb_sa_id_[a-f0-9]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(mdb_sa_id_[a-f0-9]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["mdb_sa_id_"]
 skipReport = true
@@ -8471,7 +8553,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "mongodb-atlas-service-account-secret"
 description = "Detected a MongoDB Atlas service account client secret, which could allow unauthorized Atlas administration API access when paired with a service account client ID."
-regex = '''\b(mdb_sa_sk_[A-Za-z0-9_-]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(mdb_sa_sk_[A-Za-z0-9_-]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["mdb_sa_sk_"]
 validate = '''
@@ -8588,7 +8670,7 @@ components = [
 [[rules]]
 id = "neon-api-key"
 description = "Neon API key."
-regex = '''\b(napi_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(napi_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["napi_"]
 validate = '''
@@ -8616,6 +8698,33 @@ description = "Detected a Netlify Access Token, potentially compromising web hos
 regex = '''(?i)(?:(?i:(?:netlify)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:netlify)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:netlify)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:netlify)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:netlify)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9=_\-]{40,46})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["netlify"]
+validate = '''
+let r = http.get("https://api.netlify.com/api/v1/user", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["full_name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "account_id": reduce(["account_id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : "",
+    "account": {
+      "id": type(input["account_id"]) == "string" ? input["account_id"] : type(input["account_id"]) in ["int", "float"] ? toJSON(input["account_id"]) : ""
+    }
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
@@ -8672,6 +8781,29 @@ description = "Discovered a New Relic user API Key, which could lead to compromi
 regex = '''(?i)(?:(?i:(?:new-relic|newrelic|new_relic)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:new-relic|newrelic|new_relic)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:new-relic|newrelic|new_relic)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:new-relic|newrelic|new_relic)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:new-relic|newrelic|new_relic)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))(NRAK-[a-z0-9]{27})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
 keywords = ["nrak"]
+validate = '''
+let r = http.post("https://api.newrelic.com/graphql", {"Api-Key": finding["secret"], "Content-Type": "application/json"}, "{\"query\":\"{ actor { user { id name email } } }\"}");
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["data", "actor", "user", "id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["data", "actor", "user", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["data", "actor", "user", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 '''
@@ -8710,7 +8842,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "notion-api-token"
 description = "Notion API token"
-regex = '''\b(ntn_[0-9]{11}[A-Za-z0-9]{32}[A-Za-z0-9]{3})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ntn_[0-9]{11}[A-Za-z0-9]{32}[A-Za-z0-9]{3})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ntn_"]
 validate = '''
@@ -8755,7 +8887,7 @@ entropy(finding["secret"]) <= 4.0
 [[rules]]
 id = "npm-access-token"
 description = "Uncovered an npm access token, potentially compromising package management and code repository access."
-regex = '''(?i)\b(npm_[a-z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(npm_[a-z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["npm_"]
 filter = '''
@@ -8768,7 +8900,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "nuget-api-key"
 description = "Detected a NuGet API key, which can push, unlist, or deprecate packages on nuget.org on behalf of its owner."
-regex = '''(?i)\b(oy2[a-p][a-z2-7]{15}[aq][a-z2-7]{25}[aeimquy4])(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(oy2[a-p][a-z2-7]{15}[aq][a-z2-7]{25}[aeimquy4])(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["oy2"]
 validate = '''
@@ -8810,7 +8942,7 @@ entropy(finding["secret"]) <= 1.0
 [[rules]]
 id = "nvidia-api-key"
 description = "Detected an NVIDIA NIM API Key, which may expose AI inference and GPU cloud services to unauthorized access."
-regex = '''(?i)\b(nvapi-[A-Z0-9_-]{60,70})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(nvapi-[A-Z0-9_-]{60,70})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["nvapi-"]
 filter = '''
@@ -8866,7 +8998,7 @@ entropy(finding["secret"]) <= 4.0
 [[rules]]
 id = "nylas-api-key.1"
 description = "Nylas API key, which may allow application-level access to connected email, calendar, and contact data."
-regex = '''\b(nyk_[A-Za-z0-9]{67})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(nyk_[A-Za-z0-9]{67})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["nyk_"]
 validate = '''
@@ -8914,12 +9046,53 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "octopus-deploy-api-key"
 description = "Discovered a potential Octopus Deploy API key, risking application deployments and operational security."
-regex = '''\b(API-[A-Z0-9]{26})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(API-(?:[A-Z0-9]{26}|[A-Z0-9]{30}|[A-Z0-9]{31}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = ["api-"]
+validate = '''
+!matchesAny((components["octopus-deploy-api-key-identifier"]?.secret ?? ""), ["^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"]) ? {"result": "needs_validation", "reason": "validation needs the octopus-deploy-api-key-identifier value set beside the key"} : (
+let r = http.get("https://" + (components["octopus-deploy-api-key-identifier"]?.secret ?? "") + ".octopus.app/api/users/me", {"X-Octopus-ApiKey": finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["Id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["Username"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "name": reduce(["DisplayName"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["EmailAddress"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+)
+'''
+analyze = '''
+let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "name": type(input["name"]) == "string" ? input["name"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
+components = [
+    { id = "octopus-deploy-api-key-identifier", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# octopus-deploy-api-key-identifier
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "octopus-deploy-api-key-identifier"
+description = "Resource hostname under octopus.app."
+regex = '''\b(?i:https://)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?i:\.octopus\.app)(?:[/?#\s'";)]|$)'''
+confidence = "high"
+keywords = ["octopus.app"]
+skipReport = true
 
 # ──────────────────────────────────────────────────────────────────────────────
 # okta-access-token
@@ -8953,7 +9126,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "onesignal-rich-authentication-token"
 description = "OneSignal rich authentication token."
-regex = '''\b(os_v2_(?:app|org)_[a-z2-7]{103})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(os_v2_(?:app|org)_[a-z2-7]{103})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "os_v2_app_",
@@ -8980,7 +9153,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "onfido-live-api-token-ca"
 description = "Onfido live API token."
-regex = '''\b(api_live_ca\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(api_live_ca\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["api_live_ca."]
 validate = '''
@@ -9004,7 +9177,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "onfido-live-api-token-eu"
 description = "Onfido live API token."
-regex = '''\b(api_live\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(api_live\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["api_live."]
 validate = '''
@@ -9028,7 +9201,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "onfido-live-api-token-us"
 description = "Onfido live API token."
-regex = '''\b(api_live_us\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(api_live_us\.[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["api_live_us."]
 validate = '''
@@ -9052,7 +9225,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "openai-api-key"
 description = "Found an OpenAI API Key, posing a risk of unauthorized access to AI services and data manipulation."
-regex = '''\b(sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58}|[A-Za-z0-9_-]{20})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58}|[A-Za-z0-9_-]{20})\b|sk-[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58}|[A-Za-z0-9_-]{20})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58}|[A-Za-z0-9_-]{20})\b|sk-[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["t3blbkfj"]
 validate = '''
@@ -9075,7 +9248,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "openrouter-api-key"
 description = "Detected an OpenRouter API Key, which may expose access to multiple AI models through the OpenRouter gateway."
-regex = '''(?i)\b(sk-or-v1-[0-9a-f]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(sk-or-v1-[0-9a-f]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sk-or-v1-"]
 validate = '''
@@ -9242,7 +9415,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "paddle-live-api-key"
 description = "Paddle live API key."
-regex = '''\b(pdl_live_apikey_[a-z0-9]{26}_[A-Za-z0-9]{22}_[A-Za-z0-9]{3})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pdl_live_apikey_[a-z0-9]{26}_[A-Za-z0-9]{22}_[A-Za-z0-9]{3})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pdl_live_apikey_"]
 validate = '''
@@ -9366,7 +9539,7 @@ entropy(finding["secret"]) <= 4.0
 [[rules]]
 id = "persona-production-api-key"
 description = "Persona production API key."
-regex = '''\b(persona_production_[a-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(persona_production_[a-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["persona_production_"]
 validate = '''
@@ -9422,7 +9595,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "pinecone-api-key.2"
 description = "Pinecone API key version 2 (pcsk format)."
-regex = '''\b(pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pcsk_[A-Za-z0-9]{5,6}_[A-Za-z0-9]{63})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pcsk_"]
 validate = '''
@@ -9450,7 +9623,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "pinterest-access-token"
 description = "Pinterest access token."
-regex = '''\b(pina_[A-Za-z0-9_-]{20,200})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pina_[A-Za-z0-9_-]{20,200})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pina_"]
 validate = '''
@@ -9544,7 +9717,7 @@ components = [
 [[rules]]
 id = "planetscale-api-token"
 description = "Identified a PlanetScale API token, potentially compromising database management and operations."
-regex = '''\b(pscale_tkn_(?i)[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pscale_tkn_(?i)[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pscale_tkn_"]
 validate = '''
@@ -9589,7 +9762,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "planetscale-oauth-token"
 description = "Found a PlanetScale OAuth token, posing a risk to database access control and sensitive data integrity."
-regex = '''\b(pscale_oauth_[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pscale_oauth_[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pscale_oauth_"]
 filter = '''
@@ -9602,7 +9775,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "planetscale-password"
 description = "Discovered a PlanetScale password, which could lead to unauthorized database operations and data breaches."
-regex = '''(?i)\b(pscale_pw_(?i)[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(pscale_pw_(?i)[\w=\.-]{32,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pscale_pw_"]
 filter = '''
@@ -9660,7 +9833,7 @@ components = [
 [[rules]]
 id = "polar-oauth-access-token"
 description = "Polar OAuth access token."
-regex = '''\b(polar_at_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(polar_at_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["polar_at_"]
 validate = '''
@@ -9687,7 +9860,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "polar-organization-access-token"
 description = "Polar organization access token."
-regex = '''\b(polar_oat_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(polar_oat_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["polar_oat_"]
 validate = '''
@@ -9714,7 +9887,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "polar-personal-access-token"
 description = "Polar personal access token."
-regex = '''\b(polar_pat_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(polar_pat_[A-Za-z0-9_-]{20,100})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["polar_pat_"]
 validate = '''
@@ -9823,7 +9996,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "posthog-personal-api-key"
 description = "Detected a PostHog Personal API Key, which may expose administrative access to PostHog analytics projects."
-regex = '''(?i)\b(phx_[a-zA-Z0-9_\-]{41,49})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(phx_[a-zA-Z0-9_\-]{41,49})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["phx_"]
 validate = '''
@@ -9888,7 +10061,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "postman-api-token"
 description = "Uncovered a Postman API token, potentially compromising API testing and development workflows."
-regex = '''\b(PMAK-(?i)[a-f0-9]{24}\-[a-f0-9]{34})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(PMAK-(?i)[a-f0-9]{24}\-[a-f0-9]{34})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pmak-"]
 validate = '''
@@ -9960,7 +10133,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "prefect-api-token"
 description = "Detected a Prefect API token, risking unauthorized access to workflow management and automation services."
-regex = '''\b(pnu_[a-zA-Z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pnu_[a-zA-Z0-9]{36})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pnu_"]
 filter = '''
@@ -10000,7 +10173,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "proof-full-access-api-key"
 description = "Proof production full-access API key."
-regex = '''\b(prf_(?:cli_)?[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(prf_(?:cli_)?[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["prf_"]
 validate = '''
@@ -10026,7 +10199,7 @@ matchesAny(finding["secret"], ["^prf_(?:cli_)?test_"])
 [[rules]]
 id = "pulumi-api-token"
 description = "Found a Pulumi API token, posing a risk to infrastructure as code services and cloud resource management."
-regex = '''\b(pul-[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(pul-[a-f0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["pul-"]
 filter = '''
@@ -10146,7 +10319,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "razorpay-key-id.1"
 description = "Razorpay key ID, used as a component of the Razorpay key-secret composite rule."
-regex = '''\b(rzp_(?:live|test)_[A-Za-z0-9]{14})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rzp_(?:live|test)_[A-Za-z0-9]{14})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "rzp_live_",
@@ -10190,7 +10363,7 @@ components = [
 [[rules]]
 id = "readme-api-token"
 description = "Detected a Readme API token, risking unauthorized documentation management and content exposure."
-regex = '''\b(rdme_[a-z0-9]{70})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rdme_[a-z0-9]{70})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rdme_"]
 filter = '''
@@ -10203,7 +10376,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "redirect-pizza-api-token.1"
 description = "redirect.pizza API token."
-regex = '''\b(rpa_[A-Za-z0-9]{30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rpa_[A-Za-z0-9]{30})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rpa_"]
 validate = '''
@@ -10227,7 +10400,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "render-api-key"
 description = "Detected a Render API key, which may expose hosted services and account resources to unauthorized access."
-regex = '''\b(rnd_[A-Za-z0-9]{28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rnd_[A-Za-z0-9]{28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rnd_"]
 validate = '''
@@ -10253,7 +10426,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "replicate-api-token"
 description = "Detected a Replicate API Token, which may expose AI model hosting and inference services to unauthorized access."
-regex = '''(?i)\b(r8_[A-Za-z0-9]{37})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(r8_[A-Za-z0-9]{37})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["r8_"]
 validate = '''
@@ -10295,7 +10468,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "resend-api-key.1"
 description = "Resend API key, which may allow sending email or managing account resources."
-regex = '''\b(re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(re_[1-9A-HJ-NP-Za-km-z]{8}_[1-9A-HJ-NP-Za-km-z]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["resend"]
 validate = '''
@@ -10347,7 +10520,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "rootly-api-key.1"
 description = "Rootly API key."
-regex = '''\b(rootly_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rootly_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rootly_"]
 validate = '''
@@ -10371,7 +10544,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "rubygems-api-token"
 description = "Identified a Rubygem API token, potentially compromising Ruby library distribution and package management."
-regex = '''\b(rubygems_[a-f0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rubygems_[a-f0-9]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rubygems_"]
 validate = '''
@@ -10401,7 +10574,7 @@ entropy(finding["secret"]) <= 2.0
 [[rules]]
 id = "runpod-api-key.1"
 description = "RunPod API key."
-regex = '''\b(rpa_[A-Z0-9]{40}[A-Za-z0-9]{6})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(rpa_[A-Z0-9]{40}[A-Za-z0-9]{6})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["rpa_"]
 validate = '''
@@ -10427,7 +10600,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "salesforce-access-token.1"
 description = "Salesforce access token."
-regex = '''\b(00[A-Za-z0-9]{13}![A-Za-z0-9._-]{80,260})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(00[A-Za-z0-9]{13}![A-Za-z0-9._-]{80,260})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["salesforce.com"]
 validate = '''
@@ -10468,7 +10641,7 @@ skipReport = true
 [[rules]]
 id = "samsara-api-token.1"
 description = "Samsara API token."
-regex = '''\b(samsara_api_[A-Za-z0-9]{26,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(samsara_api_[A-Za-z0-9]{26,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["samsara_api_"]
 validate = '''
@@ -10523,7 +10696,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "scalingo-api-token"
 description = "Found a Scalingo API token, posing a risk to cloud platform services and application deployment security."
-regex = '''\b(tk-us-[\w-]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(tk-us-[\w-]{48})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["tk-us-"]
 filter = '''
@@ -10558,12 +10731,38 @@ entropy(finding["secret"]) < 3.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# searchapi-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "searchapi-api-key"
+description = "Detected a SearchApi API key, which may allow unauthorized use of SearchApi search quota and account usage details."
+regex = '''(?i)(?:(?i:(?:searchapi)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async)?_?(?:searchapi)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:searchapi)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts)\.)?|(?m:^)[ \t]*["']?(?:searchapi)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:x[ _.-]?)?(?:(?:api|access|auth|client|app|private|secret|consumer)[ _.-]?)*(?:key|token|secret)|secret[ _.-]?value|(?:bearer|oauth2[_.-]?access)[_.-]?token)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:searchapi)(?:[\w.-]|:\w)*["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([a-z0-9]{24})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = ["searchapi"]
+validate = '''
+let r = http.get("https://www.searchapi.io/api/v1/me", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+r.status == 200 && (type(r.json?.account) == "map") ? {
+    "result": "valid"
+  } : r.status in [401, 403] ? {
+    "result": "invalid",
+    "reason": "Unauthorized"
+  } : validate.unknown(r)
+
+'''
+filter = '''
+entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # segment-public-api-token.1
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "segment-public-api-token.1"
 description = "Segment workspace bearer token for the Public API."
-regex = '''\b(sgp_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sgp_[A-Za-z0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sgp_"]
 validate = '''
@@ -10613,7 +10812,7 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "sendgrid-api-token"
 description = "Detected a SendGrid API token, posing a risk of unauthorized email service operations and data exposure."
-regex = '''\b(SG\.(?i)[a-z0-9=_\-\.]{66})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(SG\.(?i)[a-z0-9=_\-\.]{66})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sg."]
 validate = '''
@@ -10779,7 +10978,7 @@ entropy(finding["secret"]) < 4.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "sentry-user-token"
 description = "Found a Sentry.io User Token, risking unauthorized access to error tracking services and sensitive application data."
-regex = '''\b(sntryu_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sntryu_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sntryu_"]
 validate = '''
@@ -10821,7 +11020,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "settlemint-application-access-token"
 description = "Found a Settlemint Application Access Token."
-regex = '''\b(sm_aat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sm_aat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sm_aat"]
 filter = '''
@@ -10834,7 +11033,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "settlemint-personal-access-token"
 description = "Found a Settlemint Personal Access Token."
-regex = '''\b(sm_pat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sm_pat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sm_pat"]
 filter = '''
@@ -10847,7 +11046,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "settlemint-service-access-token"
 description = "Found a Settlemint Service Access Token."
-regex = '''\b(sm_sat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sm_sat_[a-zA-Z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sm_sat"]
 filter = '''
@@ -10860,7 +11059,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "shippo-api-token"
 description = "Discovered a Shippo API token, potentially compromising shipping services and customer order data."
-regex = '''\b(shippo_(?:live|test)_[a-fA-F0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(shippo_(?:live|test)_[a-fA-F0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["shippo_"]
 filter = '''
@@ -11347,7 +11546,7 @@ keywords = ["sonar"]
 [[rules]]
 id = "sourcegraph-access-token"
 description = "Sourcegraph is a code search and navigation engine."
-regex = '''(?i)\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sgp_"]
 validate = '''
@@ -11372,7 +11571,7 @@ entropy(finding["secret"]) <= 3.0
 [[rules]]
 id = "square-access-token"
 description = "Detected a Square Access Token, risking unauthorized payment processing and financial transaction exposure."
-regex = '''\b((?:EAAA|sq0atp-)[\w-]{22,60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b((?:EAAA|sq0atp-)[\w-]{22,60})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "sq0atp-",
@@ -11464,7 +11663,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "stripe-access-token"
 description = "Found a Stripe Access Token, posing a risk to payment processing services and sensitive financial data."
-regex = '''\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "sk_test",
@@ -11533,7 +11732,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "supabase-management-token"
 description = "Detected a Supabase Management Token, which may allow unauthorized access to Supabase organizations and projects."
-regex = '''\b(sbp_[a-z0-9_-]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sbp_[a-z0-9_-]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sbp_"]
 validate = '''
@@ -11557,7 +11756,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "supabase-project-api-key"
 description = "Detected a Supabase Project API Key, which may expose project data through Supabase APIs when paired with a project URL."
-regex = '''\b(sb_secret_[A-Za-z0-9_-]{31})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sb_secret_[A-Za-z0-9_-]{31})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["sb_secret_"]
 validate = '''
@@ -11947,7 +12146,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "tavily-api-key"
 description = "Detected a Tavily API key, which may allow access to Tavily AI search APIs and account usage details."
-regex = '''\b((?:tvly-[A-Za-z0-9]{32}|tvly-[A-Za-z0-9]{6}-[A-Za-z0-9]{42}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b((?:tvly-[A-Za-z0-9]{32}|tvly-[A-Za-z0-9]{6}-[A-Za-z0-9]{42}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["tvly-"]
 validate = '''
@@ -12005,7 +12204,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "temporal-cloud-api-key.1"
 description = "Temporal Cloud API key."
-regex = '''\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*Y2NvdW50X2lk[A-Za-z0-9_-]*InRlbXBvcmFsLmlv[A-Za-z0-9_-]*(?:ICJrZXlfaWQiOi|a2V5X2lk|rZXlfaWQi)[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*Y2NvdW50X2lk[A-Za-z0-9_-]*InRlbXBvcmFsLmlv[A-Za-z0-9_-]*(?:ICJrZXlfaWQiOi|a2V5X2lk|rZXlfaWQi)[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["inrlbxbvcmfslmlv"]
 validate = '''
@@ -12030,7 +12229,7 @@ entropy(finding["secret"]) < 3.2
 [[rules]]
 id = "thunderstore-api-token.1"
 description = "Thunderstore API token."
-regex = '''\b(tss_[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(tss_[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["tss_"]
 validate = '''
@@ -12055,7 +12254,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "togetherai-api-key"
 description = "Detected a Together.ai API Key, which may expose access to open-source AI models and inference services."
-regex = '''(?i)\b(tgp_v1_[A-Za-z0-9_-]{43})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(tgp_v1_[A-Za-z0-9_-]{43})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["tgp_v1_"]
 validate = '''
@@ -12092,7 +12291,7 @@ entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "tuist-api-token"
 description = "Detected a Tuist API token, which may allow access to Tuist Cloud projects, builds, and preview updates."
-regex = '''\b(tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(tuist_[0-9a-zA-Z]{8}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{4}-[0-9a-zA-Z]{12}_[A-Za-z0-9+/=]{8,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["tuist_"]
 validate = '''
@@ -12361,7 +12560,7 @@ keywords = ["tfp_"]
 [[rules]]
 id = "unkey-root-key.1"
 description = "Unkey administrative root key."
-regex = '''\b(unkey_[A-Za-z0-9]{20,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(unkey_[A-Za-z0-9]{20,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["unkey_"]
 validate = '''
@@ -12389,7 +12588,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "upcloud-api-token"
 description = "Identified an UpCloud API token, which may expose cloud infrastructure resources to unauthorized access."
-regex = '''\b(ucat_[0-9A-Za-z]{24,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(ucat_[0-9A-Za-z]{24,32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["ucat_"]
 validate = '''
@@ -12435,7 +12634,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "upstash-blob-token.1"
 description = "Upstash Blob bucket token, which may grant access to a Blob bucket."
-regex = '''\b(AgAkADAM[A-Za-z0-9+/_-]{128})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(AgAkADAM[A-Za-z0-9+/_-]{128})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["agakadam"]
 validate = '''
@@ -12452,7 +12651,7 @@ let r = http.post("https://blob.upstash.io/v1/presign", {
 [[rules]]
 id = "upstash-box-api-key.1"
 description = "Upstash Box API key, which may allow access to cloud sandboxes."
-regex = '''\b(box_[0-9a-f]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(box_[0-9a-f]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["box_"]
 validate = '''
@@ -12496,7 +12695,7 @@ let decoded = secret contains ":" ? secret : fromBase64(secret);
 [[rules]]
 id = "upstash-qstash-signing-key.1"
 description = "Upstash QStash current or next signing key, used to verify messages and Workflow requests."
-regex = '''\b(sig_[A-Za-z0-9]{27,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(sig_[A-Za-z0-9]{27,28})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "upstash",
@@ -12512,7 +12711,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "upstash-qstash-token.1"
 description = "Upstash QStash bearer token, used by QStash and Workflow clients."
-regex = '''\b(eyJVc2VySUQiOi[IJ][A-Za-z0-9_-]{112}(?:=?|[A-Za-z0-9_-]{25}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(eyJVc2VySUQiOi[IJ][A-Za-z0-9_-]{112}(?:=?|[A-Za-z0-9_-]{25}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "upstash",
@@ -12560,7 +12759,7 @@ components = [
 [[rules]]
 id = "upstash-redis-rest-url.1"
 description = "Upstash Redis REST URL, used as a component of the Upstash REST-token composite rule."
-regex = '''(?i)\b(https://[a-z0-9][a-z0-9-]{2,63}\.upstash\.io)(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(https://[a-z0-9][a-z0-9-]{2,63}\.upstash\.io)(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["upstash.io"]
 skipReport = true
@@ -12574,7 +12773,7 @@ lower(finding.secret) endsWith "-vector.upstash.io"
 [[rules]]
 id = "upstash-vector-rest-token.1"
 description = "Upstash Vector REST token, which may grant read-only or full access to a Vector index."
-regex = '''\b(A[A-D][AEIMQUYcgkosw048][FI]M[A-H][A-Za-z0-9+/_-]{74,161}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(A[A-D][AEIMQUYcgkosw048][FI]M[A-H][A-Za-z0-9+/_-]{74,161}={0,2})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["upstash"]
 validate = '''
@@ -12611,7 +12810,7 @@ skipReport = true
 [[rules]]
 id = "val-town-api-token.1"
 description = "Val Town API token."
-regex = '''\b(vtwn_[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(vtwn_[A-Za-z0-9_-]{20,80})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vtwn_"]
 validate = '''
@@ -12636,7 +12835,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "vault-batch-token"
 description = "Detected a Vault Batch Token, risking unauthorized access to secret management services and sensitive data."
-regex = '''\b(hvb\.[\w-]{138,300})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(hvb\.[\w-]{138,300})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["hvb."]
 filter = '''
@@ -12649,7 +12848,7 @@ entropy(finding["secret"]) <= 4.0
 [[rules]]
 id = "vault-service-token"
 description = "Identified a Vault Service Token, potentially compromising infrastructure security and access to sensitive credentials."
-regex = '''\b((?:hvs\.[\w-]{90,120}|s\.(?i:[a-z0-9]{24})))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b((?:hvs\.[\w-]{90,120}|s\.(?i:[a-z0-9]{24})))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = [
     "hvs.",
@@ -12666,7 +12865,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "vercel-ai-gateway-key"
 description = "Detected a Vercel AI Gateway API Key (vck_), which may expose AI model routing and gateway access to unauthorized parties."
-regex = '''(?i)\b(vck_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(vck_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vck_"]
 validate = '''
@@ -12755,7 +12954,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "vercel-app-access-token"
 description = "Detected a Vercel App Access Token (vca_), which may allow Sign in with Vercel apps to access user resources."
-regex = '''(?i)\b(vca_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(vca_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vca_"]
 validate = '''
@@ -12779,7 +12978,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "vercel-app-refresh-token"
 description = "Detected a Vercel App Refresh Token (vcr_), which may allow persistent unauthorized access through token refresh flows."
-regex = '''(?i)\b(vcr_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(vcr_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vcr_"]
 validate = '''
@@ -12805,7 +13004,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "vercel-integration-token"
 description = "Detected a Vercel Integration Token (vci_), which may allow third-party service integrations to act on behalf of users."
-regex = '''(?i)\b(vci_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(vci_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vci_"]
 validate = '''
@@ -12829,7 +13028,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "vercel-personal-access-token"
 description = "Detected a Vercel Personal Access Token (vcp_), which may expose full account and deployment management capabilities."
-regex = '''(?i)\b(vcp_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(vcp_[A-Za-z0-9_-]{56})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["vcp_"]
 validate = '''
@@ -13036,7 +13235,7 @@ entropy(finding["secret"]) < 3.0
 [[rules]]
 id = "wakatime-api-key.2"
 description = "WakaTime API key version 2 (waka_ format)."
-regex = '''(?i)\b(waka_[a-z0-9]{36,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(waka_[a-z0-9]{36,64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["waka_"]
 validate = '''
@@ -13143,7 +13342,7 @@ entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
 [[rules]]
 id = "weights-and-biases-api-key-v1"
 description = "Detected a Weights & Biases v1 API Key (wandb_v1_), which may expose ML experiment tracking and artifact storage to unauthorized access."
-regex = '''(?i)\b(wandb_v1_[A-Za-z0-9_]{77})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(wandb_v1_[A-Za-z0-9_]{77})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["wandb_v1_"]
 validate = '''
@@ -13254,7 +13453,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "workato-developer-api-token.1"
 description = "Workato Developer API token."
-regex = '''\b(wrka(?:[a-z]{2})?-eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{64,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(wrka(?:[a-z]{2})?-eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{64,})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["wrka"]
 validate = '''
@@ -13318,7 +13517,7 @@ entropy(finding["secret"]) < 3.5
 [[rules]]
 id = "xai-api-key"
 description = "Detected an xAI (Grok) API Key, which may expose Grok AI model access to unauthorized parties."
-regex = '''(?i)\b(xai-[A-Za-z0-9_-]{70,120})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''(?i)\b(xai-[A-Za-z0-9_-]{70,120})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["xai-"]
 validate = '''
@@ -13374,7 +13573,7 @@ entropy(finding["secret"]) <= 3.5
 [[rules]]
 id = "xendit-production-api-key.1"
 description = "Xendit production API key, which may allow access to payment and balance APIs."
-regex = '''\b(xnd_production_[A-Za-z0-9]{56,72})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(xnd_production_[A-Za-z0-9]{56,72})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["xnd_production_"]
 validate = '''
@@ -13664,7 +13863,7 @@ components = [
 [[rules]]
 id = "zuplo-consumer-api-key.1"
 description = "Zuplo consumer API key."
-regex = '''\b(zpka_[a-z0-9]{32}_[0-9a-f]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+regex = '''\b(zpka_[a-z0-9]{32}_[0-9a-f]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["zpka_"]
 validate = '''

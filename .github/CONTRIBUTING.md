@@ -12,21 +12,31 @@ link your PR to an issue.
 
 ### Pull Requests
 
-Fill out the template as best you can. Make sure your tests pass. If you see a
-PR that isn't one you opened and want it introduced in the next release,
-give it a :thumbsup: on the PR description.
+Make sure your tests pass. Run benchmarks if it's touching any critical scanning.
+New rules better not be shit
 
 ### Code organization
 
-- **Keep a struct definition and all of its methods in the same file.** This
-  includes exported and unexported methods. Add new methods to that file.
-- Keep supporting helpers alongside the code they serve. Do not create a file
-  for each feature, operation, or small addition. File length alone is not a
-  reason to split a struct's implementation.
+Organize Go packages around cohesive files rather than one file per feature,
+PR, or small helper.
+
+- **Default to keeping a struct, its methods, and its supporting helpers in the
+  same file.** This includes exported and unexported methods, especially on
+  public SDK types. Use `analyze/analyzer.go` as the model: `Analyzer`, its
+  direct credential operations, streaming methods, and requirement queries all
+  live together.
+- **Do not create a new file for each feature, operation, option struct, or
+  small helper.** Add new methods and helpers alongside the code they serve.
+  File length alone is not a reason to split a file.
+- **Split files only for clear boundaries:** platform/build-tag splits (such as
+  `_unix.go` and `_windows.go`) or substantial, distinct subsystems whose
+  separation makes the package genuinely easier to navigate (such as provider
+  bindings in `internal/exprruntime` or packfile, history, and reflog handling
+  in `sources/gogit`). When a domain grows large enough for its own file,
+  prefer giving it cohesive types or functions rather than scattering methods
+  of one catch-all struct across many files.
 - Read the existing package before adding files. Follow its ownership and
   layout; do not reintroduce files that were deliberately consolidated.
-- Use `analyze/analyzer.go` as the model: `Analyzer`, its direct credential
-  operations, streaming methods, and requirement queries all live together.
 
 ### Tests
 

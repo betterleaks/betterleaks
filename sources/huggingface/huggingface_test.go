@@ -2,10 +2,12 @@ package huggingface
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -469,6 +471,174 @@ func mustParseURL(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return u
+}
+
+//nolint:exhaustruct // Fixtures specify only the options relevant to the scenario.
+func TestHuggingFace_scanMetadata(t *testing.T) {
+	noop := func(sources.Fragment, error) error { return nil }
+	repo := huggingFaceRepo{Kind: RepoKindModel, Owner: "acme", Name: "model"}
+
+	t.Run("prefiltered repo", func(t *testing.T) {
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{
+			baseURL:   mustParseURL(t, "https://huggingface.co"),
+			Prefilter: func(attrs map[string]string) bool { return attrs[sources.AttrResource] == ResourceRepo },
+			resources: resourceSet{ResourceTypeRepos: true},
+		}
+		if err := s.scanRepo(ctx, repo, noop); err != nil {
+			t.Fatalf("scanRepo: %v", err)
+		}
+		got := collect()
+		if got["huggingface.repos_skipped"] != int64(1) || len(got) != 1 {
+			t.Fatalf("metadata = %v, want huggingface.repos_skipped=1", got)
+		}
+	})
+
+	t.Run("failed bucket", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		defer srv.Close()
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{
+			URL:       srv.URL,
+			baseURL:   mustParseURL(t, srv.URL),
+			resources: resourceSet{ResourceTypeBuckets: true},
+		}
+		if err := s.ensureClient(); err != nil {
+			t.Fatalf("ensureClient: %v", err)
+		}
+		bucket := huggingFaceBucket{Owner: "acme", Name: "logs"}
+		if err := s.scanBucket(ctx, bucket, noop); err == nil {
+			t.Fatal("expected error from 400 server")
+		}
+		got := collect()
+		if got["huggingface.buckets_scanned"] != int64(1) || got["huggingface.buckets_failed"] != int64(1) {
+			t.Fatalf("metadata = %v, want scanned=1 failed=1", got)
+		}
+	})
+
+	t.Run("canceled bucket", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		ctx, collect := sources.WithMetadata(ctx)
+		s := &Source{
+			URL:       srv.URL,
+			baseURL:   mustParseURL(t, srv.URL),
+			resources: resourceSet{ResourceTypeBuckets: true},
+		}
+		if err := s.ensureClient(); err != nil {
+			t.Fatalf("ensureClient: %v", err)
+		}
+		bucket := huggingFaceBucket{Owner: "acme", Name: "logs"}
+		if err := s.scanBucket(ctx, bucket, noop); err == nil {
+			t.Fatal("expected cancellation error")
+		}
+		got := collect()
+		if got["huggingface.buckets_scanned"] != int64(1) || got["huggingface.buckets_failed"] != nil {
+			t.Fatalf("metadata = %v, want scanned=1 without failed", got)
+		}
+	})
+
+	t.Run("listing failure cancels active download", func(t *testing.T) {
+		downloadStarted := make(chan struct{})
+		var once sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/buckets/acme/logs/tree":
+				if r.URL.Query().Get("cursor") == "" {
+					w.Header().Set("Link", `</api/buckets/acme/logs/tree?cursor=page2>; rel="next"`)
+					_, _ = w.Write([]byte(`[{"type":"file","path":"a.txt","size":12}]`))
+					return
+				}
+				select {
+				case <-downloadStarted:
+				case <-r.Context().Done():
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			case "/buckets/acme/logs/resolve/a.txt":
+				once.Do(func() { close(downloadStarted) })
+				<-r.Context().Done()
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{
+			URL:       srv.URL,
+			baseURL:   mustParseURL(t, srv.URL),
+			resources: resourceSet{ResourceTypeBuckets: true},
+		}
+		if err := s.ensureClient(); err != nil {
+			t.Fatalf("ensureClient: %v", err)
+		}
+		err := s.scanBucket(ctx, huggingFaceBucket{Owner: "acme", Name: "logs"}, noop)
+		if err == nil {
+			t.Fatal("expected bucket listing error")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected joined error to include context.Canceled from canceled download, got: %v", err)
+		}
+		got := collect()
+		if got["huggingface.buckets_scanned"] != int64(1) || got["huggingface.buckets_failed"] != int64(1) {
+			t.Fatalf("metadata = %v, want scanned=1 failed=1", got)
+		}
+	})
+
+	t.Run("download failure cancels active listing", func(t *testing.T) {
+		page2Started := make(chan struct{})
+		var once sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/buckets/acme/logs/tree":
+				if r.URL.Query().Get("cursor") == "" {
+					w.Header().Set("Link", `</api/buckets/acme/logs/tree?cursor=page2>; rel="next"`)
+					_, _ = w.Write([]byte(`[{"type":"file","path":"a.txt","size":12}]`))
+					return
+				}
+				once.Do(func() { close(page2Started) })
+				<-r.Context().Done()
+			case "/buckets/acme/logs/resolve/a.txt":
+				select {
+				case <-page2Started:
+				case <-r.Context().Done():
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		ctx, collect := sources.WithMetadata(t.Context())
+		s := &Source{
+			URL:       srv.URL,
+			baseURL:   mustParseURL(t, srv.URL),
+			resources: resourceSet{ResourceTypeBuckets: true},
+		}
+		if err := s.ensureClient(); err != nil {
+			t.Fatalf("ensureClient: %v", err)
+		}
+		err := s.scanBucket(ctx, huggingFaceBucket{Owner: "acme", Name: "logs"}, noop)
+		if err == nil {
+			t.Fatal("expected bucket download error")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected joined error to include context.Canceled from canceled listing, got: %v", err)
+		}
+		got := collect()
+		if got["huggingface.buckets_scanned"] != int64(1) || got["huggingface.buckets_failed"] != int64(1) {
+			t.Fatalf("metadata = %v, want scanned=1 failed=1", got)
+		}
+	})
 }
 
 var _ sources.Source = (*Source)(nil)

@@ -34,7 +34,7 @@ Betterleaks is a better secrets scanner. Development supported by
 │   metadata.key_id .................... "BrfT2yY5Gv9U4evUb7mNUamaXwKYv8qgNzpyvHXW"
 │   metadata.region .................... "us"
 │   metadata.scoped_organizations ...... [01a1f0af-4ab3-0001-1e90-750e0d8627c7]
-│   metadata.scopes .................... [canvas:read, notebook:write] 
+│   metadata.scopes .................... [canvas:read, notebook:write]
 │   severity ........................... HIGH
 │   status ............................. VALID
 └○
@@ -51,6 +51,7 @@ REVOKED
 
 ```bash
 # Package managers (choose one)
+brew install betterleaks
 brew install --cask betterleaks/tap/betterleaks
 pip install betterleaks-cli
 mise use betterleaks@latest
@@ -95,6 +96,8 @@ printf '%s\n' "$BUILDKITE_TOKEN" | betterleaks revoke --rule buildkite-user-acce
 tail -f app.log | betterleaks redact --line-buffered
 ```
 
+**Exit codes:** `0` = clean / ok, `1` = completed scan with findings (override with `--exit-code`), `2` = error or incomplete scan. See [exit codes](docs/scanning.md#exit-codes) for details and CI examples.
+
 
 ### Go SDK
 
@@ -135,9 +138,11 @@ func main() {
 See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
 
 Experimental [Python](bindings/python/README.md) and [C/Rust bindings](bindings/README.md)
-target macOS and glibc Linux on x86-64 and ARM64 ([Node.js](bindings/node/README.md)
-currently supports glibc Linux). Rust consumers use a safe wrapper and do not need Go
-installed when using a matching prebuilt archive.
+target macOS and glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper
+and do not need Go installed when using a matching prebuilt archive.
+For the [Node.js examples](examples/README.md#python-and-nodejs), install the SDK
+from npm on glibc Linux or [build it locally on macOS](examples/README.md#nodejs-on-macos)
+while [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319) is pending.
 
 ### Configuration
 

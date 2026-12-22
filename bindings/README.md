@@ -2,6 +2,8 @@
 
 Betterleaks can be embedded through a C ABI, a safe Rust wrapper, the
 [Python SDK](python/sdk/README.md) or the [Node.js API](node/README.md) on macOS and glibc Linux, on both x86-64 and ARM64.
+On macOS, [build the Node.js examples locally](../examples/README.md#nodejs-on-macos).
+We've paused npm publishing for macOS pending [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319).
 Windows bindings are deferred. The native archive
 contains the Go engine, embedded rules, and Go runtime. Consumers need a platform
 linker but do not need Go or the Betterleaks CLI.
@@ -300,16 +302,20 @@ CLI binaries, and four native addons. CI checks their exact
 members and manifests against source, compares the executables and addons to
 the original builds, and tests offline installation before signing.
 
-After a successful **Release**, **Publish npm packages** runs on `main`.
-Tags such as `v2.0.0` publish to `latest`. Tags such as `v2.0.0-rc.17` publish
-to `next`. The workflow verifies the signing identity and tarball hashes, then
-publishes the platform packages, `@betterleaks/sdk`, and finally `betterleaks` using GitHub OIDC.
+After **Release** succeeds for a stable v2 tag such as `v2.0.2`, **Publish npm packages**
+runs on `main`. It verifies the release commit and signing identity, then checks out
+that exact commit to run its publisher. The publisher verifies all twelve tarball
+hashes and uses GitHub OIDC to publish the platform packages,
+`@betterleaks/sdk`, and finally `betterleaks` under `latest`. The four macOS packages
+are still built and verified, but publication is paused.
 
 To retry, run **Publish npm packages** on `main` with the original **Release** run ID
 while its signed artifact is available. A retry skips matching versions, repairs
-a missing or older dist-tag when the published bytes match, and stops on a checksum
-mismatch or a newer version on the same channel. For automatic tag repairs,
-enable **Allow npm dist-tag** on the trusted publisher for each of the twelve packages.
+a missing or older `latest` when the published bytes match, and stops on a checksum
+mismatch or a newer stable v2 release. For `v2.0.0` through `v2.0.2`, check that
+no newer stable version exists before retrying. Those publishers only check `latest`.
+For automatic tag repairs,
+enable **Allow npm dist-tag** on each package's trusted publisher.
 See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/#managing-dist-tags-with-trusted-publishing).
 
 ## Python packages
