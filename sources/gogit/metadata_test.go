@@ -138,7 +138,7 @@ func TestReflogErrorsAndCancellation(t *testing.T) {
 	err := s.Fragments(ctx, func(sources.Fragment, error) error { cancel(); return nil })
 	require.ErrorIs(t, err, context.Canceled)
 	s.Include, s.Exclude = []string{"reflogs"}, nil
-	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { return nil }), "read history tip")
+	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { return nil }), "line 1: read history tip")
 	s.Include, s.Exclude = []string{"reflogs"}, []string{"history"}
 	for _, bad := range []string{
 		"SECRET_INVALID\n", strings.TrimSuffix(entry, "\n"),

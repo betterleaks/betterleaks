@@ -59,6 +59,9 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 					continue
 				}
 				if err := roots.tip(ctx, id); err != nil {
+					if line > 0 {
+						return fmt.Errorf("reflog %s line %d: %w", log, line, err)
+					}
 					return fmt.Errorf("reflog %s ref %s: %w", log, ref, err)
 				}
 			}
@@ -101,7 +104,11 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 	}
 	walk := func(root *os.Root, dir string) error {
 		if store.reftable {
+			linked := dir != ""
 			dir = filepath.Join(dir, "reftable")
+			if _, err := root.Lstat(dir); linked && errors.Is(err, os.ErrNotExist) {
+				return nil // Like Git, ignore what is left of a removed worktree.
+			}
 			stack, err := openReftables(ctx, storageFS(root.Name()), dir, hashLength/2)
 			if err != nil {
 				return err

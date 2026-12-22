@@ -33,7 +33,7 @@ func (f repositoryFS) target(name string) billy.Filesystem {
 		return f.Filesystem
 	}
 	name = filepath.ToSlash(filepath.Clean(name))
-	if name == "logs/HEAD" || strings.HasPrefix(name, "refs/") && worktreeRef(name) {
+	if name == "logs/HEAD" || strings.HasPrefix(name, "refs/") && worktreeRef(name+"/") {
 		return f.Filesystem
 	}
 	first, _, _ := strings.Cut(name, "/")
@@ -45,11 +45,11 @@ func (f repositoryFS) target(name string) billy.Filesystem {
 }
 
 // worktreeRef reports whether every linked worktree has its own version of a
-// ref: root refs such as HEAD, and three namespaces.
+// ref: root refs such as HEAD, and the refs in three namespaces.
 func worktreeRef(name string) bool {
 	rest, ok := strings.CutPrefix(name, "refs/")
-	namespace, _, _ := strings.Cut(rest, "/")
-	return !ok || namespace == "bisect" || namespace == "rewritten" || namespace == "worktree"
+	namespace, _, nested := strings.Cut(rest, "/")
+	return !ok || nested && (namespace == "bisect" || namespace == "rewritten" || namespace == "worktree")
 }
 func (f repositoryFS) Open(n string) (billy.File, error) { return f.target(n).Open(n) }
 func (f repositoryFS) OpenFile(n string, flags int, mode os.FileMode) (billy.File, error) {
@@ -65,7 +65,7 @@ func (f repositoryFS) ReadDir(n string) ([]os.FileInfo, error) {
 	// Listing common refs alone cannot discover namespaces that exist only in
 	// the selected worktree. Replace the common private namespaces with this
 	// worktree's entries, just as target routes subsequent reads.
-	private := func(name string) bool { return worktreeRef("refs/" + name) }
+	private := func(name string) bool { return worktreeRef("refs/" + name + "/") }
 	entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return private(e.Name()) })
 	local, err := f.Filesystem.ReadDir(n)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

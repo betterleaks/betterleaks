@@ -68,6 +68,7 @@ func TestWorktreePrivateReferences(t *testing.T) {
 			gitFixture(t, repo, "reset", "--hard", base)
 			linked := filepath.Join(t.TempDir(), "linked")
 			gitFixture(t, repo, "worktree", "add", "-qb", "linked", linked)
+			require.False(t, worktreeRef("refs/"+namespace), "only refs inside the namespace are private")
 			name := "refs/" + namespace + "/private"
 			gitFixture(t, repo, "update-ref", name, shared)
 			gitFixture(t, repo, "update-ref", name+"-main", shared)

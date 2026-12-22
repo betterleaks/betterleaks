@@ -177,14 +177,28 @@ func TestReftableDamage(t *testing.T) {
 			require.Error(t, err, "footer byte %d", n)
 		}
 	}
-	require.Equal(t, byte('r'), data[512], "the second block")
-	damaged, err := parseReftable("damaged", flip(512), 20)
-	require.NoError(t, err)
-	_, err = reftables{damaged}.readRefs(t.Context())
-	require.ErrorContains(t, err, "corrupt")
-	scan := func() error {
-		return (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+	readDamaged := func(data string) (map[gitobj.ReferenceName]*gitobj.Reference, error) {
+		damaged, err := parseReftable("damaged", data, 20)
+		require.NoError(t, err)
+		return reftables{damaged}.readRefs(t.Context())
 	}
+	require.Equal(t, byte('r'), data[512], "the second block")
+	_, err = readDamaged(flip(512))
+	require.ErrorContains(t, err, "corrupt")
+	// Zero the tail of each of the first blocks. Only padding may go unnoticed.
+	for n := 24; n < 4*512; n++ {
+		end := (n/512 + 1) * 512
+		refs, err := readDamaged(data[:n] + strings.Repeat("\x00", end-n) + data[end:])
+		if n%512 == 0 || err != nil {
+			require.ErrorContains(t, err, "corrupt", "zeroed from %d", n)
+			continue
+		}
+		require.Equal(t, want, refs, "zeroed from %d", n)
+	}
+	scan := func() error {
+		return (&Source{RepoPath: repo, Include: []string{"reflogs"}}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+	}
+	require.NoError(t, os.MkdirAll(filepath.Join(gitDir, "worktrees", "removed"), 0700))
 	require.NoError(t, scan())
 	list := filepath.Join(gitDir, "reftable", "tables.list")
 	require.NoError(t, os.WriteFile(list, nil, 0600))
@@ -199,8 +213,8 @@ func TestReftableDamage(t *testing.T) {
 	}
 }
 
-// Prefix compression can expand a small table into names of any total size.
-func TestReftableNameLimits(t *testing.T) {
+// Prefix compression can expand a small table into keys of any total size.
+func TestReftableKeyLimit(t *testing.T) {
 	varint := func(v int) string {
 		out := []byte{byte(v & 0x7f)}
 		for v >>= 7; v > 0; v >>= 7 {
@@ -209,14 +223,11 @@ func TestReftableNameLimits(t *testing.T) {
 		}
 		return string(out)
 	}
-	// Both kinds of record are deletions, whose log keys end with NUL and an index.
+	// Every record deletes the same key, which for a log ends in NUL and an index.
 	table := func(kind string, size, repeats int) reftables {
-		tail := map[string]string{"r": varint(0), "g": ""}[kind]
-		block := varint(0) + varint(size<<3) + strings.Repeat("x", size-9) + "\x00indexing" + tail
-		for n := range repeats {
-			block += varint(size-2) + varint(2<<3) + string([]byte{byte(n >> 8), byte(n)}) + tail
-		}
-		block += "\x00\x00\x1c\x00\x01"
+		value := map[string]string{"r": varint(0), "g": ""}[kind]
+		block := varint(0) + varint(size<<3) + strings.Repeat("x", size-9) + "\x00indexing" + value +
+			strings.Repeat(varint(size)+varint(0)+value, repeats) + "\x00\x00\x1c\x00\x01"
 		header := "REFT\x01" + strings.Repeat("\x00", 19)
 		length := binary.BigEndian.AppendUint32(nil, uint32(len(header)+4+len(block)))
 		if kind == "g" {
@@ -238,9 +249,12 @@ func TestReftableNameLimits(t *testing.T) {
 			return stack.walkLogs(t.Context(), func(_, _ string, _ reflogEntry) error { return nil })
 		},
 	} {
-		require.NoError(t, read(table(kind, maxReftableKeyBytes, 10)))
-		require.ErrorContains(t, read(table(kind, maxReftableKeyBytes+1, 0)), "corrupt")
-		require.ErrorContains(t, read(table(kind, maxReftableKeyBytes, maxReftableNameBytes/maxReftableKeyBytes)), "names exceed")
+		// Each table is within the limit, but the stack is not. Overhead dominates short keys.
+		for _, size := range []int{9, 64 << 10} {
+			half := maxReftableKeyBytes / (size + 128) / 2
+			require.NoError(t, read(table(kind, size, half-1)))
+			require.ErrorContains(t, read(table(kind, size, half+1)), "keys exceed")
+		}
 	}
 }
 

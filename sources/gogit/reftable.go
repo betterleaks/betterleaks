@@ -31,6 +31,7 @@ type reftable struct {
 	name     string
 	data     string // Everything before the footer.
 	header   int    // Header size, and so the offset of the first block.
+	align    int    // Block size to which NULs pad ref blocks, or zero.
 	logs     int    // Offset of the first log block, if there is one.
 	hashSize int
 }
@@ -75,7 +76,7 @@ func readReftables(ctx context.Context, fs billy.Filesystem, dir string, hashSiz
 }
 
 func parseReftable(name, data string, hashSize int) (reftable, error) {
-	t := reftable{name: name, data: data, header: 24, logs: 0, hashSize: hashSize}
+	t := reftable{name: name, data: data, header: 24, align: 0, logs: 0, hashSize: hashSize}
 	hashID := "sha1"
 	if hashSize == gitobj.SHA256Size {
 		hashID = "s256"
@@ -98,6 +99,7 @@ func parseReftable(name, data string, hashSize int) (reftable, error) {
 		return t, fmt.Errorf("reftable %s has a corrupt footer", name)
 	}
 	t.data, t.logs = data[:end], t.header
+	t.align = int(binary.BigEndian.Uint32(footer[4:]) & 0xffffff)
 	// A table with only logs may leave their offset unset.
 	if logs := binary.BigEndian.Uint64(footer[t.header+24:]); logs != 0 {
 		if logs >= uint64(end) || data[logs] != 'g' {
@@ -109,18 +111,17 @@ func parseReftable(name, data string, hashSize int) (reftable, error) {
 }
 
 // records visits the records in the run of blocks of one kind starting at pos.
-// The key is reused, and visit must consume the value that follows it.
-func (t reftable) records(ctx context.Context, kind byte, pos int, visit func(key []byte, valueType uint64, value *reftableCursor) error) error {
+// The key is reused, and visit must consume the value that follows it. Prefix
+// compression can expand a few bytes into any number of long keys, so keyBytes
+// totals them over the whole stack.
+func (t reftable) records(ctx context.Context, kind byte, pos int, keyBytes *int, visit func(key []byte, valueType uint64, value *reftableCursor) error) error {
 	corrupt := fmt.Errorf("reftable %s has a corrupt %q block", t.name, kind) // Never echo secret-bearing input.
 	var key []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// NULs pad aligned blocks. Another kind of block ends the section.
-		for pos < len(t.data) && t.data[pos] == 0 {
-			pos++
-		}
+		// Another kind of block ends the section.
 		if pos == len(t.data) || t.data[pos] != kind && strings.IndexByte("riog", t.data[pos]) >= 0 {
 			return nil
 		}
@@ -153,6 +154,10 @@ func (t reftable) records(ctx context.Context, kind byte, pos int, visit func(ke
 				return corrupt
 			}
 			block, pos = t.data[pos:pos+size], pos+size
+			// Stop at the next block, so that a zeroed one is not taken for padding.
+			for t.align > 0 && pos%t.align != 0 && pos < len(t.data) && t.data[pos] == 0 {
+				pos++
+			}
 		}
 		// The block ends with 3-byte restart offsets and their count.
 		end := size - 2 - 3*int(binary.BigEndian.Uint16([]byte(block[size-2:])))
@@ -165,10 +170,13 @@ func (t reftable) records(ctx context.Context, kind byte, pos int, visit func(ke
 			prefix, suffix := value.varint(), value.varint()
 			valueType := suffix & 7
 			tail := value.take(suffix >> 3)
-			if value.bad || prefix > uint64(len(key)) || prefix+uint64(len(tail)) > maxReftableKeyBytes {
+			if value.bad || prefix > uint64(len(key)) || prefix == 0 && tail == "" {
 				return corrupt
 			}
 			key = append(key[:prefix], tail...)
+			if *keyBytes += len(key) + 128; *keyBytes > maxReftableKeyBytes {
+				return fmt.Errorf("reftable keys exceed %d bytes", maxReftableKeyBytes)
+			}
 			if err := visit(key, valueType, &value); err != nil {
 				return err
 			}
@@ -224,12 +232,9 @@ func (c *reftableCursor) hash() gitobj.Hash {
 // readRefs merges the refs of a stack, including root refs such as ORIG_HEAD.
 func (stack reftables) readRefs(ctx context.Context) (map[gitobj.ReferenceName]*gitobj.Reference, error) {
 	refs := make(map[gitobj.ReferenceName]*gitobj.Reference)
-	names := 0
+	keyBytes := 0
 	for _, t := range stack {
-		if err := t.records(ctx, 'r', t.header, func(key []byte, valueType uint64, value *reftableCursor) error {
-			if names += len(key); names > maxReftableNameBytes {
-				return fmt.Errorf("reftable ref names exceed %d bytes", maxReftableNameBytes)
-			}
+		if err := t.records(ctx, 'r', t.header, &keyBytes, func(key []byte, valueType uint64, value *reftableCursor) error {
 			name := gitobj.ReferenceName(key)
 			value.varint() // Update index.
 			switch valueType {
@@ -258,9 +263,9 @@ func (stack reftables) readRefs(ctx context.Context) (map[gitobj.ReferenceName]*
 // remembers the keys of all but the oldest, which is normally the largest.
 func (stack reftables) walkLogs(ctx context.Context, visit func(table, ref string, e reflogEntry) error) error {
 	seen := make(map[string]struct{})
-	names := 0
+	keyBytes := 0
 	for i, t := range slices.Backward(stack) {
-		if err := t.records(ctx, 'g', t.logs, func(key []byte, valueType uint64, value *reftableCursor) error {
+		if err := t.records(ctx, 'g', t.logs, &keyBytes, func(key []byte, valueType uint64, value *reftableCursor) error {
 			var e reflogEntry
 			switch valueType {
 			case 0: // Deleted.
@@ -281,9 +286,6 @@ func (stack reftables) walkLogs(ctx context.Context, visit func(table, ref strin
 				return nil
 			}
 			if i > 0 {
-				if names += len(key); names > maxReftableNameBytes {
-					return fmt.Errorf("reftable reflog names exceed %d bytes", maxReftableNameBytes)
-				}
 				seen[string(key)] = struct{}{}
 			}
 			// Git also records two zero IDs to mark an empty reflog.

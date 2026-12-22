@@ -965,8 +965,8 @@ first (`git backfill --all` on Git 2.54+, or
 `git fetch && git fetch --refetch --no-filter`; the plain fetch first ensures
 every ref is re-requested) or clone without `--filter`. Config files are limited
 to 16 MiB, individual refs to 1 MiB, and ref directory nesting to 128 levels.
-The reftables of one Git directory are limited to 512 MiB, or 256 MiB of
-uncompressed ref names.
+The reftables of one Git directory are limited to 256 MiB, and to about 2.5
+million refs or reflog entries.
 Alternate traversal allows at most 4,096 distinct object directories, including
 the primary store. Exceeding these bounds is an error.
 
