@@ -8,9 +8,7 @@ import (
 )
 
 // Dropbox app keys and app secrets share one shape, 15 lowercase alphanumeric
-// characters, so only the field name tells them apart. Both rules list their
-// fields explicitly; the default credential fields would accept app_key and
-// report the public key as the secret.
+// characters, so only the field name tells them apart.
 const (
 	dropboxTestKey    = "abc123xyz456def"
 	dropboxTestSecret = "k8f2q9w4m1z7x3c"
@@ -18,30 +16,45 @@ const (
 
 // dropboxPair expects the app secret in input, paired with the app key.
 func dropboxPair(name, input string) config.RuleTest {
-	return config.RuleTest{Name: name, Input: input, Expect: []config.ExpectedFinding{
-		{Secret: dropboxTestSecret, ComponentSets: []map[string]string{{"dropbox-api-token-identifier": dropboxTestKey}}},
-	}}
+	return rulebuilder.Pair(name, input, dropboxTestKey, dropboxTestSecret)
 }
 
-var _ = rulebuilder.Add(config.Rule{
-	Description: "Identified a Dropbox API secret, which could lead to unauthorized file access and data breaches in Dropbox storage. This format is also used by the new Agent Filesystem.",
-	ID:          "dropbox-api-token",
-	Confidence:  "medium",
-	Regex: rulebuilder.ProviderAssignment(
-		[]string{"dropbox"},
-		`(?i)[a-z0-9]{15}`,
-		rulebuilder.WithFields("app secret", "client secret", "consumer secret", "api secret", "secret", "token"),
-		// Overlaps with databricks, but used sometimes. Consider adding in later.
-		//rulebuilder.WithAssignmentAliases("dbx client secret"),
-	),
-	FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency,
-	Keywords:   []string{"dropbox"},
+// dropboxAppSecretValidateExpr sends rulebuilder.OAuthProbeBody, which can't
+// issue a token, with the app key and secret in a Basic header. Dropbox puts
+// the description inside the error field of a rejection, so it isn't exactly
+// invalid_client.
+// Valid: 400, `{"error": "invalid_grant", "error_description": "code doesn't exist or has expired"}`
+// Invalid: 400, `{"error": "invalid_client: Invalid client_id or client_secret"}`
+//
+//	400, `{"error": "app is disabled"}`
+const dropboxAppSecretValidateExpr = `let r = http.post("https://api.dropboxapi.com/oauth2/token", {
+  "Authorization": "Basic " + base64.encode(bytes(strings.urlQueryEscape(client_id) + ":" + strings.urlQueryEscape(client_secret))),
+  "Content-Type": "application/x-www-form-urlencoded",
+  "Accept": "application/json"
+}, "` + rulebuilder.OAuthProbeBody + `");
+let oauthError = type(r.json) == "map" ? string(r.json?.error ?? "") : "";
+r.status == 400 && oauthError == "invalid_grant" ? {"result": "valid", "reason": "App key and secret accepted"} :
+r.status == 400 && (oauthError startsWith "invalid_client:" || oauthError == "app is disabled") ? {"result": "invalid", "reason": "App key and secret rejected"} :
+validate.unknown(r)`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"dropbox"},
+	ClientID: rulebuilder.OAuthValue{
+		ID:      "dropbox-api-token-identifier",
+		Pattern: `(?i)[a-z0-9]{15}`,
+		// Laravel's filesystem driver and the legacy SDKs call the app key "key".
+		ExtraFields: []string{"key"},
+	},
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:      "dropbox-api-token",
+		Pattern: `(?i)[a-z0-9]{15}`,
+		// Laravel's filesystem driver: 'dropbox' => ['key' => ..., 'secret' => ...].
+		ExtraFields: []string{"secret"},
+		// 15 characters rarely reach the default entropy of 3.5.
+		FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency,
+	},
+	ValidateExpr: dropboxAppSecretValidateExpr,
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `dropboxSecret = "`+dropboxTestSecret+`"`, dropboxTestSecret),
-		rulebuilder.Match("env file", "DROPBOX_APP_SECRET="+dropboxTestSecret, dropboxTestSecret),
-		rulebuilder.Match("Java property", "dropbox.app.secret="+dropboxTestSecret, dropboxTestSecret),
-		rulebuilder.Match("rclone env", "RCLONE_DROPBOX_CLIENT_SECRET="+dropboxTestSecret, dropboxTestSecret),
-		rulebuilder.Match("rclone flag", "rclone lsd dropbox: --dropbox-client-secret="+dropboxTestSecret, dropboxTestSecret),
 		dropboxPair("env file pair", "DROPBOX_APP_KEY="+dropboxTestKey+"\nDROPBOX_APP_SECRET="+dropboxTestSecret),
 		dropboxPair("Python client", `dbx = dropbox.Dropbox(oauth2_refresh_token=refresh_token, app_key="`+dropboxTestKey+`", app_secret="`+dropboxTestSecret+`")`),
 		dropboxPair("Python OAuth flow", "auth_flow = DropboxOAuth2FlowNoRedirect(\n    consumer_key=\""+dropboxTestKey+"\",\n    consumer_secret=\""+dropboxTestSecret+"\",\n    token_access_type=\"offline\",\n)"),
@@ -52,19 +65,27 @@ var _ = rulebuilder.Add(config.Rule{
 		dropboxPair("legacy rclone.conf", "[dropbox]\ntype = dropbox\napp_key = "+dropboxTestKey+"\napp_secret = "+dropboxTestSecret+"\n"),
 		dropboxPair("YAML", "dropbox:\n  app_key: "+dropboxTestKey+"\n  app_secret: "+dropboxTestSecret+"\n"),
 		dropboxPair("Laravel filesystems", "'dropbox' => [\n    'driver' => 'dropbox',\n    'key' => '"+dropboxTestKey+"',\n    'secret' => '"+dropboxTestSecret+"',\n],"),
+		rulebuilder.Match("assignment", `dropboxSecret = "`+dropboxTestSecret+`"`, dropboxTestSecret),
+		rulebuilder.Match("env file", "DROPBOX_APP_SECRET="+dropboxTestSecret, dropboxTestSecret),
+		rulebuilder.Match("Java property", "dropbox.app.secret="+dropboxTestSecret, dropboxTestSecret),
+		rulebuilder.Match("rclone env", "RCLONE_DROPBOX_CLIENT_SECRET="+dropboxTestSecret, dropboxTestSecret),
+		rulebuilder.Match("rclone flag", "rclone lsd dropbox: --dropbox-client-secret="+dropboxTestSecret, dropboxTestSecret),
 		rulebuilder.NoMatch("app key", "DROPBOX_APP_KEY="+dropboxTestKey),
 		rulebuilder.NoMatch("app key in client", `dropbox.Dropbox(app_key="`+dropboxTestKey+`")`),
 		rulebuilder.NoMatch("client ID in rclone.conf", "[dropbox]\ntype = dropbox\nclient_id = "+dropboxTestKey+"\n"),
 		rulebuilder.NoMatch("app key in Web.config", `<add key="DropboxAppKey" value="`+dropboxTestKey+`" />`),
+		rulebuilder.MatchComponent("shape 1", `dropbox_app_key = "MAUprNugjR5s066"`, `MAUprNugjR5s066`),
+		rulebuilder.MatchComponent("client ID", "DROPBOX_CLIENT_ID="+dropboxTestKey, dropboxTestKey),
+		rulebuilder.MatchComponent("short name", "DROPBOX_KEY="+dropboxTestKey, dropboxTestKey),
+		rulebuilder.MatchComponent("camel case", `dropboxAppKey: "`+dropboxTestKey+`"`, dropboxTestKey),
+		rulebuilder.MatchComponent("rclone env", "RCLONE_DROPBOX_CLIENT_ID="+dropboxTestKey, dropboxTestKey),
+		rulebuilder.MatchComponent("JS PKCE client", `new Dropbox.DropboxAuth({ clientId: '`+dropboxTestKey+`' })`, dropboxTestKey),
+		rulebuilder.NoMatchComponent("app secret", "DROPBOX_APP_SECRET="+dropboxTestSecret),
+		rulebuilder.NoMatchComponent("secret key", "DROPBOX_SECRET_KEY="+dropboxTestSecret),
+		rulebuilder.NoMatchComponent("near miss 1", `dropbox_app_key = "B27HPf6tG1Bhiw"`),
+		rulebuilder.NoMatchComponent("near miss 2", `dropbox_app_key = "njqswNE9HvTkona1"`),
 	},
-	ValidateExpr: `(components["dropbox-api-token-identifier"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the dropbox-api-token-identifier value set beside the key"} : (
-let r = http.post("https://api.dropboxapi.com/oauth2/token", {"Content-Type": "application/x-www-form-urlencoded"}, "grant_type=client_credentials&client_id=" + strings.urlQueryEscape((components["dropbox-api-token-identifier"]?.secret ?? "")) + "&client_secret=" + strings.urlQueryEscape(finding["secret"]));
-(r.status in [200]) ? {"result": "valid"} :
-(r.status in [400]) ? {"result": "invalid"} :
-validate.unknown(r)
-)`,
-	Components: []config.Component{{RuleID: "dropbox-api-token-identifier", Optional: true, Within: "5L"}},
-})
+}.Rules()...)
 
 // dropboxAccessTokenValidateExpr checks a Dropbox access token against the
 // read-only get_current_account endpoint. Dropbox's RPC endpoints take a JSON
@@ -161,36 +182,5 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `DROPBOX_TOKEN = "5fbbd6p84oeAAAAAAAAAA7ut4qrttebiwar77s63do1f7b169c846f218ab552fa"`, "5fbbd6p84oeAAAAAAAAAA7ut4qrttebiwar77s63do1f7b169c846f218ab552fa"),
-	},
-})
-
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "dropbox-api-token-identifier",
-	Confidence:  "high",
-	Description: "Dropbox App Key (client_id)",
-	Regex: rulebuilder.ProviderAssignment(
-		[]string{"dropbox"},
-		`(?i)[a-z0-9]{15}`,
-		rulebuilder.WithFields("app key", "client id", "consumer key", "api key", "key"),
-		// Overlaps with databricks, but used sometimes. Consider adding in later.
-		//rulebuilder.WithAssignmentAliases("dbx client id"),
-	),
-	Keywords:   []string{"dropbox", "dbx"},
-	SkipReport: true,
-	FilterExpr: `entropy(finding["secret"]) <= 0.0`,
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("shape 1", `dropbox_app_key = "MAUprNugjR5s066"`, `MAUprNugjR5s066`),
-		rulebuilder.MatchComponent("client ID", "DROPBOX_CLIENT_ID="+dropboxTestKey, dropboxTestKey),
-		rulebuilder.MatchComponent("short name", "DROPBOX_KEY="+dropboxTestKey, dropboxTestKey),
-		rulebuilder.MatchComponent("camel case", `dropboxAppKey: "`+dropboxTestKey+`"`, dropboxTestKey),
-		rulebuilder.MatchComponent("rclone env", "RCLONE_DROPBOX_CLIENT_ID="+dropboxTestKey, dropboxTestKey),
-		rulebuilder.MatchComponent("Python client", `dropbox.Dropbox(oauth2_refresh_token=refresh_token, app_key="`+dropboxTestKey+`")`, dropboxTestKey),
-		rulebuilder.MatchComponent("JS PKCE client", `new Dropbox.DropboxAuth({ clientId: '`+dropboxTestKey+`' })`, dropboxTestKey),
-		rulebuilder.MatchComponent(".NET Web.config", `<add key="DropboxAppKey" value="`+dropboxTestKey+`" />`, dropboxTestKey),
-		rulebuilder.MatchComponent("rclone.conf", "[dropbox]\ntype = dropbox\nclient_id = "+dropboxTestKey+"\n", dropboxTestKey),
-		rulebuilder.NoMatchComponent("app secret", "DROPBOX_APP_SECRET="+dropboxTestSecret),
-		rulebuilder.NoMatchComponent("secret key", "DROPBOX_SECRET_KEY="+dropboxTestSecret),
-		rulebuilder.NoMatchComponent("near miss 1", `dropbox_app_key = "B27HPf6tG1Bhiw"`),
-		rulebuilder.NoMatchComponent("near miss 2", `dropbox_app_key = "njqswNE9HvTkona1"`),
 	},
 })

@@ -17,31 +17,27 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "discord-client-id",
-	Confidence:  "medium",
-	Description: "Identified a Discord client ID, which may lead to unauthorized integrations and data exposure in Discord applications.",
-	Regex:       rulebuilder.Assignment([]string{"discord"}, `(?i)[0-9]{18}`),
-	Keywords:    []string{"discord"},
-	FilterExpr:  `entropy(finding["secret"]) < 2.75`,
-	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `discordToken = "177918506041298415"`, "177918506041298415"),
-		rulebuilder.NoMatch("Low entropy", "discord=000000000000000000"),
-	},
-})
+const (
+	discordTestClientID     = "177918506041298415"
+	discordTestClientSecret = "ki=bm50nvcz3-wjwuth1tchax6992fd-"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "discord-client-secret",
-	Confidence:  "medium",
-	Description: "Discovered a potential Discord client secret, risking compromised Discord bot integrations and data leaks.",
-	Regex:       rulebuilder.ProviderAssignment([]string{"discord"}, `(?i)[a-z0-9=_\-]{32}`),
-	Keywords:    []string{"discord"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords:     []string{"discord"},
+	ClientID:     rulebuilder.OAuthValue{ID: "discord-client-id", Pattern: `[0-9]{18,19}`},
+	ClientSecret: rulebuilder.OAuthValue{ID: "discord-client-secret", Pattern: `(?i)[a-z0-9=_\-]{32}`},
+	// Valid: 400, `{"error": "invalid_grant", "error_description": "Invalid \"code\" in request."}`
+	// Invalid: 401, `{"error": "invalid_client"}` (bad client, bad secret, revoked secret)
+	ValidateExpr: rulebuilder.OAuthTokenCheck(rulebuilder.ClientSecretBasic, "https://discord.com/api/oauth2/token"),
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `discordToken = "ki=bm50nvcz3-wjwuth1tchax6992fd-"`, "ki=bm50nvcz3-wjwuth1tchax6992fd-"),
-		rulebuilder.NoMatch("Low entropy", "discord=00000000000000000000000000000000"),
+		rulebuilder.Pair("env file", "DISCORD_CLIENT_ID="+discordTestClientID+"\nDISCORD_CLIENT_SECRET="+discordTestClientSecret, discordTestClientID, discordTestClientSecret),
+		rulebuilder.Pair("application ID", "DISCORD_APPLICATION_ID="+discordTestClientID+"\nDISCORD_CLIENT_SECRET="+discordTestClientSecret, discordTestClientID, discordTestClientSecret),
+		rulebuilder.Match("secret alone", "DISCORD_CLIENT_SECRET="+discordTestClientSecret, discordTestClientSecret),
+		rulebuilder.NoMatch("bot token field", `discordToken = "`+discordTestClientSecret+`"`),
+		rulebuilder.NoMatch("low entropy", "DISCORD_CLIENT_SECRET=00000000000000000000000000000000"),
+		rulebuilder.NoMatchComponent("low entropy", "DISCORD_CLIENT_ID=000000000000000000"),
 	},
-})
+}.Rules()...)
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "discord-webhook-url",

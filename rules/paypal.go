@@ -5,75 +5,57 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-// Reuse the existing OAuth exchange; never retain the minted bearer token.
-// https://developer.paypal.com/api/rest/authentication
-// Scope contracts: https://github.com/paypal/paypal-rest-api-specifications/tree/main/openapi
-const paypalValidateExpr = `let r = http.post("https://api-m.paypal.com/v1/oauth2/token", {
-  "Authorization": "Basic " + base64.encode(bytes((components["paypal-client-id.1"]?.secret ?? "") + ":" + finding["secret"])),
-  "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"
-}, "grant_type=client_credentials");
-let body = type(r.json) == "map" ? r.json : {};
-r.status == 200 && type(body?.access_token) == "string" && body.access_token != "" ? {
-  "result": "valid", "analysis": {
-    "app_id": type(body?.app_id) == "string" ? body.app_id : "",
-    "scopes": type(body?.scope) == "string" ? strings.splitTrim(body.scope, " ") : []
-  }
-} : validate.unknown(r)`
-const paypalAnalyzeExpr = `let input = validation.analysis;
-let scopes = input["scopes"] ?? [];
-let capabilities = analysis.capabilities({
-  "read": any(scopes, {# in ["https://uri.paypal.com/services/disputes/read-buyer", "https://uri.paypal.com/services/disputes/read-seller", "https://uri.paypal.com/services/reporting/search/read", "https://uri.paypal.com/services/vault/payment-tokens/read"]}),
-  "write": any(scopes, {# in ["https://uri.paypal.com/services/payments/refund", "https://uri.paypal.com/services/payments/payment/authcapture", "https://uri.paypal.com/payments/payouts", "https://uri.paypal.com/services/disputes/update-seller"]})
-});
-{
-  "metadata": fromPairs(filter(toPairs({"app_id": input["app_id"] ?? "", "scopes": scopes}), {#[1] != nil && #[1] != "" && #[1] != []})),
-  "capabilities": capabilities
-}`
+const (
+	paypalTestClientID     = "AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"
+	paypalTestClientSecret = "YiZCmtb-JDzrn7j7hg5cgcVBx5xLq3EBscMTKTbcLb2GGFG7kQZEa7bbQGBv9ggrmBcF_Eyrdy5MAe9Xjj0jmpGeTF"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "paypal-client-id.1",
-	Confidence:  "medium",
-	Description: "PayPal OAuth client ID, used as a component of the PayPal client-secret composite rule.",
-	Regex:       rulebuilder.Assignment([]string{`paypal[_.-]?(?:client[_.-]?)?(?:id|user)`}, `A[A-Za-z0-9_-]{78,99}`),
-	Keywords:    []string{"paypal"},
-	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(3.5),
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "PAYPAL_CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f", "AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
-		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"),
-		rulebuilder.NoMatchComponent("false positive 2", "PAYPAL_CLIENT_ID=Ashort"),
-		rulebuilder.NoMatchComponent("false positive 3", "PAYPAL_CLIENT_ID=A00000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
-	},
-})
+// paypalClientSecretValidateExpr requests an access token with a
+// client_credentials grant and a Basic header, as
+// https://www.paypal.com/.well-known/openid-configuration documents
+// (client_secret_basic). No request that can't issue a token has been found,
+// so a 200 mints one, which is never returned. Sandbox and live credentials
+// share their shape, and PayPal answers a wrong client ID, a wrong secret and
+// the wrong environment alike, so a pair live rejects is tried on sandbox;
+// it is invalid only if both reject it.
+// Payload: `grant_type=client_credentials`
+// Valid: 200, `{...,"access_token":"...",...}`
+// Invalid: 401, `{"error":"invalid_client","error_description":"Client Authentication failed"}`
+const paypalClientSecretValidateExpr = `let headers = {
+  "Authorization": "Basic " + base64.encode(bytes(strings.urlQueryEscape(client_id) + ":" + strings.urlQueryEscape(client_secret))),
+  "Content-Type": "application/x-www-form-urlencoded",
+  "Accept": "application/json"
+};
+let live = http.post("https://api-m.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
+let liveError = type(live.json) == "map" ? string(live.json?.error ?? "") : "";
+live.status == 200 && type(live.json) == "map" && type(live.json?.access_token) == "string" && live.json.access_token != "" ? {"result": "valid", "reason": "Live accepted the client ID and secret"} :
+!(live.status == 401 && liveError == "invalid_client") ? validate.unknown(live) : (
+let sandbox = http.post("https://api-m.sandbox.paypal.com/v1/oauth2/token", headers, "grant_type=client_credentials");
+let sandboxError = type(sandbox.json) == "map" ? string(sandbox.json?.error ?? "") : "";
+sandbox.status == 200 && type(sandbox.json) == "map" && type(sandbox.json?.access_token) == "string" && sandbox.json.access_token != "" ? {"result": "valid", "reason": "Sandbox accepted the client ID and secret"} :
+sandbox.status == 401 && sandboxError == "invalid_client" ? {"result": "invalid", "reason": "Live and sandbox rejected the client ID and secret"} :
+validate.unknown(sandbox))`
 
-// Sandbox and production credentials share their shape. The production
-// token endpoint can prove a matching pair valid; a rejection remains
-// unknown rather than misclassifying sandbox credentials.
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "paypal-client-secret.1",
-	Confidence:  "high",
-	Description: "PayPal OAuth client secret, which may allow access to PayPal REST APIs when paired with its client ID.",
-	Regex: rulebuilder.Assignment(
-		[]string{`paypal[_.-]?(?:client[_.-]?)?(?:secret|private|access|key|token)`},
-		`[A-Za-z0-9_.-]{78,120}`,
-	),
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 	Keywords: []string{"paypal"},
-	Components: []config.Component{
-		{RuleID: "paypal-client-id.1", Within: "5L"},
+	// The server SDKs, generated by APIMatic, spell OAuth as o_auth.
+	ClientID: rulebuilder.OAuthValue{ID: "paypal-client-id.1", Pattern: `A[A-Za-z0-9_-]{78,99}`, ExtraFields: []string{"o auth client id"}},
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:          "paypal-client-secret.1",
+		Pattern:     `[A-Za-z0-9_.-]{78,120}`,
+		ExtraFields: []string{"o auth client secret"},
 	},
-	ValidateExpr: paypalValidateExpr,
-	FilterExpr:   rulebuilder.MinEntropy(3.5),
-	AnalyzeExpr:  paypalAnalyzeExpr,
+	ValidateExpr: paypalClientSecretValidateExpr,
 	Tests: []config.RuleTest{
-		{
-			Name:  "true positive 1",
-			Input: "PAYPAL_CLIENT_SECRET=YiZCmtb-JDzrn7j7hg5cgcVBx5xLq3EBscMTKTbcLb2GGFG7kQZEa7bbQGBv9ggrmBcF_Eyrdy5MAe9Xjj0jmpGeTF\nPAYPAL_CLIENT_ID=AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f",
-			Expect: []config.ExpectedFinding{
-				{Secret: "YiZCmtb-JDzrn7j7hg5cgcVBx5xLq3EBscMTKTbcLb2GGFG7kQZEa7bbQGBv9ggrmBcF_Eyrdy5MAe9Xjj0jmpGeTF", ComponentSets: []map[string]string{{"paypal-client-id.1": "AWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_BdrxHCH92lITZzOK8pMcG7ubf2TxReZd1UXAceqba86woUt0S8f"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "CLIENT_SECRET=YiZCmtb-JDzrn7j7hg5cgcVBx5xLq3EBscMTKTbcLb2GGFG7kQZEa7bbQGBv9ggrmBcF_Eyrdy5MAe9Xjj0jmpGeTF"),
-		rulebuilder.NoMatch("false positive 2", "PAYPAL_CLIENT_SECRET=short"),
-		rulebuilder.NoMatch("false positive 3", "PAYPAL_CLIENT_SECRET=000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		rulebuilder.Pair("env file", "PAYPAL_CLIENT_SECRET="+paypalTestClientSecret+"\nPAYPAL_CLIENT_ID="+paypalTestClientID, paypalTestClientID, paypalTestClientSecret),
+		rulebuilder.Pair("server SDK", "client = PaypalServersdkClient(\n  client_credentials_auth_credentials=ClientCredentialsAuthCredentials(\n    o_auth_client_id=\""+paypalTestClientID+"\",\n    o_auth_client_secret=\""+paypalTestClientSecret+"\",\n  ),\n)", paypalTestClientID, paypalTestClientSecret),
+		rulebuilder.Match("secret alone", "PAYPAL_CLIENT_SECRET="+paypalTestClientSecret, paypalTestClientSecret),
+		rulebuilder.Pair("sandbox env", "PAYPAL_SANDBOX_CLIENT_ID="+paypalTestClientID+"\nPAYPAL_SANDBOX_CLIENT_SECRET="+paypalTestClientSecret, paypalTestClientID, paypalTestClientSecret),
+		rulebuilder.Match("environment suffix", "PAYPAL_CLIENT_SECRET_SANDBOX="+paypalTestClientSecret, paypalTestClientSecret),
+		rulebuilder.NoMatch("no provider", "CLIENT_SECRET="+paypalTestClientSecret),
+		rulebuilder.NoMatch("too short", "PAYPAL_CLIENT_SECRET=short"),
+		rulebuilder.NoMatch("low entropy", "PAYPAL_CLIENT_SECRET=000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		rulebuilder.NoMatchComponent("no provider", "CLIENT_ID="+paypalTestClientID),
+		rulebuilder.NoMatchComponent("too short", "PAYPAL_CLIENT_ID=Ashort"),
 	},
-})
+}.Rules()...)

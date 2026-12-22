@@ -45,10 +45,12 @@ config:
 	go generate ./rules
 
 # Scaffold a provider's rule file: make newrule NAME=acme
+# For an OAuth client ID and secret pair: make newrule NAME=acme KIND=oauth
 newrule:
-	@case "$(NAME)" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789]*) echo 'usage: make newrule NAME=acme (lowercase letters and digits)' >&2; exit 2;; esac
+	@case "$(NAME)" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789]*) echo 'usage: make newrule NAME=acme [KIND=oauth] (lowercase letters and digits)' >&2; exit 2;; esac
+	@case "$(KIND)" in ''|oauth) ;; *) echo 'KIND must be empty or oauth' >&2; exit 2;; esac
 	@test ! -e rules/$(NAME).go || { echo 'rules/$(NAME).go already exists; add the rule to it' >&2; exit 1; }
-	@sed 's/{{name}}/$(NAME)/g' rules/gen/newrule.go.tmpl > rules/$(NAME).go
+	@sed 's/{{name}}/$(NAME)/g' rules/gen/newrule$(if $(KIND),_$(KIND)).go.tmpl > rules/$(NAME).go
 	@gofmt -w rules/$(NAME).go
 	@echo 'Created rules/$(NAME).go. Replace its TODOs, then run:'
 	@echo '  go test ./rules -run TestRules/$(NAME)'

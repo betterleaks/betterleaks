@@ -1,6 +1,7 @@
 package rulebuilder
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -73,6 +74,53 @@ const (
 	scopeLines = 8
 )
 
+// OAuth client fields use a few conventions that API keys do not. They are
+// reached only through the OAuth helpers, so ProviderAssignment regexes are
+// unchanged.
+const (
+	// oauthNameSeparator also accepts __, which ASP.NET uses for nested
+	// configuration in environment names: Authentication__GitHub__ClientId.
+	oauthNameSeparator = `(?:__|[ :_.-])?`
+	// oauthOwnerPrefix adds ASP.NET's registration verbs: .AddGitHub(o => ...).
+	oauthOwnerPrefix = `(?:new|create|make|init|configure|setup|async|add|use)?_?`
+	// oauthFieldOwner adds the parameter names of ASP.NET option lambdas.
+	oauthFieldOwner = `(?:(?:self|this|config|options|opts|o|opt|cfg)\.)?`
+	// oauthBareFieldStart precedes a field with no provider name: the start
+	// of a line or anything but part of a longer name.
+	oauthBareFieldStart = `(?:(?m:^)|[^\w"'\x60.-])`
+)
+
+// oauthScope holds the OAuth extensions to a provider assignment.
+type oauthScope struct {
+	// directNames are short names ("gh") that may start a variable name but
+	// never open a scope: GH_CLIENT_ID=... and {"name": "GH_CLIENT_ID",
+	// "value": ...} match, a gh: YAML block or gh.Client(...) does not.
+	directNames []string
+	// qualifiers may come between a name and a qualified field:
+	// ZOOM_OAUTH_CLIENT_ID, ZOOM_S2S_OAUTH_CLIENT_ID (up to two, counting
+	// environments).
+	qualifiers []string
+	// environments may come before any field, as a qualifier
+	// (PLAID_SANDBOX_CLIENT_ID, PLAID_SANDBOX_SECRET), and once after it
+	// (PAYPAL_CLIENT_SECRET_SANDBOX).
+	environments []string
+	// qualifiedFields are the multi-word fields (client id, app secret,
+	// ...) and may follow qualifiers: ZOOM_OAUTH_CLIENT_ID, zoomClientId.
+	qualifiedFields []string
+	// directFields (id, secret) only follow a name directly, or after one
+	// environment: GITHUB_ID, AUTH_GITHUB_SECRET, PLAID_SANDBOX_SECRET. They
+	// take no qualifiers (GITHUB_OAUTH_ID doesn't match), and an id: field
+	// inside a github: block doesn't match either.
+	directFields []string
+	// scopeFields are one-word ExtraFields. Unlike the built-in id and
+	// secret, they also count inside a scope: key in 'dropbox' => [...].
+	// Like directFields, they take an environment but no qualifiers.
+	scopeFields []string
+	// bare also matches the qualified fields with no provider name, for an
+	// ID beside a prefixed secret: CLIENT_ID=... next to CLIENT_SECRET=p8e-...
+	bare bool
+}
+
 func providerAssignmentRegex(names []string, opts providerAssignmentOptions, secretRegex string, insensitive bool) string {
 	provider := `(?:` + strings.Join(names, "|") + `)`
 	lines := func(line string) string {
@@ -84,9 +132,37 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 	fields := credentialField
 	direct := provider + identifierTail
 	recordLabel := provider + `(?:[\w.-]|:\w)*`
+	prefix, owner := ownerPrefix, fieldOwner
+	var bareField string
 	if len(opts.fields) != 0 {
 		fields = strings.Join(opts.fields, "|")
 		recordLabel = provider + `[ :_.-]?(?:` + fields + `)`
+		if o := opts.oauth; o != nil {
+			labelNames := provider
+			if len(o.directNames) != 0 {
+				labelNames = `(?:` + strings.Join(append(slices.Clone(names), o.directNames...), "|") + `)`
+			}
+			// Qualifiers and environments work the same in every context:
+			// ZOOM_APP_CLIENT_SECRET, app_client_secret in a zoom: block and
+			// a bare APP_CLIENT_ID all match.
+			environment := `(?:` + strings.Join(o.environments, "|") + `)`
+			environmentAfter := `(?:(?:__|[:_.-])` + environment + `)?`
+			single := func(words []string) string {
+				return `|(?:` + environment + oauthNameSeparator + `)?(?:` + strings.Join(words, "|") + `)`
+			}
+			qualified := `(?:(?:` + strings.Join(append(slices.Clone(o.qualifiers), o.environments...), "|") + `)` + oauthNameSeparator + `){0,2}(?:` + strings.Join(o.qualifiedFields, "|") + `)`
+			labelFields, scopeFields := qualified, qualified
+			if len(o.directFields) != 0 {
+				labelFields += single(o.directFields)
+			}
+			if len(o.scopeFields) != 0 {
+				scopeFields += single(o.scopeFields)
+			}
+			recordLabel = labelNames + oauthNameSeparator + `(?:` + labelFields + `)` + environmentAfter
+			fields = `(?:` + scopeFields + `)` + environmentAfter
+			bareField = qualified + environmentAfter
+			prefix, owner = oauthOwnerPrefix, oauthFieldOwner
+		}
 		direct = qualifiedNameStart + recordLabel + qualifiedNameEnd
 	}
 	if len(opts.aliases) != 0 {
@@ -96,7 +172,7 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 
 	// A bracket opened on the provider's line: DeepgramClient(...),
 	// deepgram.transcribe(...), "deepgram": {...}, provider "deepgram" {...}.
-	bracket := ownerStart + ownerPrefix + provider + ownerLine + `[({\[]`
+	bracket := ownerStart + prefix + provider + ownerLine + `[({\[]`
 	// [deepgram], [services.deepgram], [deepgram.auth]
 	table := `(?m:^)[ \t]*\[\[?[^\]\n]*?\b` + provider + `[\w-]*["']?(?:\.(?:` + wrapperName + `))?[ \t]*\]\]?` + lineEnd
 	// A bracket left open at the end of a line continues the scope.
@@ -105,10 +181,14 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 	//   api_key: ...
 	yaml := `(?m:^)[ \t]*["']?` + provider + `[\w-]*["']?[ \t]*:` + lineEnd + `(?:` + yamlParent + `)?` + lines(yamlLine) + `[ \t]+`
 	// A credential field inside one of those scopes.
-	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + fieldOwner + `|` + yaml + `)` + fieldAssignment
+	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + owner + `|` + yaml + `)` + fieldAssignment
 	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
 	// or <add key="Deepgram:ApiKey" value="..."/>.
 	record := recordKey + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
+	if o := opts.oauth; o != nil && o.bare {
+		// client_id = "..." with no provider name.
+		record += `|` + oauthBareFieldStart + `["'\x60]?(?:` + bareField + `)` + fieldOperator
+	}
 
 	var sb strings.Builder
 	if insensitive {

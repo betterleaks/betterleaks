@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/config"
@@ -179,56 +178,53 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "github-app-client-id",
-	Confidence:  "medium",
-	Description: "Detected a GitHub Client ID, used to identify New GitHub OAuth or New/Legacy GitHub App integrations.",
-	Regex:       rulebuilder.Token(`(?i)(?:Iv1\.[0-9a-f]{16}|[IO]v23[A-Za-z0-9]{16})`),
-	Keywords:    []string{"iv1.", "iv23", "ov23"},
-	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
+// githubClientSecretValidateExpr checks a dummy token with the Applications
+// API, which authenticates the app first and never mints a token. It uses
+// client_id and client_secret (rulebuilder.OAuthValidateExpr).
+const githubClientSecretValidateExpr = `let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + client_secret))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
+(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
+validate.unknown(r)`
+
+const (
+	githubTestAppClientID     = "Iv23CBA68C7Eaa57cFE2"
+	githubTestAppClientSecret = "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9"
+)
+
+// GitHub Apps and new OAuth apps have prefixed client IDs. Legacy OAuth apps
+// have 20-hex IDs and their own rules below, because they need a context
+// filter that OAuthApp doesn't have.
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"github", "gh"},
+	ClientID: rulebuilder.OAuthValue{
+		ID:             "github-app-client-id",
+		Pattern:        `(?i)Iv1\.[0-9a-f]{16}|Iv23[A-Za-z0-9]{16}|Ov23[A-Za-z0-9]{16}`,
+		PrefixKeywords: []string{"Iv1.", "Iv23", "Ov23"},
+		FilterExpr:     `entropy(finding["secret"]) <= 3.0`,
+	},
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:         "github-app-client-secret",
+		Pattern:    `[0-9a-fA-F]{40}`,
+		FilterExpr: `entropy(finding["secret"]) <= 3.0`,
+	},
+	// GitHub's token endpoint reports errors with HTTP 200 and non-standard
+	// codes; the Applications API checks the pair without minting a token.
+	ValidateExpr: githubClientSecretValidateExpr,
 	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("shape 1", `github = "Iv1.CBA68C7Eaa57cFE2"`, `Iv1.CBA68C7Eaa57cFE2`),
-		rulebuilder.MatchComponent("shape 2", `github = "Iv23CBA68C7Eaa57cFE2"`, `Iv23CBA68C7Eaa57cFE2`),
-		rulebuilder.MatchComponent("shape 3", `github = "Ov23CBA68C7Eaa57cFE2"`, `Ov23CBA68C7Eaa57cFE2`),
+		rulebuilder.Pair("env file", "GITHUB_CLIENT_ID="+githubTestAppClientID+"\nGITHUB_CLIENT_SECRET="+githubTestAppClientSecret, githubTestAppClientID, githubTestAppClientSecret),
+		rulebuilder.Pair("legacy ID format", "github_client_secret = \""+githubTestAppClientSecret+"\"\ngithub_client_id = \"Iv1.CBA68C7Eaa57cFE2\"", "Iv1.CBA68C7Eaa57cFE2", githubTestAppClientSecret),
+		rulebuilder.Pair("short name", "GH_CLIENT_ID = \""+githubTestAppClientID+"\"\nGH_CLIENT_SECRET = \""+githubTestAppClientSecret+"\"", githubTestAppClientID, githubTestAppClientSecret),
+		rulebuilder.Pair("Auth.js", "AUTH_GITHUB_ID="+githubTestAppClientID+"\nAUTH_GITHUB_SECRET="+githubTestAppClientSecret, githubTestAppClientID, githubTestAppClientSecret),
+		rulebuilder.Match("secret alone", "GITHUB_CLIENT_SECRET="+githubTestAppClientSecret, githubTestAppClientSecret),
+		rulebuilder.NoMatch("no provider", "GH_CLIENT_ID = \""+githubTestAppClientID+"\"\nclient_secret = \""+githubTestAppClientSecret+"\""),
+		rulebuilder.NoMatch("bare secret", `client_secret = "`+githubTestAppClientSecret+`"`),
+		rulebuilder.MatchComponent("Ov23", `github = "Ov23CBA68C7Eaa57cFE2"`, `Ov23CBA68C7Eaa57cFE2`),
 		rulebuilder.NoMatchComponent("near miss 1", `github = "Iv1.1E911dc2BF4EdCe"`),
 		rulebuilder.NoMatchComponent("near miss 2", `github = "Iv23.1E911dc2BF4EdCe"`),
 		rulebuilder.NoMatchComponent("near miss 3", `github = "Ov231E911dc2BF4EdCe"`),
 	},
-})
-
-func githubClientSecretValidateExpr(clientIDRule string) string {
-	return fmt.Sprintf(`let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
-let client_id = components[%q]?.secret ?? "";
-let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
-(r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
-(r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
-validate.unknown(r)`, clientIDRule)
-}
-
-var _ = rulebuilder.Add(config.Rule{
-	ID:           "github-app-client-secret",
-	Confidence:   "medium",
-	Description:  "Detected a GitHub Client Secret, which may compromise GitHub New OAuth or New/Legacy GitHub App integrations.",
-	Regex:        rulebuilder.Assignment([]string{"(?:client)?[_.-]?(?:token|key|secret|password)"}, `[0-9a-fA-F]{40}`),
-	Keywords:     []string{"iv1.", "iv23", "ov23"},
-	Components:   []config.Component{{RuleID: "github-app-client-id", Optional: false, Within: "5L"}},
-	ValidateExpr: githubClientSecretValidateExpr("github-app-client-id"),
-	FilterExpr:   `entropy(finding["secret"]) <= 3.0`,
-	Tests: []config.RuleTest{
-		{
-			Name:   "shape 1",
-			Input:  "github_client_secret = \"4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9\"\ngithub_client_id = \"Iv1.CBA68C7Eaa57cFE2\"",
-			Expect: []config.ExpectedFinding{{Secret: "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9", ComponentSets: []map[string]string{{"github-app-client-id": "Iv1.CBA68C7Eaa57cFE2"}}}},
-		},
-		{
-			Name:   "modern id in GitHub client id field",
-			Input:  "GH_CLIENT_ID = \"Iv23CBA68C7Eaa57cFE2\"\nclient_secret = \"4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9\"",
-			Expect: []config.ExpectedFinding{{Secret: "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9", ComponentSets: []map[string]string{{"github-app-client-id": "Iv23CBA68C7Eaa57cFE2"}}}},
-		},
-		rulebuilder.NoMatch("near miss 1", `client_secret = "4aFedE8d0BBc37A02fDeFb7fBE9792942FcBdCe9"`),
-	},
-})
+}.Rules()...)
 
 const (
 	githubLegacyOAuthIDRule = "github-legacy-oauth-client-id"
@@ -281,14 +277,22 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "github-legacy-oauth-client-secret",
-	Confidence:   "medium",
-	Description:  "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID.",
-	Regex:        githubLegacyOAuthAssignment(githubQualifiedSecret+`|`+githubGenericSecret, `[0-9a-f]{40}`),
-	Keywords:     []string{"github"},
-	FilterExpr:   githubOAuthContextFilter(githubGenericSecret),
-	Components:   []config.Component{{RuleID: githubLegacyOAuthIDRule, Optional: false, Within: "5L"}},
-	ValidateExpr: githubClientSecretValidateExpr(githubLegacyOAuthIDRule),
+	ID:         "github-legacy-oauth-client-secret",
+	Confidence: "medium",
+	// A legacy secret is also a 40-hex github-app-client-secret. This rule
+	// needs its legacy ID, so it's the more specific report.
+	Specificity: 1,
+	Description: "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID.",
+	Regex:       githubLegacyOAuthAssignment(githubQualifiedSecret+`|`+githubGenericSecret, `[0-9a-f]{40}`),
+	Keywords:    []string{"github"},
+	FilterExpr:  githubOAuthContextFilter(githubGenericSecret),
+	Components:  []config.Component{{RuleID: githubLegacyOAuthIDRule, Optional: false, Within: "5L"}},
+	// This rule isn't an OAuthApp, so it wraps the shared expression itself to
+	// set client_id and client_secret. OAuthApp can't build it: the ID must be
+	// required, so the rule reports only legacy pairs and, with Specificity,
+	// wins over github-app-client-secret for them; and bare client_id and
+	// client_secret fields match only near GitHub context.
+	ValidateExpr: rulebuilder.OAuthValidateExpr(githubLegacyOAuthIDRule, githubClientSecretValidateExpr),
 	Tests:        githubLegacyOAuthTests(),
 })
 

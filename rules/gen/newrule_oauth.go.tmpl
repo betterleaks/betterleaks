@@ -1,0 +1,34 @@
+package rules
+
+import (
+	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
+)
+
+// This is the simple case: a client ID and secret with no unique prefix,
+// checked against a standard OAuth token endpoint. For prefixes, extra field
+// names, custom validation and every other field, see
+// .github/CONTRIBUTING.md#oauth-client-pairs.
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	// TODO: The provider's name, then any other names it goes by, in lowercase.
+	Keywords: []string{"{{name}}"},
+	// TODO: Each value's documented format. Pattern is only the value's shape,
+	// with no capture group: field names are built in.
+	ClientID:     rulebuilder.OAuthValue{ID: "{{name}}-client-id", Pattern: `TODO[A-Za-z0-9]{20}`},
+	ClientSecret: rulebuilder.OAuthValue{ID: "{{name}}-client-secret", Pattern: `TODO[A-Za-z0-9]{40}`},
+	// TODO: Pass in the auth method and URL for the token endpoint. Use
+	// ClientSecretPost if the provider expects the ID and secret as form fields
+	// instead of a Basic header. Confirm the endpoint answers a valid pair with
+	// "invalid_grant" (or "unauthorized_client") and a bad secret with
+	// "invalid_client"; if it doesn't,
+	// write a custom expression instead:
+	// .github/CONTRIBUTING.md#validating-the-pair
+	ValidateExpr: rulebuilder.OAuthTokenCheck(rulebuilder.ClientSecretBasic, "https://TODO/oauth/token"),
+	Tests: []config.RuleTest{
+		// TODO: Synthetic values in the real format, using the variable names
+		// from the provider's docs. See .github/CONTRIBUTING.md#testing-the-pair
+		rulebuilder.Pair("env file",
+			"TODO_CLIENT_ID=TODOaB3dE5fG7hJ9kL1mNpQr\nTODO_CLIENT_SECRET=TODOZx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0LqWs2eRt4y",
+			"TODOaB3dE5fG7hJ9kL1mNpQr", "TODOZx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0LqWs2eRt4y"),
+	},
+}.Rules()...)

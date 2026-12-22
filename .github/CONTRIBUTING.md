@@ -197,6 +197,220 @@ from them.
    and omit routine prose. The runtime reserves `metadata.analysis_error` for
    enrichment failures. See the [result contract](../docs/config.md#validation-and-credential-analysis).
 
+### OAuth client pairs
+
+Many providers issue an OAuth client ID and client secret that have no
+distinctive prefix. To detect a pair like that, declare a `rulebuilder.OAuthApp`
+instead of writing two rules by hand. Run `make newrule NAME={provider} KIND=oauth`
+to create a starter file.
+
+From one declaration, `OAuthApp` builds two rules:
+
+- a **client ID** rule. It is a `SkipReport` component, so an ID is never
+  reported on its own.
+- a **client secret** rule. It is always reported. If the ID is found within
+  5 lines of the secret, the ID is attached to the finding and validation can
+  run. If not, the secret is still reported, with the result `needs_validation`.
+
+Here is a complete rule, from `rules/discord.go`:
+
+```golang
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+    Keywords:     []string{"discord"},
+    ClientID:     rulebuilder.OAuthValue{ID: "discord-client-id", Pattern: `[0-9]{18,19}`},
+    ClientSecret: rulebuilder.OAuthValue{ID: "discord-client-secret", Pattern: `(?i)[a-z0-9=_\-]{32}`},
+    ValidateExpr: rulebuilder.OAuthTokenCheck(rulebuilder.ClientSecretBasic, "https://discord.com/api/oauth2/token"),
+    Tests: []config.RuleTest{
+        rulebuilder.Pair("env file", "DISCORD_CLIENT_ID=177918506041298415\nDISCORD_CLIENT_SECRET=ki=bm50nvcz3-wjwuth1tchax6992fd-",
+            "177918506041298415", "ki=bm50nvcz3-wjwuth1tchax6992fd-"),
+    },
+}.Rules()...)
+```
+
+You don't write field names, boundaries, pairing, or confidence yourself. The
+builder already recognizes common SDK and framework spellings such as
+`DISCORD_CLIENT_SECRET`, `discordClientId`, `AUTH_DISCORD_ID`,
+`DISCORD_SANDBOX_SECRET`, a `discord:` YAML block containing `client_id:`, and
+`Discord(client_secret="...")`. Matching is usually the easy part: most of the
+work is [validation](#validating-the-pair), because few providers answer
+exactly as the OAuth spec says.
+
+#### How values are matched
+
+There are two ways a value can be found:
+
+- **By name (the default).** A value with no unique prefix is matched only
+  where one of the `Keywords` labels it, for example `ZOOM_CLIENT_SECRET=...`,
+  or `client_secret: ...` inside a `zoom:` block. A random 32-character string
+  elsewhere is ignored. The rule's confidence is `medium`.
+- **By prefix.** If the provider documents a prefix unique to that value, such
+  as Canva's `cnvca`, list it in `PrefixKeywords`. The value is then matched
+  anywhere, like a `Token` rule, even with no name nearby. The secret's
+  confidence is `high`.
+
+The ID and secret are independent: a prefixed secret can still pair with an
+unprefixed ID that is found by name.
+
+If a provider has two formats for the same value, declare a second `OAuthApp`
+with new rule IDs, because a `Pattern` with `PrefixKeywords` can't also have an
+unprefixed branch. For example, `rules/linkedin.go` adds
+`linkedin-client-secret.2` for its `WPL_AP1.` secrets. Both apps can share one
+validation expression. If both secret patterns can match the same value, each
+app reports it, as with the two formats in `rules/twitter.go`.
+
+#### `OAuthApp` fields
+
+| Field | Required | What it does |
+| --- | --- | --- |
+| `Keywords` | yes | The names the provider goes by, in lowercase: `[]string{"github", "gh"}`. The first one is the provider's name: one word, 3 or more letters or digits. Separate the words of a multi-word name with spaces. `"zoho crm"` also matches `ZOHO_CRM`, `zoho-crm`, and `ZohoCrm`. |
+| `ClientID` | yes | The client ID. See [`OAuthValue` fields](#oauthvalue-fields). |
+| `ClientSecret` | yes | The client secret. See [`OAuthValue` fields](#oauthvalue-fields). |
+| `ValidateExpr` | no | The secret rule's validation. See [Validating the pair](#validating-the-pair). |
+| `AnalyzeExpr` | no | The secret rule's analysis. It requires a custom `ValidateExpr`, because `OAuthTokenCheck` never receives a token to analyze. |
+| `Tests` | yes | At least one `Pair`. See [Testing the pair](#testing-the-pair). |
+
+#### `OAuthValue` fields
+
+`ClientID` and `ClientSecret` are both `OAuthValue`s. Only `ID` and `Pattern`
+are required.
+
+| Field | What it does |
+| --- | --- |
+| `ID` | The rule ID, such as `zoom-client-secret`. Required. |
+| `Pattern` | Only the value's shape, such as `[A-Za-z0-9]{32}`. Required. Don't add a capture group, use a `rulebuilder` helper, or match field names, because the builder adds those. Use `(?:...)` for grouping. A leading `(?i)` makes it case-insensitive. |
+| `PrefixKeywords` | The value's documented prefix, unique to this credential: `[]string{"cnvca"}`. Every branch of `Pattern` must start with one of them. They become the keywords of this value's rule only. |
+| `ExtraFields` | Field names the provider uses in addition to the built-in ones, written as words separated by spaces. Dropbox calls its client id `key`, so `ExtraFields: []string{"key"}` matches `DROPBOX_KEY` and a `key` field in a Dropbox block. Not allowed with `PrefixKeywords`. |
+| `Aliases` | Whole variable names for this value that don't contain a keyword, written as words separated by spaces. Adobe's SDK samples read `PDF_SERVICES_CLIENT_ID`, so the alias is `"pdf services client id"`. Aliases match direct assignments only, and add their own keywords. Not allowed with `PrefixKeywords`. |
+| `Description` | Overrides the default description. The defaults use the first keyword, capitalized (`"zoom"` becomes "Zoom"). Set this on the secret only when the default reads wrong, such as "Ebay" for eBay. Capitalization inside a name ("Github", "Paypal") isn't a reason to override it. |
+| `Confidence` | Overrides the secret's confidence (`medium`, or `high` with `PrefixKeywords`). It can't be set on `ClientID`, because the ID is never reported. |
+| `FilterExpr` | Replaces the default filter, which is `MinEntropy(2.5)` for the ID and `MinEntropy(3.5)` for the secret. Use it for short or low-entropy formats, such as `rulebuilder.MinEntropyAndTokenEfficiency`. |
+
+The built-in field names already cover `client id`, `app id`, `app key`,
+`consumer key`, `client secret`, `app secret`, `consumer secret`,
+`api secret`, and `secret key`. They also accept qualifiers such as `oauth` or
+`sdk`, and environment words such as `sandbox` or `prod`. Add
+`ExtraFields` only for names the provider uses beyond these, and cite where
+the provider uses them.
+
+#### Validating the pair
+
+`ValidateExpr` works as it does on any rule. The variables `client_id` and
+`client_secret` are already set. Validation runs only when both values were
+found; otherwise the result is `needs_validation`. If the expression reads
+another rule as `components["rule-id"]`, such as an Auth0 tenant domain or a
+Finicity App Key, that rule is attached to the secret as an optional
+component.
+
+Base validation on responses you have seen from the provider, with at least
+one working pair and one wrong secret. Record each one in a comment above the
+expression, with its status and body:
+
+```golang
+// Valid: 400, `{"error": "invalid_grant", ...}`
+// Invalid: 401, `{"error": "invalid_client"}`
+```
+
+Then use one of two approaches.
+
+**`rulebuilder.OAuthTokenCheck(auth, tokenURL)`**, when the provider answers
+exactly as RFC 6749 describes. Adobe, Discord, eBay and GitLab use it.
+
+- `auth` is `rulebuilder.ClientSecretBasic` (an `Authorization: Basic`
+  header) or `rulebuilder.ClientSecretPost` (form fields). Copy it from
+  `token_endpoint_auth_methods_supported` in the provider's discovery
+  document, or from its token endpoint docs.
+- It sends one request with an authorization code that can't exist, so no
+  token is issued. HTTP 429 and 5xx mean unknown. Otherwise
+  `invalid_grant` or `unauthorized_client` means valid, `invalid_client`
+  means invalid, and anything else means unknown. Use it only if the
+  responses you recorded are exactly these.
+- If the provider can be self-managed, add
+  `rulebuilder.WithBaseURLEnv("GITLAB_BASE_URL")` with the variable the
+  provider's other rules read. Users who set it and pass
+  `--provider-env-vars GITLAB_BASE_URL` are checked against their own
+  instance; everyone else gets `tokenURL`. See `rules/gitlab.go`.
+
+**A custom expression**, for everything else. Most providers need one:
+they use their own error codes (Linear's `invalid_secret`), use one code for
+several outcomes (Zoom, Lark), report errors with HTTP 200 (Zoho), or have
+separate environments or regions. Declare it as a constant named for the
+provider, such as `canvaClientSecretValidateExpr`, above the `OAuthApp`, with
+the responses in its comment. Then:
+
+- Treat HTTP 429 and 5xx as unknown.
+- Match the status and the provider's error code together. When the code has
+  more than one cause, match the message too, such as Zoom's `reason` or X's
+  `error_description`. Anything you haven't seen is unknown, so a reworded
+  message can never mark a pair valid or invalid by mistake.
+- Prefer a request that can't issue a token: an authorization code that can't
+  exist (`rulebuilder.OAuthProbeBody`), a refresh token that can't exist
+  (`rules/twitter.go`), a missing scope (`rules/zoho.go`), a fake audience
+  (`rules/auth0.go`), or a read-only call (`rules/facebook.go`).
+- When a pair belongs to one of several environments or regions, try each in
+  turn. It's valid if any accepts it and invalid only if every one rejects it;
+  an unexpected answer from any of them makes it unknown. See
+  `rules/plaid.go` and `rules/ramp.go` (two environments) and
+  `rules/zoho.go` (every data center).
+- Decide what states such as a disabled or deleted app mean for each
+  provider, and say why in the comment. A disabled Zoom app is valid because
+  it can be turned back on; a LinkedIn app being deleted is invalid.
+- A host taken from the scanned file must be limited to the provider's own
+  domain, in the component's regex and again in the expression. Otherwise
+  return `needs_validation`. See `rules/auth0.go`.
+
+#### When validation has to issue a token
+
+Some providers have no request that checks the pair without issuing a token.
+Aikido, Finicity, Lark, PayPal and Wiz are examples. If so:
+
+- Never return the token in the result.
+- Say in the comment that a working pair gets a token, and why there's no
+  alternative.
+- Add the secret rule to `oauthClientCredentials` in
+  `rules/oauth_validation_test.go`, with any form fields that stop a token
+  being issued, such as Auth0's fake `audience` or Zoho's empty `scope`. The
+  tests fail any validator that sends `grant_type=client_credentials`, in
+  the body or the URL, without an entry. They can't see a grant inside a JSON
+  body, as Finicity and Lark send, so reviewers check those by hand.
+
+A rule `OAuthApp` can't build, such as GitHub's legacy OAuth rules, can still
+use the same expression: wrap it with
+`rulebuilder.OAuthValidateExpr(clientIDRule, expr)` to set `client_id` and
+`client_secret`, and say in a comment why the rule isn't an `OAuthApp`.
+
+#### Testing the pair
+
+Add tests to `Tests` like on any rule, plus at least one `Pair`:
+
+- `Pair(name, input, id, secret)` expects `input` to report `secret`, with
+  `id` attached. The builder also checks that the ID rule matches `id`.
+- `Match` and `NoMatch` test the secret rule. For example, use `Match` for a
+  secret found alone, and `NoMatch` for a look-alike name the rule must
+  ignore.
+- `MatchComponent` and `NoMatchComponent` test the ID rule. Give them names
+  that differ from your `Pair` names.
+
+Use synthetic values in the real format, and the variable names from the
+provider's own docs. Never commit real credentials, even ones you used to
+record responses.
+
+Test validation in `TestOAuthValidation` in `rules/oauth_validation_test.go`.
+Add a case for each response in your comment, plus unknown cases for a near
+miss (the same code with another message, or on another status) and a 5xx.
+Each case lists the responses in the order the requests are sent; give the
+first one its URL to check the endpoint. Every rule with validation also gets
+a "no client ID" case automatically, which checks the expression compiles
+and returns `needs_validation`.
+
+`TestOAuthConventions` also checks every `OAuthApp` against common framework
+conventions and look-alike trap names. If it fails, follow the `fix:` line in
+the message. Don't add an `oauthConventionSkips` entry, or loosen a
+`FilterExpr` to make it pass, without a reviewer's approval.
+
+`Rules()` panics with the setting and a fix if a declaration is wrong. For
+example, it panics for a capture group in `Pattern`, or for `ExtraFields`
+set together with `PrefixKeywords`.
+
 ### Provider safety for validation and analysis
 
 Validation and analysis run against real provider APIs. Be polite:

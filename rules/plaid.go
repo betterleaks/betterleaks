@@ -5,38 +5,50 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "plaid-client-id",
-	Confidence:  "medium",
-	Description: "Uncovered a Plaid Client ID, which could lead to unauthorized financial service integrations and data breaches.",
-	Regex: rulebuilder.ProviderAssignment(
-		[]string{"plaid"}, `(?i)[a-z0-9]{24}`,
-		rulebuilder.WithFields("client id"),
-		rulebuilder.WithAssignmentAliases("plaid token"),
-	),
-	Keywords: []string{
-		"plaid",
-	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
-	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `plaidToken = "RFbD56TI2smTyVsGd5Xav0yu"`, "RFbD56TI2smTyVsGd5Xav0yu"),
-		rulebuilder.Match("Python client ID", `plaid.Configuration(host=plaid.Environment.Sandbox, api_key={"clientId": "RFbD56TI2smTyVsGd5Xav0yu"})`, "RFbD56TI2smTyVsGd5Xav0yu"),
-	},
-})
+const (
+	plaidTestClientID = "RFbD56TI2smTyVsGd5Xav0yu"
+	plaidTestSecret   = "5fbbd6p84oe7ut4qrttebiwar77s63"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "plaid-secret-key",
-	Confidence:  "medium",
-	Description: "Detected a Plaid Secret key, risking unauthorized access to financial accounts and sensitive transaction data.",
-	Regex:       rulebuilder.ProviderAssignment([]string{"plaid"}, `(?i)[a-z0-9]{30}`),
-	Keywords: []string{
-		"plaid",
-	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+// plaidSecretValidateExpr calls /link/token/create with only the client ID and
+// secret. Plaid checks the keys before the request's other required fields,
+// so a valid pair gets MISSING_FIELDS and no link token is created. Each
+// environment has its own secret, so a secret sandbox rejects is tried on
+// production; it is invalid only if both reject it.
+// Valid: 400, `{"error_code": "MISSING_FIELDS", ...}`
+// Invalid: 400, `{"error_code": "INVALID_API_KEYS", ...}`
+const plaidSecretValidateExpr = `let body = toJSON({"client_id": client_id, "secret": client_secret});
+let headers = {"Content-Type": "application/json", "Accept": "application/json"};
+let sandbox = http.post("https://sandbox.plaid.com/link/token/create", headers, body);
+let sandboxCode = type(sandbox.json) == "map" ? string(sandbox.json?.error_code ?? "") : "";
+sandbox.status == 400 && sandboxCode == "MISSING_FIELDS" ? {"result": "valid", "reason": "Sandbox accepted the client ID and secret"} :
+!(sandbox.status == 400 && sandboxCode == "INVALID_API_KEYS") ? validate.unknown(sandbox) : (
+let production = http.post("https://production.plaid.com/link/token/create", headers, body);
+let productionCode = type(production.json) == "map" ? string(production.json?.error_code ?? "") : "";
+production.status == 400 && productionCode == "MISSING_FIELDS" ? {"result": "valid", "reason": "Production accepted the client ID and secret"} :
+production.status == 400 && productionCode == "INVALID_API_KEYS" ? {"result": "invalid", "reason": "Sandbox and production rejected the client ID and secret"} :
+validate.unknown(production))`
+
+// Plaid credentials go in API request bodies, not to an OAuth token endpoint,
+// so validation is custom. They are still built as an OAuthApp because they
+// are structured as a client ID and secret pair.
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"plaid"},
+	ClientID: rulebuilder.OAuthValue{ID: "plaid-client-id", Pattern: `(?i)[a-z0-9]{24}`},
+	// plaid-python: api_key={'clientId': ..., 'secret': ...}.
+	ClientSecret: rulebuilder.OAuthValue{ID: "plaid-secret-key", Pattern: `(?i)[a-z0-9]{30}`, ExtraFields: []string{"secret"}},
+	ValidateExpr: plaidSecretValidateExpr,
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `plaidToken = "5fbbd6p84oe7ut4qrttebiwar77s63"`, "5fbbd6p84oe7ut4qrttebiwar77s63"),
+		rulebuilder.Pair("env file", "PLAID_CLIENT_ID="+plaidTestClientID+"\nPLAID_SECRET="+plaidTestSecret, plaidTestClientID, plaidTestSecret),
+		rulebuilder.Pair("Python client", `plaid.Configuration(host=plaid.Environment.Sandbox, api_key={"clientId": "`+plaidTestClientID+`", "secret": "`+plaidTestSecret+`"})`, plaidTestClientID, plaidTestSecret),
+		rulebuilder.Match("secret alone", "PLAID_SECRET="+plaidTestSecret, plaidTestSecret),
+		rulebuilder.Pair("sandbox env", "PLAID_CLIENT_ID="+plaidTestClientID+"\nPLAID_SANDBOX_SECRET="+plaidTestSecret, plaidTestClientID, plaidTestSecret),
+		rulebuilder.Match("production secret", "PLAID_PRODUCTION_SECRET="+plaidTestSecret, plaidTestSecret),
+		rulebuilder.Match("environment suffix", "PLAID_SECRET_SANDBOX="+plaidTestSecret, plaidTestSecret),
+		rulebuilder.NoMatch("token field", `plaidToken = "`+plaidTestSecret+`"`),
+		rulebuilder.NoMatchComponent("token field", `plaidToken = "`+plaidTestClientID+`"`),
 	},
-})
+}.Rules()...)
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "plaid-api-token",

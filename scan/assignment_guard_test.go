@@ -61,7 +61,7 @@ func TestDefaultAssignmentGuards(t *testing.T) {
 		if guard == nil {
 			continue
 		}
-		if rule.ID == "bitbucket-client-id" {
+		if rule.ID == "cypress-record-key" {
 			baseline = true
 		}
 		t.Run(rule.ID, func(t *testing.T) {
@@ -136,7 +136,7 @@ func FuzzAssignmentGuard(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	rule, ok := cfg.Rule("bitbucket-client-id")
+	rule, ok := cfg.Rule("cypress-record-key")
 	if !ok {
 		f.Fatal("missing baseline assignment rule")
 	}

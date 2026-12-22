@@ -180,17 +180,33 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "gitlab-oauth-app-secret",
-	Confidence:  "high",
-	Description: "Identified a GitLab OIDC Application Secret, risking access to apps using GitLab as authentication provider.",
-	Regex:       `gloas-[0-9a-zA-Z_\-]{64}`,
-	Keywords:    []string{"gloas-"},
-	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
-	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `gitlabToken = "gloas-5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"`, "gloas-5fbbd6p84oe7ut4qrttebiwar77s63donnl8x7lipmar1rysjl9p9f4p8u7nz6lc"),
+const (
+	gitlabTestApplicationID = "8f2a6c1e9b4d7f3a0c5e8b1d4f332c6e9b3d5f8a1c4e7b0d2f644c3e5b8d1f4a"
+	gitlabTestAppSecret     = "gloas-5fbbd6p84oe7ut4qr33ebiwar77s63donnl8x7lipm441rysjl9p9f4p8u7nz6lc"
+)
+
+// GitLab application secrets authenticate only at the instance that issued
+// them, and a self-managed pair looks the same as a gitlab.com one. Validation
+// uses gitlab.com unless the user sets GITLAB_BASE_URL and allows it with
+// --provider-env-vars GITLAB_BASE_URL, as for the PAT rules. Each scan checks
+// one instance, so a pair from another instance is reported invalid.
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"gitlab"},
+	ClientID: rulebuilder.OAuthValue{ID: "gitlab-client-id", Pattern: `[0-9a-f]{64}`},
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:             "gitlab-oauth-app-secret",
+		Pattern:        `gloas-[0-9a-zA-Z_\-]{64}`,
+		PrefixKeywords: []string{"gloas-"},
+		FilterExpr:     `entropy(finding["secret"]) <= 3.0`,
 	},
-})
+	ValidateExpr: rulebuilder.OAuthTokenCheck(rulebuilder.ClientSecretPost, "https://gitlab.com/oauth/token",
+		rulebuilder.WithBaseURLEnv("GITLAB_BASE_URL")),
+	Tests: []config.RuleTest{
+		rulebuilder.Pair("env file", "GITLAB_APPLICATION_ID="+gitlabTestApplicationID+"\nGITLAB_SECRET="+gitlabTestAppSecret, gitlabTestApplicationID, gitlabTestAppSecret),
+		rulebuilder.Pair("OmniAuth", "config.omniauth :gitlab, client_id: '"+gitlabTestApplicationID+"', client_secret: '"+gitlabTestAppSecret+"'", gitlabTestApplicationID, gitlabTestAppSecret),
+		rulebuilder.Match("assignment", `gitlabToken = "`+gitlabTestAppSecret+`"`, gitlabTestAppSecret),
+	},
+}.Rules()...)
 
 // https://docs.gitlab.com/api/personal_access_tokens/#self-revoke
 const gitlabPatRevokeExpr = `let base_url = env.getOrDefault("GITLAB_BASE_URL", "https://gitlab.com");

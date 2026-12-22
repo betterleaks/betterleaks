@@ -5,41 +5,44 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "aikido-client-id",
-	Confidence:  "high",
-	Description: "Detected an Aikido client ID, used as a component of the aikido-client-secret composite rule.",
-	Regex:       rulebuilder.Token(`AIK_CLIENT_[A-Za-z0-9]{24}`),
-	Keywords:    []string{"aik_client_"},
-	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) < 3.0`,
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "AIK_CLIENT_ID=AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1L2", "AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1L2"),
-		rulebuilder.NoMatchComponent("false positive 1", "AIK_CLIENT_ID=AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1"),
-	},
-})
+const (
+	aikidoTestClientID     = "AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1L2"
+	aikidoTestClientSecret = "AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "aikido-client-secret",
-	Confidence:  "high",
-	Description: "Detected an Aikido client secret, which may allow unauthorized access to Aikido APIs when paired with a client ID.",
-	Regex:       rulebuilder.Token(`AIK_SECRET_[A-Za-z0-9]{64}`),
-	Keywords:    []string{"aik_secret_"},
-	Components: []config.Component{
-		{RuleID: "aikido-client-id"},
+// aikidoClientSecretValidateExpr requests a token: there's no malformed request,
+// that answers whether this key pair valid without minting a short-lived access token.
+// The token is never returned in the result.
+// Valid: 200 with an access token.
+const aikidoClientSecretValidateExpr = `let r = http.post("https://app.aikido.dev/api/oauth/token", {
+  "Authorization": "Basic " + base64.encode(bytes(strings.urlQueryEscape(client_id) + ":" + strings.urlQueryEscape(client_secret))),
+  "Content-Type": "application/x-www-form-urlencoded",
+  "Accept": "application/json"
+}, "grant_type=client_credentials");
+r.status == 429 || r.status >= 500 ? validate.unknown(r) :
+r.status == 200 ? {"result": "valid", "reason": "Client ID and secret accepted"} :
+{"result": "invalid", "reason": "Client ID and secret rejected"}`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"aikido"},
+	ClientID: rulebuilder.OAuthValue{
+		ID:             "aikido-client-id",
+		Pattern:        `AIK_CLIENT_[A-Za-z0-9]{24}`,
+		PrefixKeywords: []string{"AIK_CLIENT_"},
 	},
-	FilterExpr: `entropy(finding["secret"]) < 3.5`,
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:             "aikido-client-secret",
+		Pattern:        `AIK_SECRET_[A-Za-z0-9]{64}`,
+		PrefixKeywords: []string{"AIK_SECRET_"},
+	},
+	ValidateExpr: aikidoClientSecretValidateExpr,
 	Tests: []config.RuleTest{
-		{
-			Name:  "true positive 1",
-			Input: "AIK_CLIENT_SECRET=AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2\nAIK_CLIENT_ID=AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1L2",
-			Expect: []config.ExpectedFinding{
-				{Secret: "AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2", ComponentSets: []map[string]string{{"aikido-client-id": "AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1L2"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "AIK_CLIENT_SECRET=AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2"),
+		rulebuilder.Pair("env file", "AIK_CLIENT_SECRET="+aikidoTestClientSecret+"\nAIK_CLIENT_ID="+aikidoTestClientID, aikidoTestClientID, aikidoTestClientSecret),
+		rulebuilder.Match("secret alone", "AIK_CLIENT_SECRET="+aikidoTestClientSecret, aikidoTestClientSecret),
+		rulebuilder.NoMatch("too short", "AIK_CLIENT_SECRET=AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2"),
+		rulebuilder.NoMatchComponent("too short", "AIK_CLIENT_ID=AIK_CLIENT_a1B2c3D4e5F6g7H8i9J0k1"),
 	},
-})
+}.Rules()...)
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "aikido-ci-token",
