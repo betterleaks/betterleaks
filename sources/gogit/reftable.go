@@ -1821,13 +1821,24 @@ func decodeLogValue(
 		return zero, false, 0, fmt.Errorf("reftable %s: log record exceeds %d bytes", tableName, maxReflogRecord)
 	}
 
-	// tz_offset is signed hours*100 + minutes (e.g. +0530 -> 530, -0330 -> -330).
+	// C Git stores tz_offset as signed HHMM (hours*100 + minutes, e.g. +0530 -> 530,
+	// -0600 -> -600), whereas gitformat-reftable and JGit store signed minutes from
+	// UTC (e.g. -0600 -> -360, -0800 -> -480, +0100 -> 60). Accept both encodings
+	// so neither C Git nor spec/JGit repositories fail reflog scans; reflog.go
+	// always exports the UTC instant derived from secs.
 	tzHours := int(tzRaw) / 100
 	tzMins := int(tzRaw) % 100
-	if tzHours < -23 || tzHours > 23 || tzMins <= -60 || tzMins >= 60 {
+	validHHMM := tzHours >= -23 && tzHours <= 23 && tzMins > -60 && tzMins < 60
+	validMinutes := tzRaw >= -1439 && tzRaw <= 1439
+	var offsetSec int
+	switch {
+	case validHHMM:
+		offsetSec = tzHours*3600 + tzMins*60
+	case validMinutes:
+		offsetSec = int(tzRaw) * 60
+	default:
 		return zero, false, 0, bad
 	}
-	offsetSec := tzHours*3600 + tzMins*60
 
 	if secs > math.MaxInt64 {
 		return zero, false, 0, bad

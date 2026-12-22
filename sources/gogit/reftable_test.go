@@ -1568,6 +1568,42 @@ func TestReftableAdversarial(t *testing.T) {
 		err = st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil })
 		require.ErrorContains(t, err, "exceeds")
 
+		// Spec/JGit signed-minute tz_offset values (e.g. -0600 -> -360, -0800 -> -480,
+		// +0100 -> 60) must also be accepted alongside C Git's HHMM values.
+		for _, tc := range []struct {
+			name        string
+			tz          int16
+			wantOffSecs int
+		}{
+			{name: "minutes-minus-0600", tz: -360, wantOffSecs: -6 * 3600},
+			{name: "minutes-minus-0800", tz: -480, wantOffSecs: -8 * 3600},
+			{name: "minutes-plus-0100", tz: 60, wantOffSecs: 3600},
+			{name: "minutes-plus-0600", tz: 360, wantOffSecs: 6 * 3600},
+			{name: "minutes-plus-0800", tz: 480, wantOffSecs: 8 * 3600},
+			{name: "minutes-max-1439", tz: 1439, wantOffSecs: 14*3600 + 39*60},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				payload := encodeLogPayload(zero20, one20, "Actor", "a@b", 1700000000, tc.tz, "jgit-log\n")
+				gblk := encodeLogBlock(true, len(hdr), []synthRecord{
+					{key: encodeLogKey("HEAD", 1), valType: reftableLogUpdate, payload: payload},
+				}, 16)
+				raw := append(append(append([]byte(nil), hdr...), gblk...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...)
+				tbl, err := parseReftableBytes(t.Context(), tc.name+".ref", raw, gitobj.SHA1)
+				require.NoError(t, err)
+				st := &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+				var got []reflogEntry
+				require.NoError(t, st.WalkLogs(t.Context(), func(_, _ string, _ uint64, e reflogEntry) error {
+					got = append(got, e)
+					return nil
+				}))
+				require.Len(t, got, 1)
+				require.Equal(t, int64(1700000000), got[0].when.UTC().Unix())
+				_, offSec := got[0].when.Zone()
+				require.Equal(t, tc.wantOffSecs, offSec)
+				require.Equal(t, "jgit-log", got[0].message)
+			})
+		}
+
 		// 3. Invalid timestamp year (> 9999 and > MaxInt64) + invalid tz_offset + secret not echoed!
 		for _, tc := range []struct {
 			name string
@@ -1579,8 +1615,8 @@ func TestReftableAdversarial(t *testing.T) {
 			{name: "secs-overflow-int64", secs: math.MaxInt64 + 1, tz: 0, msg: secret + "\n"},
 			{name: "tz-plus-2400", secs: 1700000000, tz: 2400, msg: secret + "\n"},
 			{name: "tz-minus-2400", secs: 1700000000, tz: -2400, msg: secret + "\n"},
-			{name: "tz-bad-mins-pos", secs: 1700000000, tz: 560, msg: secret + "\n"},
-			{name: "tz-bad-mins-neg", secs: 1700000000, tz: -560, msg: secret + "\n"},
+			{name: "tz-bad-mins-pos", secs: 1700000000, tz: 1560, msg: secret + "\n"},
+			{name: "tz-bad-mins-neg", secs: 1700000000, tz: -1560, msg: secret + "\n"},
 			{name: "tz-min-int16", secs: 1700000000, tz: math.MinInt16, msg: secret + "\n"},
 			{name: "oversized-record", secs: 1700000000, tz: 0, msg: secret + strings.Repeat("x", maxReflogRecord)},
 		} {
