@@ -46,6 +46,7 @@ func ProviderAssignment(names []string, pattern string, options ...ProviderAssig
 type providerAssignmentOptions struct {
 	fields  []string
 	aliases []string
+	oauth   *oauthScope // set only by the OAuth helpers
 }
 
 // ProviderAssignmentOption customizes which names a provider assignment accepts.

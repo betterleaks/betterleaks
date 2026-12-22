@@ -61,69 +61,44 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "miro-client-id",
-	Confidence:  "medium",
-	Description: "Detected a Miro OAuth client ID, used as a component of the miro-client-secret composite rule.",
-	Regex:       rulebuilder.Assignment([]string{`miro[_. -]*client[_. -]*id`}, `(?i)[0-9]{15,21}`),
-	Keywords:    []string{"miro"},
-	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(2.5),
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("assignment", `miro_client_idToken = "1779185060412984157"`, "1779185060412984157"),
-		rulebuilder.MatchComponent("true positive 1", "MIRO_CLIENT_ID=1779185060412984157", "1779185060412984157"),
-		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=3458764668142796369"),
-		rulebuilder.NoMatchComponent("false positive 2", "MIRO_CLIENT_ID=34587646681427"),
-		rulebuilder.NoMatchComponent("false positive 3", "MIRO_TEAM_ID=3458764668142796369"),
-	},
-})
+const (
+	miroTestClientID     = "1779185060412984157"
+	miroTestClientSecret = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA"
+)
 
-// Miro validates client credentials before looking up a refresh token. A
-// recognized client pair reaches the invalid-refresh-token response, while a
-// mismatched client ID or secret is rejected as a client credential error.
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "miro-client-secret",
-	Confidence:  "high",
-	Description: "Detected a Miro OAuth client secret, which may allow unauthorized OAuth client authentication when paired with a client ID.",
-	Regex:       rulebuilder.Assignment([]string{"miro"}, `(?i)[a-z0-9]{32}`),
-	Keywords:    []string{"miro"},
-	Components: []config.Component{
-		{RuleID: "miro-client-id", Within: "5L"},
-	},
-	ValidateExpr: `let r = http.post("https://api.miro.com/v1/oauth/token", {
+// miroClientSecretValidateExpr sends a grant type Miro doesn't support, so no
+// token is issued. Miro authenticates the client first.
+// Valid: 401, `{"code":"oauthError","message":"Unsupported grant type"}`
+// Invalid: 401, `{"code":"secretKeyNotFound",...}`
+//
+//	401, `{"code":"notFound","message":"Client not found"}`
+const miroClientSecretValidateExpr = `let r = http.post("https://api.miro.com/v1/oauth/token", {
     "Content-Type": "application/x-www-form-urlencoded",
     "Accept": "application/json"
-  }, "grant_type=refresh_token" +
-  "&client_id=" + strings.urlQueryEscape((components["miro-client-id"]?.secret ?? "")) +
-  "&client_secret=" + strings.urlQueryEscape(finding["secret"]) +
-  "&refresh_token=invalid"); r.status == 401
-    && (r.json?.code ?? "") == "oauthError"
-    && (r.json?.message ?? "") == "Invalid refresh token" ? {
+  }, "grant_type=test&client_id=" + strings.urlQueryEscape(client_id) + "&client_secret=" + strings.urlQueryEscape(client_secret));
+r.status == 401 && (r.json?.code ?? "") == "oauthError" && (r.json?.message ?? "") == "Unsupported grant type" ? {
     "result": "valid"
   } : r.status == 401 && (
     (r.json?.code ?? "") == "secretKeyNotFound" ||
-    ((r.json?.code ?? "") == "oauthError" && (r.json?.message ?? "") == "Unauthorized grant type")
+    ((r.json?.code ?? "") == "notFound" && (r.json?.message ?? "") == "Client not found")
   ) ? {
     "result": "invalid",
     "reason": (r.json?.message ?? "Invalid client credentials")
-  } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(3.5),
+  } : validate.unknown(r)`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords:     []string{"miro"},
+	ClientID:     rulebuilder.OAuthValue{ID: "miro-client-id", Pattern: `[0-9]{15,21}`},
+	ClientSecret: rulebuilder.OAuthValue{ID: "miro-client-secret", Pattern: `(?i)[a-z0-9]{32}`},
+	ValidateExpr: miroClientSecretValidateExpr,
 	Tests: []config.RuleTest{
-		{
-			Name:  "assignment",
-			Input: "miroToken = \"RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA\"\nmiro_client_idToken = \"1779185060412984157\"",
-			Expect: []config.ExpectedFinding{
-				{Secret: "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA", ComponentSets: []map[string]string{{"miro-client-id": "1779185060412984157"}}},
-			},
-		},
-		{
-			Name:  "true positive 1",
-			Input: "MIRO_CLIENT_SECRET=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA\nmiro_client_idToken = \"1779185060412984157\"",
-			Expect: []config.ExpectedFinding{
-				{Secret: "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA", ComponentSets: []map[string]string{{"miro-client-id": "1779185060412984157"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "CLIENT_SECRET=5VEWim0jDbaytgKXN7ReM7MkfpQ8Rm3d"),
-		rulebuilder.NoMatch("false positive 2", "MIRO_CLIENT_SECRET=5VEWim0jDbaytgKXN7ReM7MkfpQ8Rm3"),
+		rulebuilder.Pair("env file", "MIRO_CLIENT_SECRET="+miroTestClientSecret+"\nMIRO_CLIENT_ID="+miroTestClientID, miroTestClientID, miroTestClientSecret),
+		rulebuilder.Match("secret alone", "MIRO_CLIENT_SECRET="+miroTestClientSecret, miroTestClientSecret),
+		rulebuilder.NoMatch("bare provider name", `miroToken = "`+miroTestClientSecret+`"`),
+		rulebuilder.NoMatch("no provider", "CLIENT_SECRET=5VEWim0jDbaytgKXN7ReM7MkfpQ8Rm3d"),
+		rulebuilder.NoMatch("too short", "MIRO_CLIENT_SECRET=5VEWim0jDbaytgKXN7ReM7MkfpQ8Rm3"),
+		rulebuilder.NoMatchComponent("no provider", "CLIENT_ID=3458764668142796369"),
+		rulebuilder.NoMatchComponent("too short", "MIRO_CLIENT_ID=34587646681427"),
+		rulebuilder.NoMatchComponent("team ID", "MIRO_TEAM_ID=3458764668142796369"),
 	},
-})
+}.Rules()...)
