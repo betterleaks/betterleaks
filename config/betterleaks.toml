@@ -1802,6 +1802,61 @@ entropy(finding["secret"]) < 3.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# cashfree-client-id
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "cashfree-client-id"
+description = "Cashfree client ID, used as a component of the Cashfree client-secret composite rule."
+regex = '''(?i:(?:(?:client|app)[_.-]?id)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:TEST[a-f0-9]{36}|CF[A-Za-z0-9]{26,28}|[a-f0-9]{30,34}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "medium"
+keywords = [
+    "client",
+    "app",
+]
+skipReport = true
+filter = '''
+entropy(finding["secret"]) < 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# cashfree-client-secret
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "cashfree-client-secret"
+description = "Detected a Cashfree client secret, which may expose orders, customer details, and payment operations when paired with its client ID."
+regex = '''\b(cfsk_ma_(?:test|prod)_[a-f0-9]{32}_[a-f0-9]{8})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
+confidence = "high"
+keywords = ["cfsk_ma_"]
+validate = '''
+let clientID = components["cashfree-client-id"]?.secret ?? "";
+let host = finding["secret"] startsWith "cfsk_ma_test_" ? "sandbox.cashfree.com" : "api.cashfree.com";
+clientID == "" ? {
+  "result": "needs_validation",
+  "reason": "Cashfree client ID not found nearby"
+} : (
+  let r = http.get("https://" + host + "/pg/orders/betterleaks_validation_no_such_order", {
+    "x-client-id": clientID,
+    "x-client-secret": finding["secret"],
+    "x-api-version": "2025-01-01",
+    "Accept": "application/json"
+  });
+  let code = type(r.json) == "map" ? (r.json?.code ?? "") : "";
+  r.status == 404 && code == "order_not_found" ? {
+    "result": "valid"
+  } : r.status == 401 ? {
+    "result": "unknown",
+    "reason": "Rejected by the Payments API; may be revoked or belong to another Cashfree product"
+  } : validate.unknown(r)
+)
+'''
+filter = '''
+entropy(finding["secret"]) < 3.0
+'''
+components = [
+    { id = "cashfree-client-id", optional = true, within = "5L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
 # cerebras-api-key
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
