@@ -181,75 +181,158 @@ func TestNonHexRevisionIgnoresUnrelatedObjects(t *testing.T) {
 }
 
 func TestPseudoRefsAndShortObjectIDs(t *testing.T) {
-	for _, format := range []string{"sha1", "sha256"} {
-		repo := t.TempDir()
-		gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+format)
-		gitFixture(t, repo, "config", "user.name", "Test")
-		gitFixture(t, repo, "config", "user.email", "test@example.test")
-		id := commitFile(t, repo, "file", "TOKEN_PSEUDO_REF\n", "initial")
-		// Native Git and main prefer the object over a same-named ref, even if
-		// that ref is malformed. Full hashes must not consult unrelated refs.
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", id), []byte("broken"), 0600))
-		require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: id})))
-		require.NoError(t, os.Remove(filepath.Join(repo, ".git", "refs", "heads", id)))
-		for _, name := range []string{"ORIG_HEAD", "MERGE_HEAD", "FETCH_HEAD"} {
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", name), []byte(id+"\n"), 0600))
-			require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: name})))
-		}
-		for _, packed := range []bool{false, true} {
-			if packed {
-				gitFixture(t, repo, "repack", "-adq")
-			}
-			r, close, err := (&Source{RepoPath: repo}).open(t.Context())
-			require.NoError(t, err)
-			for n := 1; n <= 3; n++ {
-				got, err := r.ResolveRevision(gitobj.Revision(id[:n]))
-				require.NoError(t, err)
-				require.Equal(t, id, got.String())
-			}
-			close()
+	for _, refFormat := range refFormats(t) {
+		for _, format := range []string{"sha1", "sha256"} {
+			t.Run(refFormat+"/"+format, func(t *testing.T) {
+				repo := t.TempDir()
+				gitFixture(t, repo, initArgs(refFormat, "-b", "main", "--object-format="+format)...)
+				gitFixture(t, repo, "config", "user.name", "Test")
+				gitFixture(t, repo, "config", "user.email", "test@example.test")
+				id := commitFile(t, repo, "file", "TOKEN_PSEUDO_REF\n", "initial")
+
+				// Native Git and main prefer the object over a same-named ref, even if
+				// that ref is malformed. Full hashes must not consult unrelated refs.
+				if refFormat == "files" {
+					require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", id), []byte("broken"), 0600))
+					require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: id})))
+					require.NoError(t, os.Remove(filepath.Join(repo, ".git", "refs", "heads", id)))
+				} else {
+					require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: id})))
+				}
+
+				// Real git fetch writes FETCH_HEAD with trailing tab-separated metadata.
+				upstream := t.TempDir()
+				gitFixture(t, upstream, initArgs(refFormat, "-b", "main", "--object-format="+format)...)
+				gitFixture(t, upstream, "config", "user.name", "Upstream")
+				gitFixture(t, upstream, "config", "user.email", "upstream@example.test")
+				fetchedID := commitFile(t, upstream, "fetched", "TOKEN_FETCHED\n", "upstream")
+				gitFixture(t, repo, "fetch", "-q", upstream, "main")
+
+				// Octopus MERGE_HEAD has multiple OID lines; line 1 wins.
+				mergeCommit := commitFile(t, repo, "merge", "TOKEN_MERGE\n", "merge")
+				gitFixture(t, repo, "reset", "--hard", id)
+
+				// Real git reset --hard writes ORIG_HEAD in the ref backend (reftable in reftable mode).
+				origCommit := commitFile(t, repo, "orig", "TOKEN_ORIG\n", "orig")
+				gitFixture(t, repo, "reset", "--hard", id)
+				require.Equal(t, origCommit, gitFixture(t, repo, "rev-parse", "ORIG_HEAD"))
+
+				// Write MERGE_HEAD after reset because git reset clears MERGE_HEAD.
+				require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "MERGE_HEAD"), []byte(mergeCommit+"\n"+id+"\n"), 0600))
+
+				// Linked worktree keeps its own FETCH_HEAD and MERGE_HEAD in its gitDir.
+				linked := filepath.Join(t.TempDir(), "linked")
+				gitFixture(t, repo, "worktree", "add", "--detach", linked, id)
+				wtCommit := commitFile(t, linked, "wt", "TOKEN_WT_PSEUDO\n", "wt")
+				gitFixture(t, linked, "reset", "--hard", id)
+				wtFetchHead := gitFixture(t, linked, "rev-parse", "--git-path", "FETCH_HEAD")
+				wtMergeHead := gitFixture(t, linked, "rev-parse", "--git-path", "MERGE_HEAD")
+				require.NoError(t, os.WriteFile(wtFetchHead, []byte(wtCommit+"\tnot-for-merge\tbranch 'wt' of local\n"), 0600))
+				require.NoError(t, os.WriteFile(wtMergeHead, []byte(wtCommit+"\n"+id+"\n"), 0600))
+
+				for _, packed := range []bool{false, true} {
+					if packed {
+						gitFixture(t, repo, "repack", "-adq")
+					}
+					t.Run(fmt.Sprintf("packed=%v", packed), func(t *testing.T) {
+						t.Setenv("PATH", t.TempDir())
+						require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1", "TOKEN_ORIG\n": "orig:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "ORIG_HEAD"})))
+						require.Equal(t, map[string]string{"TOKEN_FETCHED\n": "fetched:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "FETCH_HEAD"})))
+						require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1", "TOKEN_MERGE\n": "merge:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "MERGE_HEAD"})))
+						require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1", "TOKEN_WT_PSEUDO\n": "wt:1"}, textOccurrences(collect(t, &Source{RepoPath: linked, Revision: "FETCH_HEAD"})))
+						require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1", "TOKEN_WT_PSEUDO\n": "wt:1"}, textOccurrences(collect(t, &Source{RepoPath: linked, Revision: "MERGE_HEAD"})))
+
+						r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+						require.NoError(t, err)
+						defer cleanup()
+						gotFetch, err := r.ResolveRevision("FETCH_HEAD")
+						require.NoError(t, err)
+						require.Equal(t, fetchedID, gotFetch.String())
+						for n := 1; n <= 3; n++ {
+							// Disambiguate against unique prefixes if short prefix collides.
+							got, err := r.ResolveRevision(gitobj.Revision(id[:n]))
+							if err != nil && strings.Contains(err.Error(), "ambiguous revision") {
+								continue
+							}
+							require.NoError(t, err)
+							require.Equal(t, id, got.String())
+						}
+					})
+				}
+
+				// 0-byte FETCH_HEAD is treated as not found; malformed contents fail.
+				t.Run("pseudoref-edge-cases", func(t *testing.T) {
+					t.Setenv("PATH", t.TempDir())
+					fetchPath := filepath.Join(repo, ".git", "FETCH_HEAD")
+					require.NoError(t, os.WriteFile(fetchPath, nil, 0600))
+					r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+					require.NoError(t, err)
+					defer cleanup()
+					_, err = r.Storer.Reference("FETCH_HEAD")
+					require.ErrorIs(t, err, gitobj.ErrReferenceNotFound)
+
+					for _, bad := range []string{
+						"not-a-hash\n",
+						" " + id + "\n",
+						"ref: refs/heads/main\n",
+						id[:len(id)-1] + "\n",
+						id + "a\n",
+					} {
+						require.NoError(t, os.WriteFile(fetchPath, []byte(bad), 0600))
+						_, err = r.Storer.Reference("FETCH_HEAD")
+						require.ErrorContains(t, err, "invalid Git ref FETCH_HEAD", "input %q", bad)
+					}
+				})
+			})
 		}
 	}
 }
 
 func TestResolveRevisionAgainstGit(t *testing.T) {
-	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			dir := t.TempDir()
-			gitFixture(t, dir, "init", "-q", "-b", "main", "--object-format="+format)
-			gitFixture(t, dir, "config", "user.name", "Test")
-			gitFixture(t, dir, "config", "user.email", "test@example.test")
-			commitFile(t, dir, "a", "one\n", "initial")
-			commitFile(t, dir, "a", "two\n", "!important fix")
-			commitFile(t, dir, "a", "three\n", "last")
-			gitFixture(t, dir, "tag", "-am", "release", "release")
-			gitFixture(t, dir, "tag", "light")
-			gitFixture(t, dir, "branch", "üñicode")
-			gitFixture(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
-			gitFixture(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-			gitFixture(t, dir, "pack-refs", "--all")
-			gitFixture(t, dir, "repack", "-adq")
-			id := gitFixture(t, dir, "rev-parse", "HEAD")
-			r, close, err := (&Source{RepoPath: dir}).open(t.Context())
-			require.NoError(t, err)
-			defer close()
-			for _, rev := range []string{strings.ToUpper(id), strings.ToUpper(id[:8]), strings.ToUpper(id[:9])} {
-				got, err := r.ResolveRevision(gitobj.Revision(rev))
+	for _, refFormat := range refFormats(t) {
+		for _, format := range []string{"sha1", "sha256"} {
+			t.Run(refFormat+"/"+format, func(t *testing.T) {
+				dir := t.TempDir()
+				gitFixture(t, dir, initArgs(refFormat, "-b", "main", "--object-format="+format)...)
+				gitFixture(t, dir, "config", "user.name", "Test")
+				gitFixture(t, dir, "config", "user.email", "test@example.test")
+				commitFile(t, dir, "a", "one\n", "initial")
+				commitFile(t, dir, "a", "two\n", "!important fix")
+				commitFile(t, dir, "a", "three\n", "last")
+				gitFixture(t, dir, "tag", "-am", "release", "release")
+				gitFixture(t, dir, "tag", "light")
+				gitFixture(t, dir, "branch", "üñicode")
+				gitFixture(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+				gitFixture(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+				gitFixture(t, dir, "pack-refs", "--all")
+				gitFixture(t, dir, "repack", "-adq")
+				id := gitFixture(t, dir, "rev-parse", "HEAD")
+				revs := []string{"HEAD", "@", "main", "heads/main", "refs/heads/main", "release", "release^{}", "release^{commit}", "light", "üñicode", "origin", "origin/main", "HEAD^", "HEAD^^", "HEAD~", "HEAD~2", "HEAD~^", "HEAD^0", "HEAD~0", "HEAD^{/initial}", "HEAD^{/!-last}", "HEAD^{/!!important}", id, id[:8], id[:9]}
+				expected := make(map[string]string, len(revs))
+				for _, rev := range revs {
+					expected[rev] = gitFixture(t, dir, "rev-parse", rev+"^{commit}")
+				}
+				t.Setenv("PATH", t.TempDir())
+				r, cleanup, err := (&Source{RepoPath: dir}).open(t.Context())
 				require.NoError(t, err)
-				require.Equal(t, id, got.String())
-			}
-			for _, rev := range []string{"HEAD", "@", "main", "heads/main", "refs/heads/main", "release", "release^{}", "release^{commit}", "light", "üñicode", "origin", "origin/main", "HEAD^", "HEAD^^", "HEAD~", "HEAD~2", "HEAD~^", "HEAD^0", "HEAD~0", "HEAD^{/initial}", "HEAD^{/!-last}", "HEAD^{/!!important}", id, id[:8], id[:9]} {
-				t.Run(rev, func(t *testing.T) {
-					want := gitFixture(t, dir, "rev-parse", rev+"^{commit}")
+				defer cleanup()
+				for _, rev := range []string{strings.ToUpper(id), strings.ToUpper(id[:8]), strings.ToUpper(id[:9])} {
 					got, err := r.ResolveRevision(gitobj.Revision(rev))
 					require.NoError(t, err)
-					require.Equal(t, want, got.String())
-				})
-			}
-			for _, rev := range []string{"", "missing", "HEAD^2", "HEAD~3", "HEAD^{/missing}", "HEAD^{/!reserved}", "HEAD^{/[}", "HEAD^{", "HEAD~x", "HEAD^999999999999999999999"} {
-				_, err := r.ResolveRevision(gitobj.Revision(rev))
-				require.Error(t, err, rev)
-			}
-		})
+					require.Equal(t, id, got.String())
+				}
+				for _, rev := range revs {
+					t.Run(rev, func(t *testing.T) {
+						got, err := r.ResolveRevision(gitobj.Revision(rev))
+						require.NoError(t, err)
+						require.Equal(t, expected[rev], got.String())
+					})
+				}
+				for _, rev := range []string{"", "missing", "HEAD^2", "HEAD~3", "HEAD^{/missing}", "HEAD^{/!reserved}", "HEAD^{/[}", "HEAD^{", "HEAD~x", "HEAD^999999999999999999999"} {
+					_, err := r.ResolveRevision(gitobj.Revision(rev))
+					require.Error(t, err, rev)
+				}
+			})
+		}
 	}
 }

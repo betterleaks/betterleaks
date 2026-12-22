@@ -914,7 +914,8 @@ betterleaks git . --revision=origin/main..pr-123
   tagger, and `git.tag_source_ref`. Only the outermost annotation of a nested tag
   has `git.tag_ref` and a tag link.
 - Reflog messages: `resource=git.reflog_message`, `git.reflog_ref`, actor,
-  `git.reflog_date`, old and new IDs, and the log file and line. A reflog actor
+  `git.reflog_date`, old and new IDs, and the log file (`git.reflog_log`;
+  `git.reflog_line` is also set for files-format repositories). A reflog actor
   is who moved the ref, not who wrote the commit.
 
 Links are built from the repository's fetch remote. `--platform` accepts
@@ -956,11 +957,11 @@ Rename detection can choose different pairings when files have equal similarity
 scores. This inherited go-git behavior can change which added lines are scanned
 and occasionally change findings between runs.
 
-Local SHA-1 and SHA-256 repositories work in the same binary, without build
-tags. Reftable repositories and partial clones missing required objects are
-not supported; these produce incomplete scans rather than fetching missing
-objects. To scan a partial clone's full history, fetch the missing objects
-first (`git backfill --all` on Git 2.54+, or
+Local SHA-1 and SHA-256 repositories, using either the `files` or `reftable`
+reference storage format, work in the same binary, without build tags. Partial
+clones missing required objects are not supported; these produce incomplete
+scans rather than fetching missing objects. To scan a partial clone's full
+history, fetch the missing objects first (`git backfill --all` on Git 2.54+, or
 `git fetch && git fetch --refetch --no-filter`; the plain fetch first ensures
 every ref is re-requested) or clone without `--filter`. Config files are limited
 to 16 MiB, individual refs to 1 MiB, and ref directory nesting to 128 levels.

@@ -23,28 +23,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var (
-	reftableGitOnce sync.Once
-	reftableGitOK   bool
-)
-
 func requireReftableGit(t *testing.T) {
 	t.Helper()
-	reftableGitOnce.Do(func() {
-		binaryPath, err := exec.LookPath("git")
-		if err != nil {
-			return
-		}
-		dir, err := os.MkdirTemp("", "betterleaks-reftable-probe-*")
-		if err != nil {
-			return
-		}
-		defer os.RemoveAll(dir)
-		cmd := exec.Command(binaryPath, "-C", dir, "init", "-q", "--ref-format=reftable")
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
-		reftableGitOK = cmd.Run() == nil
-	})
-	if !reftableGitOK {
+	if !probeReftableGit() {
 		t.Skip("git binary lacks --ref-format=reftable support")
 	}
 }

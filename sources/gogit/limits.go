@@ -29,6 +29,17 @@ const (
 	maxPathFileBytes      = 4096      // .git, commondir, and gitdir pointer files.
 	maxAlternatesBytes    = 64 << 10  // objects/info/alternates.
 	binarySniffBytes      = 8000      // Like Git, a NUL in this prefix marks a binary.
+
+	reftableMaxTablesListBytes = 1 << 20   // 1 MiB max tables.list file.
+	reftableMaxTables          = 1024      // Max .ref tables in one stack.
+	reftableMaxTableBytes      = 512 << 20 // 512 MiB max single .ref table.
+	reftableMaxBlockBytes      = 16 << 20  // 16 MiB max uncompressed ref/index block (uint24 ceiling).
+	reftableMaxLogBlockBytes   = 4 << 20   // 4 MiB hard cap on uncompressed 'g' log block.
+	reftableMaxIndexDepth      = 32        // Max 'i' index descent levels.
+	reftableMaxIndexSiblings   = 64        // Max consecutive top-level sibling 'i' blocks.
+	reftableMaxKeyBytes        = 64 << 10  // 64 KiB max ref or log key.
+	reftableMaxSymrefBytes     = 64 << 10  // 64 KiB max symbolic reference target.
+	reftableMaxOpenAttempts    = 3         // Reload attempts on ENOENT during Git auto-compaction.
 )
 
 // diffTimeout bounds one edit search. A diff that exceeds it is scanned in full.

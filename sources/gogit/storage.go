@@ -150,6 +150,15 @@ func (s *objectStorage) loadConfig() error {
 	default:
 		return fmt.Errorf("unsupported Git object format %q", format)
 	}
+	refStorage := c.Raw.Section("extensions").Option("refstorage")
+	switch refStorage {
+	case "", "files":
+		s.reftable = false
+	case "reftable":
+		s.reftable = true
+	default:
+		return fmt.Errorf("unsupported Git reference storage format %q", refStorage)
+	}
 	s.cfg = c
 	s.partialClone = hasPartialCloneConfig(c)
 	return nil
@@ -202,6 +211,14 @@ func checkExtensions(c *config.Config) error {
 			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") {
 				continue
 			}
+		case "refstorage":
+			if number != 1 {
+				return fmt.Errorf("core.repositoryformatversion does not support extension: %s", name)
+			}
+			if option.Value == "files" || option.Value == "reftable" {
+				continue
+			}
+			return fmt.Errorf("unsupported Git reference storage format %q", option.Value)
 		}
 		return fmt.Errorf("unknown extension: %s", name)
 	}
@@ -383,6 +400,65 @@ func (s *objectStorage) ForEachHashWithPrefix(prefix string, yield func(gitobj.H
 	return nil
 }
 
+func (s *objectStorage) commonReftableStack() (*reftableStack, error) {
+	s.commonReftableOnce.Do(func() {
+		s.commonReftable, s.commonReftableErr = openReftableStack(s.ctx, s.commonDir, s.cfg.Extensions.ObjectFormat)
+	})
+	return s.commonReftable, s.commonReftableErr
+}
+
+func (s *objectStorage) worktreeReftableStack() (*reftableStack, error) {
+	if s.gitDir == s.commonDir {
+		return s.commonReftableStack()
+	}
+	s.worktreeReftableOnce.Do(func() {
+		s.worktreeReftable, s.worktreeReftableErr = openReftableStack(s.ctx, s.gitDir, s.cfg.Extensions.ObjectFormat)
+	})
+	return s.worktreeReftable, s.worktreeReftableErr
+}
+
+// isPerWorktreeRef matches Git's refs.c:is_per_worktree_ref: root refs without
+// a slash (HEAD, ORIG_HEAD, AUTO_MERGE, BISECT_HEAD, etc.) plus the private
+// worktree namespaces refs/bisect, refs/rewritten, and refs/worktree.
+func isPerWorktreeRef(name string) bool {
+	if !strings.Contains(name, "/") {
+		return true
+	}
+	for _, p := range []string{"refs/bisect", "refs/rewritten", "refs/worktree"} {
+		if name == p || strings.HasPrefix(name, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// readPseudoref reads flat-file pseudorefs (FETCH_HEAD and MERGE_HEAD), which
+// Git keeps in the worktree's gitDir in both files and reftable formats.
+func (s *objectStorage) readPseudoref(name gitobj.ReferenceName) (*gitobj.Reference, error) {
+	raw, err := readLimited(s.fs, name.String(), 1<<20)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, gitobj.ErrReferenceNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, gitobj.ErrReferenceNotFound
+	}
+	hashLen := gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size() * 2
+	if len(raw) < hashLen || !gitobj.IsHash(raw[:hashLen]) {
+		return nil, fmt.Errorf("invalid Git ref %s", name)
+	}
+	if len(raw) > hashLen {
+		switch raw[hashLen] {
+		case '\n', '\r', '\t', ' ':
+		default:
+			return nil, fmt.Errorf("invalid Git ref %s", name)
+		}
+	}
+	return gitobj.NewHashReference(name, gitobj.NewHash(raw[:hashLen])), nil
+}
+
 func (s *objectStorage) loadRefs() error {
 	s.refsOnce.Do(func() { s.refsErr = s.readRefs() })
 	return s.refsErr
@@ -424,6 +500,9 @@ func (s *objectStorage) readPackedRefs() error {
 	return nil
 }
 func (s *objectStorage) readRefs() error {
+	if s.reftable {
+		return s.readReftableRefs()
+	}
 	if err := s.loadPackedRefs(); err != nil {
 		return err
 	}
@@ -480,6 +559,48 @@ func (s *objectStorage) readRefs() error {
 	s.refs[ref.Name()] = ref
 	return nil
 }
+
+func (s *objectStorage) readReftableRefs() error {
+	s.refs = make(map[gitobj.ReferenceName]*gitobj.Reference)
+	common, err := s.commonReftableStack()
+	if err != nil {
+		return err
+	}
+	commonRefs, err := common.IterRefs(s.ctx)
+	if err != nil {
+		return err
+	}
+	if s.gitDir == s.commonDir {
+		for _, ref := range commonRefs {
+			name := ref.Name().String()
+			if name == "HEAD" || strings.HasPrefix(name, "refs/") {
+				s.refs[ref.Name()] = ref
+			}
+		}
+		return nil
+	}
+	for _, ref := range commonRefs {
+		name := ref.Name().String()
+		if strings.HasPrefix(name, "refs/") && !isPerWorktreeRef(name) {
+			s.refs[ref.Name()] = ref
+		}
+	}
+	wt, err := s.worktreeReftableStack()
+	if err != nil {
+		return err
+	}
+	wtRefs, err := wt.IterRefs(s.ctx)
+	if err != nil {
+		return err
+	}
+	for _, ref := range wtRefs {
+		name := ref.Name().String()
+		if name == "HEAD" || (strings.HasPrefix(name, "refs/") && isPerWorktreeRef(name)) {
+			s.refs[ref.Name()] = ref
+		}
+	}
+	return nil
+}
 func (s *objectStorage) parseRef(name, value string) (*gitobj.Reference, error) {
 	n := gitobj.ReferenceName(name)
 	// Existing refs can have names (for example refs/heads/-r) which v5's
@@ -505,6 +626,22 @@ func (s *objectStorage) Reference(name gitobj.ReferenceName) (*gitobj.Reference,
 	}
 	if !name.IsSafe() {
 		return nil, gitobj.ErrReferenceNotFound
+	}
+	if name == "FETCH_HEAD" || name == "MERGE_HEAD" {
+		return s.readPseudoref(name)
+	}
+	if s.reftable {
+		var st *reftableStack
+		var err error
+		if isPerWorktreeRef(name.String()) {
+			st, err = s.worktreeReftableStack()
+		} else {
+			st, err = s.commonReftableStack()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return st.Lookup(s.ctx, name)
 	}
 	// Resolve only the requested ref. An unrelated broken ref or an in-flight
 	// lock file must not prevent an explicitly selected history scan. This also

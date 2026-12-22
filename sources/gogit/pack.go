@@ -198,7 +198,7 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 	return nil
 }
 
-func (s *objectStorage) closePacks() {
+func (s *objectStorage) close() {
 	s.disk.close()
 	for _, p := range s.packs {
 		p.windows.Close()
@@ -206,6 +206,12 @@ func (s *objectStorage) closePacks() {
 		p.file.Close()
 	}
 	s.packs = nil
+	s.commonReftable.Close()
+	if s.worktreeReftable != s.commonReftable {
+		s.worktreeReftable.Close()
+	}
+	s.commonReftable = nil
+	s.worktreeReftable = nil
 }
 
 // windowReader streams from bounded off-heap PackWindows of an objectPack,

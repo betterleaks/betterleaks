@@ -40,8 +40,13 @@ func gitFixture(t *testing.T, repo string, args ...string) string {
 }
 func newHistory(t *testing.T) string {
 	t.Helper()
+	return newHistoryWithRefFormat(t, "files")
+}
+
+func newHistoryWithRefFormat(t *testing.T, refFormat string) string {
+	t.Helper()
 	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
+	gitFixture(t, repo, initArgs(refFormat, "-b", "main")...)
 	gitFixture(t, repo, "config", "user.name", "First Author")
 	gitFixture(t, repo, "config", "user.email", "first@example.test")
 	write := func(name, text string) {
@@ -245,6 +250,73 @@ func TestSource(t *testing.T) {
 		_, err := os.Stat(filepath.Join(repo, "executed"))
 		require.ErrorIs(t, err, os.ErrNotExist)
 	})
+	t.Run("reftable-migration-parity", func(t *testing.T) {
+		requireReftableGit(t)
+		migrated := newHistoryWithRefFormat(t, "files")
+		base := gitFixture(t, migrated, "rev-parse", "HEAD")
+		gitFixture(t, migrated, "tag", "lightweight")
+		gitFixture(t, migrated, "tag", "-a", "inner-tag", "-m", "TAG_INNER_SECRET")
+		gitFixture(t, migrated, "tag", "-a", "outer-tag", "inner-tag", "-m", "TAG_OUTER_SECRET")
+		gitFixture(t, migrated, "notes", "add", "-m", "NOTE_COMMIT_SECRET")
+		gitFixture(t, migrated, "notes", "--ref=review", "add", "-m", "NOTE_REVIEW_SECRET")
+		commitFile(t, migrated, "discarded.txt", "TOKEN_DISCARDED\n", "DISCARDED_MSG")
+		gitFixture(t, migrated, "reset", "--hard", base)
+		gitInput(t, migrated, []byte("TOKEN_UNREACHABLE_BLOB\n"), "hash-object", "-w", "--stdin")
+
+		scan := func() []sources.Fragment {
+			return collect(t, &Source{
+				RepoPath: migrated,
+				Workers:  1,
+				Include:  []string{"merges", "commit-messages", "tag-messages", "notes", "reflogs", "unreachable-objects"},
+			})
+		}
+		normalize := func(fs []sources.Fragment, expectReftable bool) []sources.Fragment {
+			out := make([]sources.Fragment, 0, len(fs))
+			for _, f := range fs {
+				attrs := make(map[string]string, len(f.Attributes))
+				for k, v := range f.Attributes {
+					if k == sources.AttrGitReflogLog {
+						slashed := filepath.ToSlash(v)
+						if expectReftable {
+							require.True(t, strings.HasPrefix(slashed, "reftable/"), "got %q", slashed)
+							require.True(t, strings.HasSuffix(slashed, ".ref"), "got %q", slashed)
+						} else {
+							require.True(t, strings.HasPrefix(slashed, "logs/"), "got %q", slashed)
+						}
+						continue
+					}
+					if k == sources.AttrGitReflogLine {
+						require.False(t, expectReftable, "reftable reflog must omit git.reflog_line")
+						continue
+					}
+					attrs[k] = v
+				}
+				f.Attributes = attrs
+				out = append(out, f)
+			}
+			return out
+		}
+
+		before := normalize(scan(), false)
+		require.NotEmpty(t, before)
+
+		// Skip gracefully on Git 2.45-2.46 which support --ref-format=reftable
+		// before `git refs migrate` was introduced in Git 2.47.
+		bin, err := exec.LookPath("git")
+		require.NoError(t, err)
+		cmd := exec.Command(bin, "-C", migrated, "refs", "migrate", "--ref-format=reftable")
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			if strings.Contains(string(out), "is not a git command") || strings.Contains(string(out), "unknown subcommand") {
+				t.Skipf("git refs migrate unavailable: %s", out)
+			}
+			require.NoError(t, err, "git refs migrate: %s", out)
+		}
+
+		t.Setenv("PATH", t.TempDir())
+		after := normalize(scan(), true)
+		require.ElementsMatch(t, before, after)
+	})
 }
 
 func TestHistoricalPathNames(t *testing.T) {
@@ -325,43 +397,47 @@ func TestSelectionAndArchives(t *testing.T) {
 }
 
 func TestSHA256(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "--object-format=sha256")
-	gitFixture(t, repo, "config", "user.name", "Test")
-	gitFixture(t, repo, "config", "user.email", "test@example.test")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("TOKEN_SHA256\n"), 0644))
-	gitFixture(t, repo, "add", ".")
-	gitFixture(t, repo, "commit", "-qm", "root")
-	gitFixture(t, repo, "repack", "-ad")
-	fs := collect(t, &Source{RepoPath: repo})
-	require.Len(t, fs, 1)
-	require.Len(t, fs[0].Attr(sources.AttrGitBlobSHA), 64)
-	require.Len(t, fs[0].Attr(sources.AttrGitSHA), 64)
-	root := gitFixture(t, repo, "rev-parse", "HEAD")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("ABANDONED_SHA256\n"), 0644))
-	gitFixture(t, repo, "add", ".")
-	gitFixture(t, repo, "commit", "-qm", "abandoned")
-	gitFixture(t, repo, "reset", "--hard", root)
-	gitFixture(t, repo, "notes", "add", "-m", "NOTE_SHA256")
-	t.Setenv("PATH", t.TempDir())
-	fs = collect(t, &Source{RepoPath: repo, Include: []string{"reflogs", "notes"}})
-	var abandoned, messages, note bool
-	for _, f := range fs {
-		abandoned = abandoned || f.Raw == "ABANDONED_SHA256\n"
-		if f.Attr(sources.AttrResource) == sources.ResourceGitNote {
-			note = true
-			require.Equal(t, "NOTE_SHA256\n", f.Raw)
-			require.Equal(t, root, f.Attr("git.note_target"))
-		}
-		if f.Attr(sources.AttrResource) == sources.ResourceGitReflogMessage {
-			messages = true
-			require.Len(t, f.Attr("git.reflog_old_sha"), 64)
-			require.Len(t, f.Attr("git.reflog_new_sha"), 64)
-		}
+	for _, refFormat := range refFormats(t) {
+		t.Run(refFormat, func(t *testing.T) {
+			repo := t.TempDir()
+			gitFixture(t, repo, initArgs(refFormat, "--object-format=sha256")...)
+			gitFixture(t, repo, "config", "user.name", "Test")
+			gitFixture(t, repo, "config", "user.email", "test@example.test")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("TOKEN_SHA256\n"), 0644))
+			gitFixture(t, repo, "add", ".")
+			gitFixture(t, repo, "commit", "-qm", "root")
+			gitFixture(t, repo, "repack", "-ad")
+			fs := collect(t, &Source{RepoPath: repo})
+			require.Len(t, fs, 1)
+			require.Len(t, fs[0].Attr(sources.AttrGitBlobSHA), 64)
+			require.Len(t, fs[0].Attr(sources.AttrGitSHA), 64)
+			root := gitFixture(t, repo, "rev-parse", "HEAD")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("ABANDONED_SHA256\n"), 0644))
+			gitFixture(t, repo, "add", ".")
+			gitFixture(t, repo, "commit", "-qm", "abandoned")
+			gitFixture(t, repo, "reset", "--hard", root)
+			gitFixture(t, repo, "notes", "add", "-m", "NOTE_SHA256")
+			t.Setenv("PATH", t.TempDir())
+			fs = collect(t, &Source{RepoPath: repo, Include: []string{"reflogs", "notes"}})
+			var abandoned, messages, note bool
+			for _, f := range fs {
+				abandoned = abandoned || f.Raw == "ABANDONED_SHA256\n"
+				if f.Attr(sources.AttrResource) == sources.ResourceGitNote {
+					note = true
+					require.Equal(t, "NOTE_SHA256\n", f.Raw)
+					require.Equal(t, root, f.Attr("git.note_target"))
+				}
+				if f.Attr(sources.AttrResource) == sources.ResourceGitReflogMessage {
+					messages = true
+					require.Len(t, f.Attr("git.reflog_old_sha"), 64)
+					require.Len(t, f.Attr("git.reflog_new_sha"), 64)
+				}
+			}
+			require.True(t, abandoned)
+			require.True(t, messages)
+			require.True(t, note)
+		})
 	}
-	require.True(t, abandoned)
-	require.True(t, messages)
-	require.True(t, note)
 }
 
 // A timestamp walk can encounter a shared first parent while another merge
@@ -540,29 +616,33 @@ func TestUnreachableBlobsAndNotesWithoutGit(t *testing.T) {
 }
 
 func TestUnbornLooseArchive(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	entry, err := zw.Create("secret.txt")
-	require.NoError(t, err)
-	_, err = io.WriteString(entry, "LOOSE_ARCHIVE_SECRET\n")
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
-	name := filepath.Join(repo, "no-extension")
-	require.NoError(t, os.WriteFile(name, archive.Bytes(), 0600))
-	id := gitFixture(t, repo, "hash-object", "-w", name)
-	require.NoError(t, os.Remove(name))
-	t.Setenv("PATH", t.TempDir())
-	fs := collect(t, &Source{RepoPath: repo, Include: []string{"unreachable-objects"}, MaxArchiveDepth: 1})
-	require.Len(t, fs, 1)
-	require.Equal(t, "LOOSE_ARCHIVE_SECRET\n", fs[0].Raw)
-	require.Equal(t, sources.ResourceGitBlob, fs[0].Attr(sources.AttrResource))
-	require.Equal(t, id, fs[0].Attr(sources.AttrGitBlobSHA))
-	require.Contains(t, fs[0].Attr(sources.AttrPath), "secret.txt")
-	require.Empty(t, fs[0].Attr(sources.AttrGitSHA))
-	err = (&Source{RepoPath: repo, Revision: "missing"}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
-	require.ErrorContains(t, err, "resolve revision")
+	for _, refFormat := range refFormats(t) {
+		t.Run(refFormat, func(t *testing.T) {
+			repo := t.TempDir()
+			gitFixture(t, repo, initArgs(refFormat, "-b", "main")...)
+			var archive bytes.Buffer
+			zw := zip.NewWriter(&archive)
+			entry, err := zw.Create("secret.txt")
+			require.NoError(t, err)
+			_, err = io.WriteString(entry, "LOOSE_ARCHIVE_SECRET\n")
+			require.NoError(t, err)
+			require.NoError(t, zw.Close())
+			name := filepath.Join(repo, "no-extension")
+			require.NoError(t, os.WriteFile(name, archive.Bytes(), 0600))
+			id := gitFixture(t, repo, "hash-object", "-w", name)
+			require.NoError(t, os.Remove(name))
+			t.Setenv("PATH", t.TempDir())
+			fs := collect(t, &Source{RepoPath: repo, Include: []string{"unreachable-objects"}, MaxArchiveDepth: 1})
+			require.Len(t, fs, 1)
+			require.Equal(t, "LOOSE_ARCHIVE_SECRET\n", fs[0].Raw)
+			require.Equal(t, sources.ResourceGitBlob, fs[0].Attr(sources.AttrResource))
+			require.Equal(t, id, fs[0].Attr(sources.AttrGitBlobSHA))
+			require.Contains(t, fs[0].Attr(sources.AttrPath), "secret.txt")
+			require.Empty(t, fs[0].Attr(sources.AttrGitSHA))
+			err = (&Source{RepoPath: repo, Revision: "missing"}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+			require.ErrorContains(t, err, "resolve revision")
+		})
+	}
 }
 
 func TestPackedNotesInWorktree(t *testing.T) {

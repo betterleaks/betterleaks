@@ -200,7 +200,7 @@ func (s *Source) resolveRemote(r *repository) (scm.Platform, string) {
 		return scm.ResolveRemoteURL(s.Platform, s.RemoteURL)
 	}
 	cfg, err := r.Config()
-	if err != nil {
+	if err != nil || len(cfg.Remotes) == 0 {
 		return s.Platform, ""
 	}
 	name := "origin"
@@ -209,9 +209,11 @@ func (s *Source) resolveRemote(r *repository) (scm.Platform, string) {
 			name = n
 		}
 	}
-	if head, err := r.Storer.Reference(gitobj.HEAD); err == nil && head.Type() == gitobj.SymbolicReference && head.Target().IsBranch() {
-		if branch := cfg.Branches[head.Target().Short()]; branch != nil && branch.Remote != "" {
-			name = branch.Remote
+	if len(cfg.Branches) > 0 {
+		if head, err := r.Storer.Reference(gitobj.HEAD); err == nil && head.Type() == gitobj.SymbolicReference && head.Target().IsBranch() {
+			if branch := cfg.Branches[head.Target().Short()]; branch != nil && branch.Remote != "" {
+				name = branch.Remote
+			}
 		}
 	}
 	remote := cfg.Remotes[name]

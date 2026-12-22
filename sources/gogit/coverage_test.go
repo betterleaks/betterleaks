@@ -37,10 +37,56 @@ func gitInput(t *testing.T, repo string, input []byte, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
+var (
+	reftableGitOnce sync.Once
+	reftableGitOK   bool
+)
+
+func probeReftableGit() bool {
+	reftableGitOnce.Do(func() {
+		binaryPath, err := exec.LookPath("git")
+		if err != nil {
+			return
+		}
+		dir, err := os.MkdirTemp("", "betterleaks-reftable-probe-*")
+		if err != nil {
+			return
+		}
+		defer os.RemoveAll(dir)
+		cmd := exec.Command(binaryPath, "-C", dir, "init", "-q", "--ref-format=reftable")
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+		reftableGitOK = cmd.Run() == nil
+	})
+	return reftableGitOK
+}
+
+func refFormats(t *testing.T) []string {
+	t.Helper()
+	if probeReftableGit() {
+		return []string{"files", "reftable"}
+	}
+	return []string{"files"}
+}
+
+func initArgs(refFormat string, extra ...string) []string {
+	args := []string{"init", "-q"}
+	if refFormat == "reftable" {
+		args = append(args, "--ref-format=reftable")
+	} else if probeReftableGit() {
+		args = append(args, "--ref-format=files")
+	}
+	return append(args, extra...)
+}
+
 func initRepo(t *testing.T) string {
 	t.Helper()
+	return initRepoWithRefFormat(t, "files")
+}
+
+func initRepoWithRefFormat(t *testing.T, refFormat string) string {
+	t.Helper()
 	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
+	gitFixture(t, repo, initArgs(refFormat, "-b", "main")...)
 	gitFixture(t, repo, "config", "user.name", "Coverage")
 	gitFixture(t, repo, "config", "user.email", "coverage@example.test")
 	return repo
@@ -360,9 +406,17 @@ func TestMatchesGitLog(t *testing.T) {
 }
 
 func TestUnsafeStorageFiles(t *testing.T) {
-	for _, name := range []string{"loose", "fanout", "pack", "idx", "rev", "pack-directory", "shallow", "alternates", "info-directory", "commondir"} {
+	cases := []string{"loose", "fanout", "pack", "idx", "rev", "pack-directory", "shallow", "alternates", "info-directory", "commondir"}
+	if probeReftableGit() {
+		cases = append(cases, "reftable-directory", "reftable-tables-list", "reftable-table")
+	}
+	for _, name := range cases {
 		t.Run(name, func(t *testing.T) {
-			repo := initRepo(t)
+			refFormat := "files"
+			if strings.HasPrefix(name, "reftable-") {
+				refFormat = "reftable"
+			}
+			repo := initRepoWithRefFormat(t, refFormat)
 			commitFile(t, repo, "secret", "TOKEN_LOCAL\n", "root")
 			gitDir := filepath.Join(repo, ".git")
 			var target string
@@ -384,6 +438,15 @@ func TestUnsafeStorageFiles(t *testing.T) {
 				}
 			case "info-directory":
 				target = filepath.Join(gitDir, "objects", "info")
+			case "reftable-directory":
+				target = filepath.Join(gitDir, "reftable")
+			case "reftable-tables-list":
+				target = filepath.Join(gitDir, "reftable", "tables.list")
+			case "reftable-table":
+				paths, err := filepath.Glob(filepath.Join(gitDir, "reftable", "*.ref"))
+				require.NoError(t, err)
+				require.NotEmpty(t, paths)
+				target = paths[0]
 			default:
 				target = filepath.Join(gitDir, name)
 				if name == "alternates" {
@@ -446,6 +509,16 @@ func TestUnsafeStorageFiles(t *testing.T) {
 		require.NoError(t, err, "%s", out)
 		_, err = fs.ReadDir("refs")
 		require.ErrorContains(t, err, "not a directory")
+		out, err = exec.Command(mkfifo, filepath.Join(root, "reftable")).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		_, err = openReftableStack(t.Context(), root, gitobj.SHA1)
+		require.ErrorContains(t, err, "not a directory")
+		rtRoot := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(rtRoot, "reftable"), 0700))
+		out, err = exec.Command(mkfifo, filepath.Join(rtRoot, "reftable", "tables.list")).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		_, err = openReftableStack(t.Context(), rtRoot, gitobj.SHA1)
+		require.ErrorContains(t, err, "not a regular file")
 	})
 }
 

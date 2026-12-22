@@ -34,18 +34,27 @@ func (missingObjectError) Unwrap() error { return gitobj.ErrObjectNotFound }
 // bounded caches and lazy indexes. It owns no writable Git storage and checks
 // the scan context before reads and during decompression.
 type objectStorage struct {
-	fs           readOnlyFS
-	cfg          *config.Config
-	alternates   []readOnlyFS
-	partialClone bool
-	refsOnce     sync.Once
-	refs         map[gitobj.ReferenceName]*gitobj.Reference
-	refsErr      error
-	packedOnce   sync.Once
-	packedRefs   map[gitobj.ReferenceName]*gitobj.Reference
-	packedErr    error
-	objects      *objectCache
-	loads        [256]loadShard
+	fs                   readOnlyFS
+	gitDir               string
+	commonDir            string
+	cfg                  *config.Config
+	alternates           []readOnlyFS
+	partialClone         bool
+	reftable             bool
+	commonReftableOnce   sync.Once
+	commonReftable       *reftableStack
+	commonReftableErr    error
+	worktreeReftableOnce sync.Once
+	worktreeReftable     *reftableStack
+	worktreeReftableErr  error
+	refsOnce             sync.Once
+	refs                 map[gitobj.ReferenceName]*gitobj.Reference
+	refsErr              error
+	packedOnce           sync.Once
+	packedRefs           map[gitobj.ReferenceName]*gitobj.Reference
+	packedErr            error
+	objects              *objectCache
+	loads                [256]loadShard
 	// Cache decoded parents shared by the walk and its workers. Only commit
 	// bodies up to 4 KiB qualify, bounding their retained input cleanly even on
 	// 600k-commit monorepos.

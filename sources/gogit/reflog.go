@@ -23,6 +23,9 @@ import (
 // the walk's visited set deduplicates them with ref history. Old IDs matter: a
 // reset can discard its old tip.
 func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *history, yield sources.FragmentsFunc) error {
+	if store.reftable {
+		return s.reftableReflogs(ctx, store, roots, yield)
+	}
 	cfg, err := store.Config()
 	if err != nil {
 		return err
@@ -142,6 +145,119 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 		}
 		defer local.Close()
 		return walkReflogs(ctx, local, "logs", "", 0, visit)
+	}
+	return ctx.Err()
+}
+
+func (s *Source) reftableReflogs(ctx context.Context, store *objectStorage, roots *history, yield sources.FragmentsFunc) error {
+	cfg, err := store.Config()
+	if err != nil {
+		return err
+	}
+	format := cfg.Extensions.ObjectFormat
+	walkStack := func(st *reftableStack, prefix string) error {
+		return st.WalkLogs(ctx, func(table, ref string, _ uint64, e reflogEntry) error {
+			logName := filepath.Join(prefix, table)
+			attrs := map[string]string{
+				sources.AttrResource:            sources.ResourceGitReflogMessage,
+				sources.AttrGitReflogRef:        ref,
+				sources.AttrGitReflogActorName:  e.name,
+				sources.AttrGitReflogActorEmail: e.email,
+				sources.AttrGitReflogDate:       e.when.UTC().Format(time.RFC3339),
+				sources.AttrGitReflogOldSHA:     e.old.String(),
+				sources.AttrGitReflogNewSHA:     e.new.String(),
+				sources.AttrGitReflogLog:        logName,
+			}
+			if s.Prefilter == nil || !s.Prefilter(attrs) {
+				if err := yield(sources.Fragment{Raw: e.message, StartLine: 1, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
+					return err
+				}
+			}
+			if roots != nil {
+				for _, id := range []gitobj.Hash{e.old, e.new} {
+					if id.IsZero() {
+						continue
+					}
+					if err := roots.tip(ctx, id); err != nil {
+						return fmt.Errorf("reflog %s ref %s: %w", logName, ref, err)
+					}
+				}
+			}
+			return nil
+		})
+	}
+
+	common, err := store.commonReftableStack()
+	if err != nil {
+		return err
+	}
+	if err := walkStack(common, "reftable"); err != nil {
+		return err
+	}
+
+	commonRoot, err := os.OpenRoot(store.commonDir)
+	if err != nil {
+		return err
+	}
+	defer commonRoot.Close()
+	if info, err := commonRoot.Lstat("worktrees"); err == nil {
+		if !info.IsDir() {
+			return errors.New("git worktrees path is not a directory")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	worktrees, err := commonRoot.Open("worktrees")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		defer worktrees.Close()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			entries, err := worktrees.ReadDir(256)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			for _, entry := range entries {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if !entry.IsDir() {
+					return errors.New("non-directory entry in Git worktrees directory")
+				}
+				subpath := filepath.Join("worktrees", entry.Name(), "reftable")
+				if err := func() error {
+					st, err := openReftableStackAt(ctx, commonRoot, subpath, format)
+					if err != nil {
+						return err
+					}
+					defer st.Close()
+					return walkStack(st, subpath)
+				}(); err != nil {
+					return err
+				}
+			}
+			if errors.Is(err, io.EOF) {
+				break
+			}
+		}
+	}
+
+	rel, err := filepath.Rel(store.commonDir, store.gitDir)
+	if err != nil {
+		return err
+	}
+	if rel != "." && filepath.Dir(rel) != "worktrees" {
+		wt, err := store.worktreeReftableStack()
+		if err != nil {
+			return err
+		}
+		if err := walkStack(wt, "reftable"); err != nil {
+			return err
+		}
 	}
 	return ctx.Err()
 }

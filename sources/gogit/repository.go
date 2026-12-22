@@ -77,7 +77,7 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	reader := &objectStorage{fs: fs, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow, largeSem: semaphore.NewWeighted(2)}
+	reader := &objectStorage{fs: fs, gitDir: l.gitDir, commonDir: l.common, ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes), shallow: shallow, largeSem: semaphore.NewWeighted(2)}
 	if err := reader.loadConfig(); err != nil {
 		return nil, nil, err
 	}
@@ -91,7 +91,7 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 		reader.disk = &diskObjectCache{segmentSize: int64(s.DiskCacheMiB) << 20 / 8}
 	}
 	if err := reader.openPacks(fs); err != nil {
-		reader.closePacks()
+		reader.close()
 		return nil, nil, err
 	}
 	budget := s.CacheMiB
@@ -113,7 +113,7 @@ func (s *Source) open(ctx context.Context) (*repository, func(), error) {
 		}
 	}
 	reader.objects = newObjectCache(gitobj.FileSize(budget) << 20)
-	return &repository{Storer: reader}, reader.closePacks, nil
+	return &repository{Storer: reader}, reader.close, nil
 }
 
 // readShallow lists the boundary commits of a shallow clone. Like Git, the

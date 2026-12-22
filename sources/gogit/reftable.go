@@ -48,18 +48,8 @@ const (
 	// ((v+1)<<7)|0x7f == math.MaxUint64 for v == (1<<57)-2; (1<<57)-1 overflows uint64.
 	reftableMaxVarintBeforeShift = (uint64(1) << 57) - 1
 
-	reftableMaxTablesListBytes = 1 << 20   // 1 MiB max tables.list file.
-	reftableMaxTables          = 1024      // Max .ref tables in one stack.
-	reftableMaxTableBytes      = 512 << 20 // 512 MiB max single .ref table.
-	reftableMaxBlockBytes      = 16 << 20  // 16 MiB max uncompressed ref/index block (uint24 ceiling).
-	reftableMaxLogBlockBytes   = 4 << 20   // 4 MiB hard cap on uncompressed 'g' log block.
-	reftableMaxIndexDepth      = 32        // Max 'i' index descent levels.
-	reftableMaxIndexSiblings   = 64        // Max consecutive top-level sibling 'i' blocks.
-	reftableMaxKeyBytes        = 64 << 10  // 64 KiB max ref or log key.
-	reftableMaxSymrefBytes     = 64 << 10  // 64 KiB max symbolic reference target.
-	reftableMaxOpenAttempts    = 3         // Reload attempts on ENOENT during Git auto-compaction.
-	reftableInlineMaxBytes     = 256 << 10 // Read small tables into memory to release descriptors.
-	reftableInlineBudgetBytes  = 8 << 20   // Cumulative inline table budget per stack.
+	reftableInlineMaxBytes    = 256 << 10 // Read small tables into memory to release descriptors.
+	reftableInlineBudgetBytes = 8 << 20   // Cumulative inline table budget per stack.
 )
 
 // reftableStack is an immutable, read-only snapshot of a Git reftable stack

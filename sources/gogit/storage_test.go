@@ -58,21 +58,33 @@ func TestConcurrentObjectReadSharesErrorAndRetries(t *testing.T) {
 }
 
 func TestWorktreePrivateReferences(t *testing.T) {
-	for _, namespace := range []string{"worktree", "bisect", "rewritten"} {
-		t.Run(namespace, func(t *testing.T) {
-			repo := initRepo(t)
-			base := commitFile(t, repo, "file", "TOKEN_BASE\n", "base")
-			local := commitFile(t, repo, "file", "TOKEN_LOCAL\n", "local")
-			gitFixture(t, repo, "reset", "--hard", base)
-			shared := commitFile(t, repo, "file", "TOKEN_MAIN\n", "main")
-			gitFixture(t, repo, "reset", "--hard", base)
-			linked := filepath.Join(t.TempDir(), "linked")
-			gitFixture(t, repo, "worktree", "add", "-qb", "linked", linked)
-			name := "refs/" + namespace + "/private"
-			gitFixture(t, repo, "update-ref", name, shared)
-			gitFixture(t, linked, "update-ref", name, local)
-			require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_LOCAL\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: linked})))
-			require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_MAIN\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+	for _, refFormat := range refFormats(t) {
+		t.Run(refFormat, func(t *testing.T) {
+			for _, namespace := range []string{"worktree", "bisect", "rewritten"} {
+				t.Run(namespace, func(t *testing.T) {
+					repo := initRepoWithRefFormat(t, refFormat)
+					base := commitFile(t, repo, "file", "TOKEN_BASE\n", "base")
+					local := commitFile(t, repo, "file", "TOKEN_LOCAL\n", "local")
+					gitFixture(t, repo, "reset", "--hard", base)
+					shared := commitFile(t, repo, "file", "TOKEN_MAIN\n", "main")
+					gitFixture(t, repo, "reset", "--hard", base)
+					linked := filepath.Join(t.TempDir(), "linked")
+					gitFixture(t, repo, "worktree", "add", "-qb", "linked", linked)
+					name := "refs/" + namespace + "/private"
+					mainOnly := "refs/" + namespace + "/main-only"
+					gitFixture(t, repo, "update-ref", name, shared)
+					gitFixture(t, repo, "update-ref", mainOnly, shared)
+					gitFixture(t, linked, "update-ref", name, local)
+					t.Setenv("PATH", t.TempDir())
+					require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_LOCAL\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: linked})))
+					require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_MAIN\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+					r, cleanup, err := (&Source{RepoPath: linked}).open(t.Context())
+					require.NoError(t, err)
+					defer cleanup()
+					_, err = r.Storer.Reference(gitobj.ReferenceName(mainOnly))
+					require.ErrorIs(t, err, gitobj.ErrReferenceNotFound, "per-worktree ref in main must not fall back into linked worktree")
+				})
+			}
 		})
 	}
 }
@@ -302,29 +314,142 @@ func TestRepositoryExtensions(t *testing.T) {
 	for _, tc := range []struct {
 		version, extensions string
 		valid               bool
+		reftable            bool
+		errContains         string
 	}{
-		{"0", "", true}, {"1", "", true}, {"2", "", false},
-		{"01", "", true}, {"1", "objectFormat = SHA1", true},
-		{"1", "objectFormat = sha256", true}, {"0", "objectFormat = sha256", false},
-		{"1", "objectFormat = unknown", false}, {"1", "refStorage = reftable", false},
-		{"1", "preciousObjects = true", false}, {"0", "noop = anything", true},
-		{"1", "noop-v1 = anything", true}, {"0", "noop-v1 = anything", false},
-		{"0", "worktreeConfig = true", true}, {"1", "relativeWorktrees = true", true},
-		{"0", "worktreeConfig = 1", true}, {"0", "worktreeConfig = invalid", false},
-		{"0", "relativeWorktrees = true", false}, {"1", "unknown = true", false},
-		{"0", "partialClone = origin", true}, {"1", "partialClone = origin", true},
-		{"1", "partialClone = ", true},
+		{version: "0", extensions: "", valid: true},
+		{version: "1", extensions: "", valid: true},
+		{version: "2", extensions: "", valid: false},
+		{version: "01", extensions: "", valid: true},
+		{version: "1", extensions: "objectFormat = SHA1", valid: true},
+		{version: "1", extensions: "objectFormat = sha256", valid: true},
+		{version: "0", extensions: "objectFormat = sha256", valid: false},
+		{version: "1", extensions: "objectFormat = unknown", valid: false},
+		{version: "1", extensions: "refStorage = files", valid: true, reftable: false},
+		{version: "1", extensions: "refStorage = reftable", valid: true, reftable: true},
+		{version: "0", extensions: "refStorage = files", valid: false, errContains: "does not support extension: refstorage"},
+		{version: "0", extensions: "refStorage = reftable", valid: false, errContains: "does not support extension: refstorage"},
+		{version: "1", extensions: "refStorage = REFTABLE", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = Reftable", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = FILES", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = ", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = unknown", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = bogus\nrefStorage = reftable", valid: false, errContains: "unsupported Git reference storage format"},
+		{version: "1", extensions: "refStorage = files\nrefStorage = reftable", valid: true, reftable: true},
+		{version: "1", extensions: "refStorage = reftable\nrefStorage = files", valid: true, reftable: false},
+		{version: "1", extensions: "preciousObjects = true", valid: false},
+		{version: "0", extensions: "noop = anything", valid: true},
+		{version: "1", extensions: "noop-v1 = anything", valid: true},
+		{version: "0", extensions: "noop-v1 = anything", valid: false},
+		{version: "0", extensions: "worktreeConfig = true", valid: true},
+		{version: "1", extensions: "relativeWorktrees = true", valid: true},
+		{version: "0", extensions: "worktreeConfig = 1", valid: true},
+		{version: "0", extensions: "worktreeConfig = invalid", valid: false},
+		{version: "0", extensions: "relativeWorktrees = true", valid: false},
+		{version: "1", extensions: "unknown = true", valid: false},
+		{version: "0", extensions: "partialClone = origin", valid: true},
+		{version: "1", extensions: "partialClone = origin", valid: true},
+		{version: "1", extensions: "partialClone = ", valid: true},
 	} {
 		raw := fmt.Sprintf("[core]\nrepositoryFormatVersion = %s\n[extensions]\n%s\n", tc.version, tc.extensions)
 		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "config"), []byte(raw), 0600))
-		_, close, err := (&Source{RepoPath: repo}).open(t.Context())
+		r, close, err := (&Source{RepoPath: repo}).open(t.Context())
 		if tc.valid {
 			require.NoError(t, err, raw)
+			require.Equal(t, tc.reftable, r.Storer.(*objectStorage).reftable, raw)
 			close()
 		} else {
 			require.Error(t, err, raw)
+			if tc.errContains != "" {
+				require.ErrorContains(t, err, tc.errContains, raw)
+			}
 		}
 	}
+}
+
+func TestReftableLazyOpenAndStubSafety(t *testing.T) {
+	requireReftableGit(t)
+
+	t.Run("missing-reftable-fails-on-scan-while-open-stays-lazy", func(t *testing.T) {
+		repo := initRepoWithRefFormat(t, "reftable")
+		id := commitFile(t, repo, "file", "TOKEN_LAZY\n", "initial")
+		require.NoError(t, os.RemoveAll(filepath.Join(repo, ".git", "reftable")))
+		t.Setenv("PATH", t.TempDir())
+
+		r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+		require.NoError(t, err, "open must remain lazy and not touch reftable")
+		require.True(t, r.Storer.(*objectStorage).reftable)
+		cleanup()
+
+		// Ref-free operations continue to succeed without opening reftable/.
+		parents, err := (&Source{RepoPath: repo}).CommitParents(t.Context(), id)
+		require.NoError(t, err)
+		require.Empty(t, parents)
+		require.Equal(t, map[string]string{"TOKEN_LAZY\n": ":1"}, textOccurrences(collect(t, &Source{
+			RepoPath: repo,
+			Include:  []string{"objects"},
+			Exclude:  []string{"history"},
+		})))
+		require.Equal(t, map[string]string{"TOKEN_LAZY\n": "file:1"}, textOccurrences(collect(t, &Source{
+			RepoPath: repo,
+			Commits:  []string{id},
+		})))
+
+		// Ref- and reflog-backed scans must fail loudly rather than silently scanning nothing.
+		discard := func(_ sources.Fragment, err error) error { return err }
+		require.Error(t, (&Source{RepoPath: repo}).Fragments(t.Context(), discard))
+		require.Error(t, (&Source{RepoPath: repo, Include: []string{"reflogs"}, Exclude: []string{"history"}}).Fragments(t.Context(), discard))
+	})
+
+	t.Run("stubs-are-never-read", func(t *testing.T) {
+		repo := initRepoWithRefFormat(t, "reftable")
+		id := commitFile(t, repo, "file", "TOKEN_REFTABLE\n", "initial")
+		gitFixture(t, repo, "tag", "-a", "v1", "-m", "TAG_SECRET")
+		gitFixture(t, repo, "notes", "add", "-m", "NOTE_SECRET")
+
+		// Confirm Git installed reftable stubs, then corrupt both so any flat-file
+		// read would fail immediately with an invalid ref / unsafe target error.
+		headStub := filepath.Join(repo, ".git", "HEAD")
+		headsStub := filepath.Join(repo, ".git", "refs", "heads")
+		headRaw, err := os.ReadFile(headStub)
+		require.NoError(t, err)
+		require.Contains(t, string(headRaw), ".invalid")
+		headsInfo, err := os.Stat(headsStub)
+		require.NoError(t, err)
+		require.True(t, headsInfo.Mode().IsRegular())
+
+		require.NoError(t, os.WriteFile(headStub, []byte("ref: ../../../outside\n"), 0600))
+		require.NoError(t, os.WriteFile(headsStub, []byte("corrupted stub\n"), 0600))
+		t.Setenv("PATH", t.TempDir())
+
+		r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+		require.NoError(t, err)
+		got, err := r.ResolveRevision("HEAD")
+		require.NoError(t, err)
+		require.Equal(t, id, got.String())
+		cleanup()
+
+		fs := collect(t, &Source{
+			RepoPath: repo,
+			Include:  []string{"commit-messages", "tag-messages", "notes", "reflogs"},
+		})
+		require.Equal(t, map[string]string{"TOKEN_REFTABLE\n": "file:1"}, textOccurrences(fs))
+		var sawTag, sawNote, sawReflog bool
+		for _, f := range fs {
+			switch f.Attr(sources.AttrResource) {
+			case sources.ResourceGitTagMessage:
+				sawTag = sawTag || f.Raw == "TAG_SECRET\n"
+			case sources.ResourceGitNote:
+				sawNote = sawNote || f.Raw == "NOTE_SECRET\n"
+			case sources.ResourceGitReflogMessage:
+				sawReflog = true
+			}
+		}
+		require.True(t, sawTag)
+		require.True(t, sawNote)
+		require.True(t, sawReflog)
+	})
 }
 
 func TestPartialClone(t *testing.T) {

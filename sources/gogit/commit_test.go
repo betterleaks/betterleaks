@@ -11,55 +11,65 @@ import (
 )
 
 func TestCommitParents(t *testing.T) {
-	repo := initRepo(t)
-	root := commitFile(t, repo, "file", "a\n", "root")
-	second := commitFile(t, repo, "file", "a\nb\n", "second")
+	for _, refFormat := range refFormats(t) {
+		t.Run(refFormat, func(t *testing.T) {
+			repo := initRepoWithRefFormat(t, refFormat)
+			root := commitFile(t, repo, "file", "a\n", "root")
+			second := commitFile(t, repo, "file", "a\nb\n", "second")
 
-	// A side branch and a no-ff merge produce a two-parent commit whose first
-	// parent is the branch it was merged into.
-	gitFixture(t, repo, "checkout", "-qb", "side", root)
-	side := commitFile(t, repo, "side", "s\n", "side")
-	gitFixture(t, repo, "checkout", "-q", "main")
-	gitFixture(t, repo, "merge", "-q", "--no-ff", "side", "-m", "merge")
-	merge := gitFixture(t, repo, "rev-parse", "HEAD")
+			// A side branch and a no-ff merge produce a two-parent commit whose first
+			// parent is the branch it was merged into.
+			gitFixture(t, repo, "checkout", "-qb", "side", root)
+			side := commitFile(t, repo, "side", "s\n", "side")
+			gitFixture(t, repo, "checkout", "-q", "main")
+			gitFixture(t, repo, "merge", "-q", "--no-ff", "side", "-m", "merge")
+			merge := gitFixture(t, repo, "rev-parse", "HEAD")
 
-	src := &Source{RepoPath: repo}
+			t.Setenv("PATH", t.TempDir())
+			src := &Source{RepoPath: repo}
 
-	t.Run("root has no parents", func(t *testing.T) {
-		parents, err := src.CommitParents(t.Context(), root)
-		require.NoError(t, err)
-		require.Empty(t, parents)
-	})
+			t.Run("root has no parents", func(t *testing.T) {
+				parents, err := src.CommitParents(t.Context(), root)
+				require.NoError(t, err)
+				require.Empty(t, parents)
+			})
 
-	t.Run("regular commit reports its first parent", func(t *testing.T) {
-		parents, err := src.CommitParents(t.Context(), second)
-		require.NoError(t, err)
-		require.Equal(t, []string{root}, parents)
-	})
+			t.Run("regular commit reports its first parent", func(t *testing.T) {
+				parents, err := src.CommitParents(t.Context(), second)
+				require.NoError(t, err)
+				require.Equal(t, []string{root}, parents)
+			})
 
-	t.Run("merge commit reports both parents in order", func(t *testing.T) {
-		parents, err := src.CommitParents(t.Context(), merge)
-		require.NoError(t, err)
-		require.Equal(t, []string{second, side}, parents)
-	})
+			t.Run("merge commit reports both parents in order", func(t *testing.T) {
+				parents, err := src.CommitParents(t.Context(), merge)
+				require.NoError(t, err)
+				require.Equal(t, []string{second, side}, parents)
+			})
 
-	t.Run("revision expressions resolve", func(t *testing.T) {
-		// main^ is the merge's first parent (second); its only parent is root.
-		parents, err := src.CommitParents(t.Context(), "main^")
-		require.NoError(t, err)
-		require.Equal(t, []string{root}, parents)
-	})
+			t.Run("revision expressions resolve", func(t *testing.T) {
+				// main^ is the merge's first parent (second); its only parent is root.
+				parents, err := src.CommitParents(t.Context(), "main^")
+				require.NoError(t, err)
+				require.Equal(t, []string{root}, parents)
+			})
+		})
+	}
 }
 
 func TestCommitParentsTagPeels(t *testing.T) {
-	repo := initRepo(t)
-	root := commitFile(t, repo, "file", "a\n", "root")
-	commitFile(t, repo, "file", "a\nb\n", "second")
-	gitFixture(t, repo, "tag", "-a", "release", "-m", "release")
+	for _, refFormat := range refFormats(t) {
+		t.Run(refFormat, func(t *testing.T) {
+			repo := initRepoWithRefFormat(t, refFormat)
+			root := commitFile(t, repo, "file", "a\n", "root")
+			commitFile(t, repo, "file", "a\nb\n", "second")
+			gitFixture(t, repo, "tag", "-a", "release", "-m", "release")
+			t.Setenv("PATH", t.TempDir())
 
-	parents, err := (&Source{RepoPath: repo}).CommitParents(t.Context(), "release")
-	require.NoError(t, err)
-	require.Equal(t, []string{root}, parents, "annotated tag peels to its commit")
+			parents, err := (&Source{RepoPath: repo}).CommitParents(t.Context(), "release")
+			require.NoError(t, err)
+			require.Equal(t, []string{root}, parents, "annotated tag peels to its commit")
+		})
+	}
 }
 
 func TestCommitParentsValidation(t *testing.T) {
