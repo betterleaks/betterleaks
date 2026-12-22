@@ -271,9 +271,11 @@ let r = http.post("https://app.aikido.dev/api/oauth/token", {
   "Content-Type": "application/x-www-form-urlencoded",
   "Accept": "application/json"
 }, "grant_type=client_credentials");
-r.status == 429 || r.status >= 500 ? validate.unknown(r) :
-r.status == 200 ? {"result": "valid", "reason": "Client ID and secret accepted"} :
-{"result": "invalid", "reason": "Client ID and secret rejected"}
+let oauthError = type(r.json) == "map" ? string(r.json?.error ?? "") : "";
+let description = type(r.json) == "map" ? string(r.json?.error_description ?? "") : "";
+r.status == 200 && type(r.json) == "map" && type(r.json?.access_token) == "string" && r.json.access_token != "" ? {"result": "valid", "reason": "Client ID and secret accepted"} :
+r.status == 401 && oauthError == "invalid_client" && description == "The provided credentials are invalid" ? {"result": "invalid", "reason": "Client ID and secret rejected"} :
+validate.unknown(r)
 )
 '''
 filter = '''

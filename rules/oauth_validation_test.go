@@ -378,6 +378,13 @@ func TestOAuthValidation(t *testing.T) {
 		{"aikido-client-secret", "rejected", nil, []oauthResponse{
 			{401, `{"error": "invalid_client", "error_description": "The provided credentials are invalid"}`, ""},
 		}, "invalid"},
+		{"aikido-client-secret", "200 without token", nil, []oauthResponse{{200, `{"token_type": "bearer"}`, ""}}, "unknown"},
+		{"aikido-client-secret", "other invalid_client", nil, []oauthResponse{
+			{401, `{"error": "invalid_client", "error_description": "The Authorization header is missing the client_id or client_secret"}`, ""},
+		}, "unknown"},
+		{"aikido-client-secret", "rejection on another status", nil, []oauthResponse{
+			{400, `{"error": "invalid_client", "error_description": "The provided credentials are invalid"}`, ""},
+		}, "unknown"},
 		{"aikido-client-secret", "rate limited", nil, []oauthResponse{{429, "", ""}}, "unknown"},
 		{"aikido-client-secret", "server error", nil, []oauthResponse{{503, "", ""}}, "unknown"},
 

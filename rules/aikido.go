@@ -10,18 +10,22 @@ const (
 	aikidoTestClientSecret = "AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8c9D0e1F2"
 )
 
-// aikidoClientSecretValidateExpr requests a token: there's no malformed request,
-// that answers whether this key pair valid without minting a short-lived access token.
-// The token is never returned in the result.
-// Valid: 200 with an access token.
+// aikidoClientSecretValidateExpr requests a token: there's no malformed request
+// that answers whether this key pair is valid without minting a short-lived
+// access token. The token is never returned in the result.
+// Valid: 200, `{"access_token":"...",...}`
+// Invalid: 401, `{"error":"invalid_client","error_description":"The provided credentials are invalid"}`
+// (for a wrong secret and a wrong client ID alike)
 const aikidoClientSecretValidateExpr = `let r = http.post("https://app.aikido.dev/api/oauth/token", {
   "Authorization": "Basic " + base64.encode(bytes(strings.urlQueryEscape(client_id) + ":" + strings.urlQueryEscape(client_secret))),
   "Content-Type": "application/x-www-form-urlencoded",
   "Accept": "application/json"
 }, "grant_type=client_credentials");
-r.status == 429 || r.status >= 500 ? validate.unknown(r) :
-r.status == 200 ? {"result": "valid", "reason": "Client ID and secret accepted"} :
-{"result": "invalid", "reason": "Client ID and secret rejected"}`
+let oauthError = type(r.json) == "map" ? string(r.json?.error ?? "") : "";
+let description = type(r.json) == "map" ? string(r.json?.error_description ?? "") : "";
+r.status == 200 && type(r.json) == "map" && type(r.json?.access_token) == "string" && r.json.access_token != "" ? {"result": "valid", "reason": "Client ID and secret accepted"} :
+r.status == 401 && oauthError == "invalid_client" && description == "The provided credentials are invalid" ? {"result": "invalid", "reason": "Client ID and secret rejected"} :
+validate.unknown(r)`
 
 var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 	Keywords: []string{"aikido"},
