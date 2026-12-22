@@ -199,9 +199,24 @@ func TestOAuthAppRules(t *testing.T) {
 	assert.Equal(t, "Acme OAuth client secret, which may allow OAuth client authentication.", secret.Description)
 	assert.Equal(t, MinEntropy(2.5), id.FilterExpr)
 	assert.Equal(t, MinEntropy(3.5), secret.FilterExpr)
-	// Spellings of acme corp contain acme, so they add nothing.
-	assert.Equal(t, []string{"acme", "ac_"}, secret.Keywords)
-	assert.Equal(t, secret.Keywords, id.Keywords)
+	// Spellings of acme corp contain acme, so they add nothing. The short
+	// name ac is joined, by every separator, to each word that can follow it.
+	assert.Equal(t, "acme", secret.Keywords[0])
+	assert.NotContains(t, secret.Keywords, "acme corp")
+	for _, sep := range []string{"", "__", " ", ":", "_", ".", "-"} {
+		for _, word := range []string{"client", "app", "oauth", "sandbox"} {
+			assert.Contains(t, secret.Keywords, "ac"+sep+word)
+			assert.Contains(t, id.Keywords, "ac"+sep+word)
+		}
+		assert.Contains(t, secret.Keywords, "ac"+sep+"secret")
+		assert.NotContains(t, id.Keywords, "ac"+sep+"secret")
+		assert.Contains(t, id.Keywords, "ac"+sep+"id")
+		assert.NotContains(t, secret.Keywords, "ac"+sep+"id")
+	}
+	// The short name alone, and words a shorter keyword covers, are left out.
+	assert.NotContains(t, secret.Keywords, "ac_")
+	assert.NotContains(t, secret.Keywords, "ac_oauth2")
+	assert.NotContains(t, secret.Keywords, "acproduction")
 	assert.Equal(t, []config.Component{{RuleID: "acme-client-id.1", Optional: true, Within: "5L"}}, secret.Components)
 	assert.Equal(t, OAuthValidateExpr("acme-client-id.1", acmeApp().ValidateExpr), secret.ValidateExpr)
 
@@ -216,6 +231,47 @@ func TestOAuthAppRules(t *testing.T) {
 	alone := acmeApp()
 	alone.Tests = append(alone.Tests, Match("secret alone", "ACME_CLIENT_SECRET="+acmeSecret, acmeSecret))
 	runOAuthRules(t, alone.Rules())
+}
+
+// TestOAuthAppShortNameKeywords runs every spelling of a short name's field
+// through the scanner with no long name anywhere in the input, so only the
+// short name's keywords can let the rule run.
+func TestOAuthAppShortNameKeywords(t *testing.T) {
+	app := acmeApp()
+	app.Tests = []config.RuleTest{app.Tests[0]}
+	for _, input := range []string{
+		"AC_CLIENT_SECRET={secret}",
+		"ac.client_secret = \"{secret}\"",
+		"ac-client-secret: {secret}",
+		"acClientSecret = \"{secret}\"",
+		"AcAppSecret = \"{secret}\"",
+		`"Ac:ClientSecret": "{secret}"`,
+		"Ac__ClientSecret={secret}",
+		"AC_SANDBOX_SECRET={secret}",
+		"acOauthClientSecret = \"{secret}\"",
+		"acSecret = \"{secret}\"",
+	} {
+		app.Tests = append(app.Tests, Match(input, strings.ReplaceAll(input, "{secret}", acmeSecret), acmeSecret))
+	}
+	for _, input := range []string{
+		"AC_CLIENT_ID={id}",
+		"ac.client_id = \"{id}\"",
+		"acClientId = \"{id}\"",
+		`"Ac:AppId": "{id}"`,
+		"Ac__ClientId={id}",
+		"acId = \"{id}\"",
+	} {
+		app.Tests = append(app.Tests, MatchComponent(input, strings.ReplaceAll(input, "{id}", acmeID), acmeID))
+	}
+	rules := app.Rules()
+	runOAuthRules(t, rules)
+
+	// See oauthNameKeywords: a shorter search term slows down every rule.
+	for _, rule := range rules {
+		for _, keyword := range rule.Keywords {
+			assert.GreaterOrEqual(t, len(strings.TrimRight(keyword, "_-.: ")), 3, "%s keyword %q is too short without its trailing punctuation", rule.ID, keyword)
+		}
+	}
 }
 
 func TestOAuthAppRuleSettings(t *testing.T) {
@@ -266,7 +322,8 @@ func TestOAuthAppPrefixKeywordRules(t *testing.T) {
 		assert.Equal(t, "high", rules[1].Confidence)
 		assert.Equal(t, []string{"acs_"}, rules[1].Keywords)
 		// The secret's prefix is only the secret rule's keyword.
-		assert.Equal(t, []string{"acme", "ac_"}, rules[0].Keywords)
+		assert.Equal(t, "acme", rules[0].Keywords[0])
+		assert.NotContains(t, rules[0].Keywords, "acs_")
 		// A component rule runs beside its secret whatever its keywords, so
 		// every Pair attaches the ID. Only an input with an ID keyword also
 		// tests the ID rule on its own.

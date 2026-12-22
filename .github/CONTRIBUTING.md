@@ -272,7 +272,7 @@ app reports it, as with the two formats in `rules/twitter.go`.
 
 | Field | Required | What it does |
 | --- | --- | --- |
-| `Keywords` | yes | The names the provider goes by, in lowercase: `[]string{"github", "gh"}`. The first one is the provider's name: one word, 3 or more letters or digits. Separate the words of a multi-word name with spaces. `"zoho crm"` also matches `ZOHO_CRM`, `zoho-crm`, and `ZohoCrm`. |
+| `Keywords` | yes | The names the provider goes by, in lowercase: `[]string{"facebook", "fb"}`. The first one is the provider's name: one word, 3 or more letters or digits. Separate the words of a multi-word name with spaces. `"zoho crm"` also matches `ZOHO_CRM`, `zoho-crm`, and `ZohoCrm`. |
 | `ClientID` | yes | The client ID. See [`OAuthValue` fields](#oauthvalue-fields). |
 | `ClientSecret` | yes | The client secret. See [`OAuthValue` fields](#oauthvalue-fields). |
 | `ValidateExpr` | no | The secret rule's validation. See [Validating the pair](#validating-the-pair). |

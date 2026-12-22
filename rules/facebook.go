@@ -52,6 +52,11 @@ var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 	Tests: []config.RuleTest{
 		rulebuilder.Pair("env file", "FACEBOOK_APP_ID="+facebookTestAppID+"\nFACEBOOK_APP_SECRET="+facebookTestAppSecret, facebookTestAppID, facebookTestAppSecret),
 		rulebuilder.Pair("short name", "FB_APP_ID="+facebookTestAppID+"\nFB_APP_SECRET="+facebookTestAppSecret, facebookTestAppID, facebookTestAppSecret),
+		// The short name in each spelling, with no facebook keyword nearby.
+		rulebuilder.Pair("short name, camel case", "fbAppId = \""+facebookTestAppID+"\"\nfbAppSecret = \""+facebookTestAppSecret+"\"", facebookTestAppID, facebookTestAppSecret),
+		rulebuilder.Match("short name, dotted", `fb.client_secret = "`+facebookTestAppSecret+`"`, facebookTestAppSecret),
+		rulebuilder.Match("short name, hyphenated", "fb-app-secret: "+facebookTestAppSecret, facebookTestAppSecret),
+		rulebuilder.Match("short name, ASP.NET key", `"Fb:AppSecret": "`+facebookTestAppSecret+`"`, facebookTestAppSecret),
 		rulebuilder.Match("secret alone", `facebook_app_secret = "`+facebookTestAppSecret+`"`, facebookTestAppSecret),
 		rulebuilder.Match("secret key", "FACEBOOK_SECRET_KEY="+facebookTestAppSecret, facebookTestAppSecret),
 		rulebuilder.Match("client token", "facebook_client_access_token: 26f5fd13099f2c1331aafb86f6489692", "26f5fd13099f2c1331aafb86f6489692"),

@@ -22,12 +22,12 @@ import (
 // .github/CONTRIBUTING.md#oauth-client-pairs.
 type OAuthApp struct {
 	// Keywords are the names the provider goes by, in lowercase words
-	// separated by spaces: "github", "gh", "linked in". A value without
+	// separated by spaces: "facebook", "fb", "linked in". A value without
 	// PrefixKeywords is matched only when one of them labels it
-	// (GITHUB_CLIENT_SECRET, github.Client(secret=...)), and its rule only
+	// (FACEBOOK_CLIENT_SECRET, facebook.Client(secret=...)), and its rule only
 	// runs on text that contains one. Each word may be joined by any of
 	// space, _, . and - or by nothing, so "linked in" also matches
-	// LINKED_IN and linkedin. A two-character keyword ("gh") only starts
+	// LINKED_IN and linkedin. A two-character keyword ("fb") only starts
 	// variable names. The first keyword is the provider's name; the default
 	// descriptions use it capitalized ("paypal" gives "Paypal"), so set
 	// Description where the provider spells its name otherwise.
@@ -299,7 +299,6 @@ func (a OAuthApp) Rules() []config.Rule {
 	}
 
 	// Regexes and keywords.
-	nameKeywords := oauthNameKeywords(names)
 	// A value's PrefixKeywords are its own rule's keywords and no other's.
 	idRegex, idKeywords := Token(a.ClientID.Pattern), idPrefixes
 	if !idPrefixed {
@@ -307,12 +306,12 @@ func (a OAuthApp) Rules() []config.Rule {
 		// with no provider name (CLIENT_ID=...). It is only ever reported
 		// as that secret's component, within oauthWithin.
 		idRegex = oauthValueRegex(oauthIDRole, names, a.ClientID.Pattern, a.ClientID.ExtraFields, idAliases, secretPrefixed)
-		idKeywords = appendNew(slices.Clone(nameKeywords), oauthAliasKeywords(idAliases)...)
+		idKeywords = appendNew(oauthNameKeywords(names, oauthIDRole, a.ClientID.ExtraFields), oauthAliasKeywords(idAliases)...)
 	}
 	secretRegex, secretKeywords := Token(a.ClientSecret.Pattern), secretPrefixes
 	if !secretPrefixed {
 		secretRegex = oauthValueRegex(oauthSecretRole, names, a.ClientSecret.Pattern, a.ClientSecret.ExtraFields, secretAliases, false)
-		secretKeywords = appendNew(slices.Clone(nameKeywords), oauthAliasKeywords(secretAliases)...)
+		secretKeywords = appendNew(oauthNameKeywords(names, oauthSecretRole, a.ClientSecret.ExtraFields), oauthAliasKeywords(secretAliases)...)
 	}
 
 	// A component rule runs beside its secret whatever its keywords, so the
@@ -492,18 +491,47 @@ func fullMatch(pattern, value string) bool {
 	return err == nil && re.MatchString(value)
 }
 
-// oauthNameKeywords are the keywords for names: each name in every
-// spelling its separators allow, and name_ for a two-character name.
-func oauthNameKeywords(names []string) []string {
+// oauthNameKeywords are a role's keywords for names: each name in every
+// spelling its separators allow. A two-character name such as "fb" is too
+// common alone, but only ever starts a variable name, so its keywords are the
+// name joined to each word that can follow it in the role's regex, by each
+// separator the regex allows: fbappsecret, fb_app, fb.client, Fb:AppSecret,
+// Fb__AppSecret. Aho-Corasick matches them all in one pass.
+//
+// Don't shorten these to "fb_". The scanner may trim a keyword's trailing
+// punctuation to search for "fb", and one search term under three bytes turns
+// off the keyword matcher's fast skipping for every rule, which makes scanning
+// binary files much slower.
+func oauthNameKeywords(names []string, role oauthRole, extraFields []string) []string {
 	var keywords []string
 	for _, name := range names {
-		if len(name) == 2 {
-			keywords = appendNew(keywords, name+"_")
+		if len(name) != 2 {
+			keywords = appendNew(keywords, oauthSpellings(oauthNameWords(name))...)
 			continue
 		}
-		keywords = appendNew(keywords, oauthSpellings(oauthNameWords(name))...)
+		for _, word := range oauthShortNameFollowers(role, extraFields) {
+			for _, sep := range oauthShortNameSeparators {
+				keywords = appendNew(keywords, name+sep+word)
+			}
+		}
 	}
 	return keywords
+}
+
+// oauthShortNameSeparators are the spellings of oauthNameSeparator: none,
+// __, space, :, _, . and -.
+var oauthShortNameSeparators = []string{"", "__", " ", ":", "_", ".", "-"}
+
+// oauthShortNameFollowers are the words that can come straight after a
+// two-character name in a role's regex: a qualifier, an environment, the
+// first word of a multi-word field, or a one-word field.
+func oauthShortNameFollowers(role oauthRole, extraFields []string) []string {
+	qualified, direct := role.builtInFields()
+	words := appendNew(slices.Clone(oauthQualifiers), oauthEnvironments...)
+	for _, field := range append(slices.Clone(qualified), normalizeFields(extraFields)...) {
+		words = appendNew(words, strings.Fields(field)[0])
+	}
+	return appendNew(words, direct...)
 }
 
 // shortestKeywords drops each keyword that contains another: a keyword only

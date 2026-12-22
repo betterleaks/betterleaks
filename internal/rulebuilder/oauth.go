@@ -32,7 +32,7 @@ func (r oauthRole) builtInFields() (qualified, direct []string) {
 // oauthValueRegex builds a role's regex: a value in a field named for one of
 // names, either a direct name such as GITHUB_CLIENT_ID or a field inside a
 // scope the provider owns, such as new GitHubStrategy({ clientID: ... }).
-// Names of two characters, such as "gh", only prefix direct names. fields
+// Names of two characters, such as "fb", only prefix direct names. fields
 // adds provider-specific field names and aliases are whole direct names. bare
 // also matches the role's multi-word fields with no provider name, for an ID
 // next to a prefixed secret. A secret never matches without a name.

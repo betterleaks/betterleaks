@@ -92,9 +92,9 @@ const (
 
 // oauthScope holds the OAuth extensions to a provider assignment.
 type oauthScope struct {
-	// directNames are short names ("gh") that may start a variable name but
-	// never open a scope: GH_CLIENT_ID=... and {"name": "GH_CLIENT_ID",
-	// "value": ...} match, a gh: YAML block or gh.Client(...) does not.
+	// directNames are short names ("fb") that may start a variable name but
+	// never open a scope: FB_CLIENT_ID=... and {"name": "FB_CLIENT_ID",
+	// "value": ...} match, an fb: YAML block or fb.Client(...) does not.
 	directNames []string
 	// qualifiers may come between a name and a qualified field:
 	// ZOOM_OAUTH_CLIENT_ID, ZOOM_S2S_OAUTH_CLIENT_ID (up to two, counting

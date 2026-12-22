@@ -196,7 +196,7 @@ const (
 // have 20-hex IDs and their own rules below, because they need a context
 // filter that OAuthApp doesn't have.
 var _ = rulebuilder.Add(rulebuilder.OAuthApp{
-	Keywords: []string{"github", "gh"},
+	Keywords: []string{"github"},
 	ClientID: rulebuilder.OAuthValue{
 		ID:             "github-app-client-id",
 		Pattern:        `(?i)Iv1\.[0-9a-f]{16}|Iv23[A-Za-z0-9]{16}|Ov23[A-Za-z0-9]{16}`,
@@ -214,7 +214,6 @@ var _ = rulebuilder.Add(rulebuilder.OAuthApp{
 	Tests: []config.RuleTest{
 		rulebuilder.Pair("env file", "GITHUB_CLIENT_ID="+githubTestAppClientID+"\nGITHUB_CLIENT_SECRET="+githubTestAppClientSecret, githubTestAppClientID, githubTestAppClientSecret),
 		rulebuilder.Pair("legacy ID format", "github_client_secret = \""+githubTestAppClientSecret+"\"\ngithub_client_id = \"Iv1.CBA68C7Eaa57cFE2\"", "Iv1.CBA68C7Eaa57cFE2", githubTestAppClientSecret),
-		rulebuilder.Pair("short name", "GH_CLIENT_ID = \""+githubTestAppClientID+"\"\nGH_CLIENT_SECRET = \""+githubTestAppClientSecret+"\"", githubTestAppClientID, githubTestAppClientSecret),
 		rulebuilder.Pair("Auth.js", "AUTH_GITHUB_ID="+githubTestAppClientID+"\nAUTH_GITHUB_SECRET="+githubTestAppClientSecret, githubTestAppClientID, githubTestAppClientSecret),
 		rulebuilder.Match("secret alone", "GITHUB_CLIENT_SECRET="+githubTestAppClientSecret, githubTestAppClientSecret),
 		rulebuilder.NoMatch("no provider", "GH_CLIENT_ID = \""+githubTestAppClientID+"\"\nclient_secret = \""+githubTestAppClientSecret+"\""),
