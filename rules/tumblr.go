@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "tumblr-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Tumblr API key, which may allow unauthorized access to read and query Tumblr blog and API data.",
-	Regex:       rulebuilder.Assignment([]string{"tumblr"}, `[A-Za-z0-9]{50}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"tumblr"}, `[A-Za-z0-9]{50}`),
 	Keywords:    []string{"tumblr"},
 	ValidateExpr: `let r = http.get("https://api.tumblr.com/v2/blog/staff.tumblr.com/info?" + "api_key=" + strings.urlQueryEscape(finding["secret"]), {});
 (r.status in [200]) ? {"result": "valid"} :

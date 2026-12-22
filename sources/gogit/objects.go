@@ -13,38 +13,83 @@ import (
 	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
-	"github.com/betterleaks/betterleaks/v2/internal/gitpack"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"golang.org/x/sync/semaphore"
 )
+
+// ErrPartialClone reports a missing Git object in a repository configured with
+// a promisor remote or partial clone filter. Local Git scans read only on-disk
+// objects and never fetch omitted objects from a remote.
+var ErrPartialClone = errors.New("partial clone is missing required Git objects")
+
+// missingObjectError marks a genuinely absent object lookup (as opposed to an
+// object type mismatch or bogus revision) while matching gitobj.ErrObjectNotFound.
+type missingObjectError struct{}
+
+func (missingObjectError) Error() string { return gitobj.ErrObjectNotFound.Error() }
+func (missingObjectError) Unwrap() error { return gitobj.ErrObjectNotFound }
 
 // objectStorage reads immutable repository objects through the scanner's
 // bounded caches and lazy indexes. It owns no writable Git storage and checks
 // the scan context before reads and during decompression.
 type objectStorage struct {
-	fs         readOnlyFS
-	cfg        *config.Config
-	alternates []readOnlyFS
-	refsOnce   sync.Once
-	refs       map[gitobj.ReferenceName]*gitobj.Reference
-	refsErr    error
-	packedOnce sync.Once
-	packedRefs map[gitobj.ReferenceName]*gitobj.Reference
-	packedErr  error
-	objects    *objectCache
-	loads      [256]loadShard
+	fs           readOnlyFS
+	cfg          *config.Config
+	alternates   []readOnlyFS
+	partialClone bool
+	refsOnce     sync.Once
+	refs         map[gitobj.ReferenceName]*gitobj.Reference
+	refsErr      error
+	packedOnce   sync.Once
+	packedRefs   map[gitobj.ReferenceName]*gitobj.Reference
+	packedErr    error
+	objects      *objectCache
+	loads        [256]loadShard
 	// Cache decoded parents shared by the walk and its workers. Only commit
-	// bodies up to 16 KiB qualify, bounding their retained input to 4 MiB.
-	commits [256]atomic.Pointer[gitobj.Commit]
-	ctx     context.Context
-	limit   int64
-	packs   []*objectPack
-	disk    *diskObjectCache
-	shallow map[gitobj.Hash]struct{}
+	// bodies up to 4 KiB qualify, bounding their retained input cleanly even on
+	// 600k-commit monorepos.
+	commits  [4096]atomic.Pointer[gitobj.Commit]
+	ctx      context.Context
+	limit    int64
+	packs    []*objectPack
+	disk     *diskObjectCache
+	shallow  map[gitobj.Hash]struct{}
+	largeSem *semaphore.Weighted
+}
+
+const (
+	deltaSniffMinBytes   = 1 << 20
+	largeObjectGateBytes = 4 << 20
+	hugeObjectGateBytes  = 16 << 20
+)
+
+var errSkippedBinary = errors.New("skipped non-archive binary blob")
+
+type binarySkipPolicy struct {
+	path         string
+	maxBlobBytes int64
+	checkArchive bool
+	enabled      bool
 }
 
 func (s *objectStorage) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
 	o, err := s.read(id)
+	if err != nil {
+		return nil, err
+	}
+	if kind != gitobj.AnyObject && o.Type() != kind {
+		return nil, gitobj.ErrObjectNotFound
+	}
+	return o, nil
+}
+
+// EncodedObjectUncached reads an object without inserting the leaf object into
+// objectCache (proven delta bases along a pack chain are still cached). Used by
+// rename similarity scoring on deleted blobs so they do not evict active history.
+func (s *objectStorage) EncodedObjectUncached(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
+	var noSkip binarySkipPolicy
+	o, err := s.readWithOptions(id, false, noSkip)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +114,7 @@ func (s *objectStorage) ObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
 		return gitobj.AnyObject, err
 	}
 	input := packInflaters.Get().(*packInflater)
-	defer func() { input.input.Reset(nil); packInflaters.Put(input) }()
+	defer func() { input.reset(); packInflaters.Put(input) }()
 	for range maxDeltaChain + 1 {
 		if err := s.ctx.Err(); err != nil {
 			return gitobj.AnyObject, err
@@ -80,8 +125,7 @@ func (s *objectStorage) ObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
 		if offset < 12 || offset >= pack.end {
 			return gitobj.AnyObject, errors.New("git pack offset out of bounds")
 		}
-		input.input.Reset(io.NewSectionReader(pack.file, offset, pack.end-offset))
-		header, err := gitpack.ReadHeader(input.input, offset, pack.hashSize, math.MaxInt64)
+		header, err := input.readHeader(pack, offset, math.MaxInt64)
 		if err != nil {
 			return gitobj.AnyObject, err
 		}
@@ -114,7 +158,7 @@ func (s *objectStorage) looseObjectType(id gitobj.Hash) (gitobj.ObjectType, erro
 		kind, err := looseObjectType(contextReader{s.ctx, f})
 		return kind, errors.Join(err, f.Close())
 	}
-	return gitobj.AnyObject, gitobj.ErrObjectNotFound
+	return gitobj.AnyObject, missingObjectError{}
 }
 
 func looseObjectType(r io.Reader) (gitobj.ObjectType, error) {
@@ -146,50 +190,70 @@ func (s *objectStorage) parents(c *gitobj.Commit) []gitobj.Hash {
 }
 
 func (s *objectStorage) read(id gitobj.Hash) (*storedObject, error) {
-	if err := s.ctx.Err(); err != nil {
-		return nil, err
+	var noSkip binarySkipPolicy
+	return s.readWithOptions(id, true, noSkip)
+}
+
+func (s *objectStorage) canReuseLoad(load *objectLoad, skip binarySkipPolicy) bool {
+	if errors.Is(load.err, errSkippedBinary) {
+		return skip.enabled && (!skip.checkArchive || (load.skip.checkArchive && load.skip.path == skip.path))
 	}
-	if o := s.cached(id); o != nil {
-		return o, nil
+	if isLimit(load.err) && load.skip.enabled && load.skip.maxBlobBytes > 0 && load.skip.maxBlobBytes < s.limit {
+		return skip.enabled && skip.maxBlobBytes > 0 && skip.maxBlobBytes <= load.skip.maxBlobBytes
 	}
-	// Neighboring commits often request the same tree or blob concurrently.
-	// Later requests wait for the first one; other objects load in parallel.
-	// Only top-level reads join a load; delta-base walks never nest one.
+	return true
+}
+
+func (s *objectStorage) readWithOptions(id gitobj.Hash, cacheLeaf bool, skip binarySkipPolicy) (*storedObject, error) {
 	shard := &s.loads[id.Bytes()[0]]
-	shard.mu.Lock()
-	if load := shard.pending[id]; load != nil {
-		if load.done == nil {
-			load.done = make(chan struct{})
+	for {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
 		}
-		done := load.done
-		shard.mu.Unlock()
-		select {
-		case <-done:
-			return load.obj, load.err
-		case <-s.ctx.Done():
-			return nil, s.ctx.Err()
+		if o := s.cached(id); o != nil {
+			return o, nil
 		}
-	}
-	if o := s.cached(id); o != nil {
-		shard.mu.Unlock()
-		return o, nil
-	}
-	load := new(objectLoad)
-	if shard.pending == nil {
-		shard.pending = make(map[gitobj.Hash]*objectLoad)
-	}
-	shard.pending[id] = load
-	shard.mu.Unlock()
-	defer func() {
+		// Neighboring commits often request the same tree or blob concurrently.
+		// Later requests wait for the first one; other objects load in parallel.
+		// Only top-level reads join a load; delta-base walks never nest one.
 		shard.mu.Lock()
-		delete(shard.pending, id)
-		if load.done != nil {
-			close(load.done)
+		if load := shard.pending[id]; load != nil {
+			if load.done == nil {
+				load.done = make(chan struct{})
+			}
+			done := load.done
+			shard.mu.Unlock()
+			select {
+			case <-done:
+				if s.canReuseLoad(load, skip) {
+					return load.obj, load.err
+				}
+				continue
+			case <-s.ctx.Done():
+				return nil, s.ctx.Err()
+			}
 		}
+		if o := s.cached(id); o != nil {
+			shard.mu.Unlock()
+			return o, nil
+		}
+		load := &objectLoad{skip: skip} //nolint:exhaustruct // done, obj, and err are populated lazily or on completion.
+		if shard.pending == nil {
+			shard.pending = make(map[gitobj.Hash]*objectLoad)
+		}
+		shard.pending[id] = load
 		shard.mu.Unlock()
-	}()
-	load.obj, load.err = s.load(id)
-	return load.obj, load.err
+		defer func() {
+			shard.mu.Lock()
+			delete(shard.pending, id)
+			if load.done != nil {
+				close(load.done)
+			}
+			shard.mu.Unlock()
+		}()
+		load.obj, load.err = s.load(id, cacheLeaf, skip)
+		return load.obj, load.err
+	}
 }
 
 // loadShard tracks objects being reconstructed, keyed by ID.
@@ -201,11 +265,12 @@ type loadShard struct {
 // objectLoad publishes one reconstruction's result to concurrent readers.
 type objectLoad struct {
 	done chan struct{}
+	skip binarySkipPolicy
 	obj  *storedObject
 	err  error
 }
 
-func (s *objectStorage) load(id gitobj.Hash) (*storedObject, error) {
+func (s *objectStorage) load(id gitobj.Hash, cacheLeaf bool, skip binarySkipPolicy) (*storedObject, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -214,9 +279,9 @@ func (s *objectStorage) load(id gitobj.Hash) (*storedObject, error) {
 		return nil, err
 	}
 	if p != nil {
-		return s.readPacked(p, offset, id)
+		return s.readPacked(p, offset, id, cacheLeaf, skip)
 	}
-	return s.readFallback(id)
+	return s.readFallback(id, cacheLeaf)
 }
 
 func (s *objectStorage) cached(id gitobj.Hash) *storedObject {
@@ -247,39 +312,11 @@ func (s *objectStorage) locate(id gitobj.Hash) (*objectPack, int64, error) {
 }
 
 // readFallback reads loose objects after the pack indexes have been searched.
-func (s *objectStorage) readFallback(id gitobj.Hash) (*storedObject, error) {
+func (s *objectStorage) readFallback(id gitobj.Hash, cacheLeaf bool) (*storedObject, error) {
 	if o := s.cached(id); o != nil {
 		return o, nil
 	}
-	return s.readLoose(id)
-}
-
-var objectReadBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
-
-func readObjectString(ctx context.Context, obj gitobj.EncodedObject, limit int64) (string, error) {
-	if obj.Size() < 0 {
-		return "", errors.New("negative git object size")
-	}
-	if obj.Size() > limit {
-		return "", limitf("object size %d exceeds reconstruction limit %d", obj.Size(), limit)
-	}
-	r, err := obj.Reader()
-	if err != nil {
-		return "", err
-	}
-	defer r.Close()
-	var b strings.Builder
-	b.Grow(int(obj.Size()))
-	buf := objectReadBuffers.Get().(*[32 << 10]byte)
-	defer objectReadBuffers.Put(buf)
-	_, err = io.CopyBuffer(&b, io.LimitReader(contextReader{ctx, r}, obj.Size()+1), buf[:])
-	if err != nil {
-		return "", err
-	}
-	if int64(b.Len()) != obj.Size() {
-		return "", errors.New("git object size mismatch")
-	}
-	return b.String(), nil
+	return s.readLoose(id, cacheLeaf)
 }
 
 type storedObject struct {

@@ -112,6 +112,8 @@ var _ = rulebuilder.Add(config.Rule{
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `gcpToken = "AIzaWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"`, "AIzaWE6v05tg7Z5jXlNPAK_XEPcHzfjsqrpsQE_"),
 		rulebuilder.Match("bare secret", "AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-", "AIzaSyNHxIf32IQ1a1yjl3ZJIqKZqzLAK1XhDk-"),
+		rulebuilder.Match("plist string", "\t<key>API_KEY</key>\n\t<string>AIzaSy8oIh1mq9i_Y_BwwGppsqpMXUG3rgfbwtl</string>", "AIzaSy8oIh1mq9i_Y_BwwGppsqpMXUG3rgfbwtl"),
+		rulebuilder.Match("url query", `curl "https://example.googleapis.com/v1/items?key=AIzaSyRBpHM0Hf4hGp6rushgfEv-d6KRC9C26tI&pageSize=10"`, "AIzaSyRBpHM0Hf4hGp6rushgfEv-d6KRC9C26tI"),
 		rulebuilder.NoMatch("text boundary start", "GWw4hjABFzZCGiRpmlDyDdo87Jn9BN9THUA47muVRNunLxsa82tMAdvmrhOqNkRKiYMEAFbTJAIzaTesb6Tscfcni8vIpWZqNCXFDFslJtVSvFDq"),
 		rulebuilder.NoMatch("text boundary end", "AIzaTesb6Tscfcni8vIpWZqNCXFDFslJtVSvFDqabcd123"),
 		rulebuilder.NoMatch("not enough entropy", `apiKey: "AIzaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`),

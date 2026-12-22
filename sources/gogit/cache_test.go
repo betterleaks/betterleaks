@@ -143,7 +143,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	to := &storedObject{id: gitobj.NewHash(strings.Repeat("2", 40)), kind: gitobj.BlobObject, raw: "first\nTOKEN\nlast\n"}
 	objects.Put(from)
 	objects.Put(to)
-	w := worker{source: &Source{}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}, maxBlob: 1 << 20}
+	w := worker{source: &Source{MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
 	change := &gitobj.Change{
 		From: gitobj.ChangeEntry{Name: "old.txt", TreeEntry: gitobj.TreeEntry{Hash: from.id, Mode: filemode.Regular}},
 		To:   gitobj.ChangeEntry{Name: "new.txt", TreeEntry: gitobj.TreeEntry{Hash: to.id, Mode: filemode.Regular}},
@@ -151,7 +151,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	key := patchKey{from.id, to.id}
 	failed := errors.New("callback failed")
 	yieldError := func(sources.Fragment, error) error { return failed }
-	require.ErrorIs(t, w.change(t.Context(), change, nil, yieldError), failed)
+	require.ErrorIs(t, w.change(t.Context(), change, nil, false, yieldError), failed)
 	_, ok := w.patches.get(key)
 	require.False(t, ok, "failed emission must not populate the cache")
 	var got []sources.Fragment
@@ -162,7 +162,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 			got = append(got, fragment)
 			return nil
 		}
-		require.NoError(t, w.change(t.Context(), change, attrs, yield))
+		require.NoError(t, w.change(t.Context(), change, attrs, false, yield))
 		// The second invocation must use only cached additions and the new
 		// callback, without reading an object or retaining the old attributes.
 		w.store = nil
@@ -174,10 +174,10 @@ func TestCachedPatchCallbacks(t *testing.T) {
 		require.Equal(t, commit, got[i].Attr(sources.AttrGitSHA))
 		require.Equal(t, commit+".txt", got[i].Attr(sources.AttrPath))
 	}
-	require.ErrorIs(t, w.change(t.Context(), change, nil, yieldError), failed)
+	require.ErrorIs(t, w.change(t.Context(), change, nil, false, yieldError), failed)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, w.change(ctx, change, nil, yieldError), context.Canceled)
+	require.ErrorIs(t, w.change(ctx, change, nil, false, yieldError), context.Canceled)
 }
 
 func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
@@ -192,7 +192,7 @@ func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
 	objects := newObjectCache(1 << 20)
 	to := &storedObject{id: gitobj.NewHash(strings.Repeat("2", 40)), kind: gitobj.BlobObject, raw: archive.String()}
 	objects.Put(to)
-	w := worker{source: &Source{MaxArchiveDepth: 1}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}, maxBlob: 1 << 20}
+	w := worker{source: &Source{MaxArchiveDepth: 1, MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
 	change := &gitobj.Change{
 		From: gitobj.ChangeEntry{Name: "archive.zip", TreeEntry: gitobj.TreeEntry{Hash: gitobj.NewHash(strings.Repeat("1", 40)), Mode: filemode.Regular}},
 		To:   gitobj.ChangeEntry{Name: "archive.zip", TreeEntry: gitobj.TreeEntry{Hash: to.id, Mode: filemode.Regular}},
@@ -205,13 +205,45 @@ func TestPatchCachePreservesBinaryArchiveMembers(t *testing.T) {
 			got = append(got, f)
 			return nil
 		}
-		require.NoError(t, w.change(t.Context(), change, attrs, yield))
+		require.NoError(t, w.change(t.Context(), change, attrs, false, yield))
 		require.Len(t, got, 1)
 		require.Equal(t, content, got[0].Raw)
 		require.Equal(t, commit, got[0].Attr(sources.AttrGitSHA))
 		require.Equal(t, "archive.zip!secret.bin", got[0].Attr(sources.AttrPath))
 	}
 	require.Empty(t, w.patches.entries, "archive extraction must run for every commit")
+}
+
+func TestArchiveIdentifiedByContent(t *testing.T) {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	member, err := writer.Create("secret.bin")
+	require.NoError(t, err)
+	content := "\x00TOKEN_BINARY_MEMBER\x00\n"
+	_, err = member.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	objects := newObjectCache(1 << 20)
+	blob := &storedObject{id: gitobj.NewHash(strings.Repeat("3", 40)), kind: gitobj.BlobObject, raw: archive.String()}
+	objects.Put(blob)
+	entry := gitobj.ChangeEntry{Name: "bundle.jar", TreeEntry: gitobj.TreeEntry{Hash: blob.id, Mode: filemode.Regular}}
+	for _, depth := range []int{0, 1} {
+		w := worker{source: &Source{MaxArchiveDepth: depth, MaxBlobBytes: 1 << 20}, store: &objectStorage{ctx: t.Context(), objects: objects}, patches: &patchCache{}}
+		var got []sources.Fragment
+		yield := func(f sources.Fragment, err error) error {
+			require.NoError(t, err)
+			got = append(got, f)
+			return nil
+		}
+		require.NoError(t, w.change(t.Context(), &gitobj.Change{To: entry}, map[string]string{sources.AttrPath: "bundle.jar"}, false, yield))
+		if depth == 0 {
+			require.Empty(t, got)
+			continue
+		}
+		require.Len(t, got, 1)
+		require.Equal(t, content, got[0].Raw)
+		require.Equal(t, "bundle.jar!secret.bin", got[0].Attr(sources.AttrPath))
+	}
 }
 
 func TestSmallGitObjectsSurviveLargeBlobEvictions(t *testing.T) {

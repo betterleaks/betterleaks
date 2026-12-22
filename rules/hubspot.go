@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a HubSpot API Token, posing a risk to CRM data integrity and unauthorized marketing operations.",
 	ID:          "hubspot-api-key",
 	Confidence:  "high",
-	Regex: rulebuilder.Assignment(
+	Regex: rulebuilder.ProviderAssignment(
 		[]string{"hubspot"},
 		`(?i)[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}`,
 	),

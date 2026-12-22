@@ -17,7 +17,7 @@ type ScanFlags struct {
 	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth."`
 	DisableRule       []string `group:"scanning" name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
 	IsolateRule       []string `group:"scanning" name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
-	IgnoreFile        string   `group:"scanning" name:"ignore-file" placeholder:"PATH" help:"Read value fingerprints from PATH."`
+	IgnoreFile        string   `group:"scanning" name:"ignore-file" env:"BETTERLEAKS_IGNORE_FILE" placeholder:"PATH" help:"Read value fingerprints from PATH (never auto-loaded)."`
 	AllowSignatures   []string `group:"scanning" name:"allow-signature" sep:"none" help:"Allow marker matched literally on finding lines (repeatable; replaces default markers)."`
 	NoAllowSignatures bool     `group:"scanning" name:"no-allow-signatures" help:"Disable all allow markers."`
 
@@ -28,7 +28,7 @@ type ScanFlags struct {
 	Confidence   string     `group:"output" help:"Minimum confidence to include (low, medium, high)."`
 	Redact       redactFlag `group:"output" placeholder:"PERCENT" help:"Redact secrets in findings, including report files. With no value, redact 100%; otherwise specify 0..100."`
 	MatchContext string     `group:"output" name:"match-context" help:"Context around match: L (lines), C (columns/characters), e.g. 10L, 100C, -2C,+4C."`
-	ExitCode     int        `group:"output" name:"exit-code" default:"1" help:"Exit code when leaks have been encountered."`
+	ExitCode     int        `group:"output" name:"exit-code" default:"${default_exit_code}" help:"Exit code for completed scans with findings (errors and incomplete scans exit 2)."`
 
 	Validation           bool   `group:"validation" name:"validate" short:"v" env:"BETTERLEAKS_VALIDATE" help:"Validate detected credentials against provider APIs."`
 	Analysis             bool   `group:"validation" name:"analyze" short:"a" env:"BETTERLEAKS_ANALYZE" help:"Analyze credential identity and permissions; implies --validate."`

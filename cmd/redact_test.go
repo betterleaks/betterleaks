@@ -257,3 +257,37 @@ func TestRedactShortWriteFailsAllModes(t *testing.T) {
 		require.ErrorIs(t, cli.Execute(), io.ErrShortWrite, "args: %v", args)
 	}
 }
+
+func TestRedactRepeatedSecrets(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+
+	basicCred := "admin:" + "Hunter2Secret99"
+	bearerTok := "cfcabd11c7ed9a41" + "b1a3e063c32d5114"
+	input := "PASS=" + basicCred + " && curl -u " + basicCred + " https://example.com\n" +
+		`TOKEN=` + bearerTok + ` && curl -H "Authorization: Bearer ` + bearerTok + `" https://example.com` + "\n"
+	want := "PASS=[REDACTED_1] && curl -u [REDACTED_1] https://example.com\n" +
+		`TOKEN=[REDACTED_2] && curl -H "Authorization: Bearer [REDACTED_2]" https://example.com` + "\n"
+
+	for _, flags := range [][]string{nil, {"--whole"}, {"--line-buffered"}} {
+		cli, out := newTestCLI(t)
+		cli.SetIn(strings.NewReader(input))
+		cli.SetArgs(append([]string{"redact", "--confidence=high", "--replacement=[REDACTED_{n}]"}, flags...))
+		require.NoError(t, cli.Execute())
+		require.Equal(t, want, out.String(), "flags: %v", flags)
+	}
+
+	// Cross-line uncontextualized repeat is masked with --whole, while --line-buffered stays per line.
+	multiLine := "PASS=" + basicCred + "\ncurl -u " + basicCred + " https://example.com\n"
+	cliWhole, outWhole := newTestCLI(t)
+	cliWhole.SetIn(strings.NewReader(multiLine))
+	cliWhole.SetArgs([]string{"redact", "--confidence=high", "--whole"})
+	require.NoError(t, cliWhole.Execute())
+	require.Equal(t, "PASS=[REDACTED]\ncurl -u [REDACTED] https://example.com\n", outWhole.String())
+
+	cliLine, outLine := newTestCLI(t)
+	cliLine.SetIn(strings.NewReader(multiLine))
+	cliLine.SetArgs([]string{"redact", "--confidence=high", "--line-buffered"})
+	require.NoError(t, cliLine.Execute())
+	require.Equal(t, "PASS="+basicCred+"\ncurl -u [REDACTED] https://example.com\n", outLine.String())
+}

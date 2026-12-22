@@ -7,13 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_run_id:
-        description: Successful Release run that produced the signed npm tarballs
+        description: Successful Release run for a stable v2 tag
         required: true
         type: string
-      bootstrap:
-        description: Stage packages for approval on npm
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -24,7 +20,8 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
-        startsWith(github.event.workflow_run.head_branch, 'v2.')))
+        startsWith(github.event.workflow_run.head_branch, 'v2.') &&
+        !contains(github.event.workflow_run.head_branch, '-')))
     runs-on: ubuntu-latest
     environment: npm
     concurrency:
@@ -35,9 +32,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: '24.23.0' # npm 11.21.3 supports dist-tag updates with OIDC.
@@ -53,15 +47,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.release_run_id || github.event.workflow_run.id }}
         run: |
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || exit 1
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
           tag=$(jq -er --arg repo "$GITHUB_REPOSITORY" 'select(
             .path == ".github/workflows/release.yml" and .head_repository.full_name == $repo and
             .event == "push" and .status == "completed" and .conclusion == "success"
           ) | .head_branch' <<< "$run")
-          [[ "$tag" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]]
+          if [[ ! "$tag" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The selected Release run must be for a stable v2 tag"
+            exit 1
+          fi
           sha=$(jq -er '.head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$run")
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)" == "$sha" ]]
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
+          if [[ "$tag_sha" != "$sha" ]]; then
+            echo "::error::The tag no longer points to the selected Release commit"
+            exit 1
+          fi
           # The tagged source must be in the official main branch's history.
           gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq .status | grep -Ex 'ahead|identical'
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "npm-cli-$tag" --dir "$RUNNER_TEMP/npm-release"
@@ -78,9 +80,14 @@ jobs:
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
             --certificate-github-workflow-sha "$SHA" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+
+      - name: Check out the verified release commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ steps.release.outputs.sha }}
+          persist-credentials: false
       - name: Verify tarball hashes and publish npm packages
         env:
           TAG: ${{ steps.release.outputs.tag }}
-          MODE: ${{ inputs.bootstrap && 'bootstrap' || 'oidc' }}
-          NODE_AUTH_TOKEN: ${{ inputs.bootstrap && secrets.NPM_STAGE_TOKEN || '' }}
-        run: node bindings/node/scripts/publish.mjs "$RUNNER_TEMP/npm-release" "$TAG" "$MODE"
+        # Existing stable tags require the explicit oidc argument on retries.
+        run: node bindings/node/scripts/publish.mjs "$RUNNER_TEMP/npm-release" "$TAG" oidc

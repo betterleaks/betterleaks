@@ -10,13 +10,22 @@ import (
 	"unicode/utf8"
 )
 
-// Plan bounds text before and after a keyword. A negative After means the
-// suffix has unbounded length but contains at most Newlines newline bytes.
+// Plan bounds text before and after a keyword. A negative Before means the
+// prefix has unbounded length but contains at most BeforeNewlines newline bytes.
+// A negative After means the suffix has unbounded length but contains at most
+// Newlines newline bytes.
 type Plan struct {
-	Before, After, Newlines int
+	Before, BeforeNewlines int
+	After, Newlines        int
 	// RequiredByte is mandatory ASCII punctuation absent from the keywords.
 	// Zero means no additional literal requirement was proven.
 	RequiredByte byte
+	// RequiredExact holds mandatory exact-case ASCII literals of at least 2 bytes
+	// not guaranteed by every keyword.
+	RequiredExact []string
+	// RequiredFolded holds mandatory lowercase ASCII literals of at least 2 bytes
+	// (case-insensitive) not guaranteed by every keyword.
+	RequiredFolded []string
 }
 
 // Compile returns nil when narrowing could omit a match. Keywords remain an
@@ -38,20 +47,59 @@ func Compile(re *syntax.Regexp, keywords []string) *Plan {
 	}
 	plan := analyze(re, keywords)
 	if plan != nil {
-		required := mandatoryPunctuation(re)
-		for _, keyword := range keywords {
-			for i := range keyword {
-				required[keyword[i]] = false
-			}
-		}
-		for b, needed := range required {
-			if needed {
-				plan.RequiredByte = byte(b)
-				break
-			}
-		}
+		PopulateRequirements(plan, re, keywords)
 	}
 	return plan
+}
+
+// PopulateRequirements attaches proven mandatory punctuation and literal
+// requirements from re that are not already guaranteed by every keyword.
+func PopulateRequirements(plan *Plan, re *syntax.Regexp, keywords []string) {
+	required := mandatoryPunctuation(re)
+	for _, keyword := range keywords {
+		for i := range keyword {
+			required[keyword[i]] = false
+		}
+	}
+	for b, needed := range required {
+		if needed {
+			plan.RequiredByte = byte(b)
+			break
+		}
+	}
+	plan.RequiredExact, plan.RequiredFolded = RequiredLiterals(re, keywords)
+}
+
+// MeasurePlan builds a window plan from the regex syntax preceding and
+// following a matched anchor element. Returns nil when either side has neither
+// a finite byte bound nor a finite newline bound.
+func MeasurePlan(before, after []*syntax.Regexp) *Plan {
+	var bw, aw width
+	for _, sub := range before {
+		w := measure(sub)
+		bw.bytes = add(bw.bytes, w.bytes)
+		bw.lines = add(bw.lines, w.lines)
+	}
+	if bw.bytes < 0 && bw.lines < 0 {
+		return nil
+	}
+	for _, sub := range after {
+		w := measure(sub)
+		aw.bytes = add(aw.bytes, w.bytes)
+		aw.lines = add(aw.lines, w.lines)
+	}
+	if aw.bytes < 0 && aw.lines < 0 {
+		return nil
+	}
+	return &Plan{
+		Before:         bw.bytes,
+		BeforeNewlines: bw.lines,
+		After:          aw.bytes,
+		Newlines:       aw.lines,
+		RequiredByte:   0,
+		RequiredExact:  nil,
+		RequiredFolded: nil,
+	}
 }
 
 func analyze(re *syntax.Regexp, keywords []string) *Plan {
@@ -62,8 +110,10 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 			for _, keyword := range keywords {
 				keyword = strings.ToLower(keyword)
 				if index := strings.Index(strings.ToLower(literal), keyword); index >= 0 {
+					head := literal[:index]
 					tail := literal[index+len(keyword):]
 					combined.Before = max(combined.Before, index*utf8.UTFMax)
+					combined.BeforeNewlines = max(combined.BeforeNewlines, strings.Count(head, "\n")+strings.Count(head, newlineWildcard))
 					combined.After = max(combined.After, len(tail)*utf8.UTFMax)
 					combined.Newlines = max(combined.Newlines, strings.Count(tail, "\n")+strings.Count(tail, newlineWildcard))
 					found = true
@@ -80,7 +130,7 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 	case syntax.OpCapture:
 		return analyze(re.Sub[0], keywords)
 	case syntax.OpConcat:
-		before := 0
+		var before width
 		for i, sub := range re.Sub {
 			end := i + 1
 			plan := analyze(sub, keywords)
@@ -95,18 +145,21 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 				plan = analyze(joined, keywords)
 			}
 			if plan != nil {
-				plan.Before = add(before, plan.Before)
+				plan.Before = add(before.bytes, plan.Before)
+				plan.BeforeNewlines = add(before.lines, plan.BeforeNewlines)
 				for _, suffix := range re.Sub[end:] {
-					width := measure(suffix)
-					plan.After = add(plan.After, width.bytes)
-					plan.Newlines = add(plan.Newlines, width.lines)
+					w := measure(suffix)
+					plan.After = add(plan.After, w.bytes)
+					plan.Newlines = add(plan.Newlines, w.lines)
 				}
-				if plan.Before >= 0 && (plan.After >= 0 || plan.Newlines >= 0) {
+				if (plan.Before >= 0 || plan.BeforeNewlines >= 0) && (plan.After >= 0 || plan.Newlines >= 0) {
 					return plan
 				}
 			}
-			before = add(before, measure(sub).bytes)
-			if before < 0 {
+			w := measure(sub)
+			before.bytes = add(before.bytes, w.bytes)
+			before.lines = add(before.lines, w.lines)
+			if before.bytes < 0 && before.lines < 0 {
 				break
 			}
 		}
@@ -118,6 +171,7 @@ func analyze(re *syntax.Regexp, keywords []string) *Plan {
 				return nil
 			}
 			combined.Before = widest(combined.Before, plan.Before)
+			combined.BeforeNewlines = widest(combined.BeforeNewlines, plan.BeforeNewlines)
 			combined.After = widest(combined.After, plan.After)
 			combined.Newlines = widest(combined.Newlines, plan.Newlines)
 		}
@@ -385,18 +439,48 @@ type Windows struct {
 	Spans []Span
 	// Cache newline searches across keywords on the same line. Without this,
 	// dense keywords in a long minified line would cause quadratic rescanning.
-	firstNewline, lastNewline int
+	firstNewline, lastNewline      int
+	prevCurrLineStart, prevLineEnd int
+	prevLineResult                 int
+	prevLineNewlines               int
+	hasPrevLine, hasNextLine       bool
+	nextLineNewlines               int
 }
 
 func (w *Windows) Add(text string, start, end int, plan *Plan) {
 	if len(w.Spans) == 1 && w.Spans[0].Start == 0 && w.Spans[0].End == len(text) {
 		return
 	}
-	start = max(0, start-plan.Before-utf8.UTFMax)
+	if plan.Before >= 0 {
+		start = max(0, start-plan.Before-utf8.UTFMax)
+	} else {
+		if !w.hasPrevLine || start < w.prevCurrLineStart || start > w.prevLineEnd || w.prevLineNewlines != plan.BeforeNewlines {
+			prev := strings.LastIndexByte(text[:start], '\n')
+			currLineStart := prev + 1
+			w.prevLineEnd = len(text)
+			if next := strings.IndexByte(text[start:], '\n'); next >= 0 {
+				w.prevLineEnd = start + next
+			}
+			lineStart := currLineStart
+			for range plan.BeforeNewlines {
+				if prev <= 0 {
+					lineStart = 0
+					break
+				}
+				prev = strings.LastIndexByte(text[:prev], '\n')
+				lineStart = prev + 1
+			}
+			w.prevCurrLineStart = currLineStart
+			w.prevLineResult = lineStart
+			w.prevLineNewlines = plan.BeforeNewlines
+			w.hasPrevLine = true
+		}
+		start = max(0, w.prevLineResult-utf8.UTFMax)
+	}
 	if plan.After >= 0 {
 		end = min(len(text), end+plan.After+utf8.UTFMax)
 	} else {
-		if end > w.firstNewline || len(w.Spans) == 0 {
+		if !w.hasNextLine || end > w.firstNewline || w.nextLineNewlines != plan.Newlines {
 			first := strings.IndexByte(text[end:], '\n')
 			w.firstNewline, w.lastNewline = len(text), len(text)
 			if first >= 0 {
@@ -411,6 +495,8 @@ func (w *Windows) Add(text string, start, end int, plan *Plan) {
 					w.lastNewline += next + 1
 				}
 			}
+			w.nextLineNewlines = plan.Newlines
+			w.hasNextLine = true
 		}
 		end = min(len(text), w.lastNewline+1+utf8.UTFMax)
 	}
@@ -439,8 +525,349 @@ func (w *Windows) Add(text string, start, end int, plan *Plan) {
 }
 
 func (w *Windows) Reset() {
-	w.Spans = w.Spans[:0]
+	if cap(w.Spans) > 64 {
+		w.Spans = nil
+	} else {
+		w.Spans = w.Spans[:0]
+	}
 	w.firstNewline, w.lastNewline = 0, 0
+	w.prevCurrLineStart, w.prevLineEnd, w.prevLineResult = 0, 0, 0
+	w.prevLineNewlines, w.nextLineNewlines = 0, 0
+	w.hasPrevLine, w.hasNextLine = false, false
+}
+
+// RequiredLiterals returns mandatory exact-case and case-folded ASCII literals
+// (of at least 2 bytes) that every match of re must contain and that are not
+// already guaranteed by every keyword. Redundant substrings are pruned.
+func RequiredLiterals(re *syntax.Regexp, keywords []string) ([]string, []string) {
+	var exact, folded []string
+	exacts, foldeds := mandatoryLiterals(re)
+	lowerKeywords := make([]string, len(keywords))
+	for i, k := range keywords {
+		lowerKeywords[i] = strings.ToLower(k)
+	}
+	covered := func(lit string) bool {
+		if len(lowerKeywords) == 0 {
+			return false
+		}
+		low := strings.ToLower(lit)
+		for _, kw := range lowerKeywords {
+			if !strings.Contains(kw, low) {
+				return false
+			}
+		}
+		return true
+	}
+	var candExact []string
+	for _, lit := range exacts {
+		if len(lit) < 2 {
+			continue
+		}
+		// Case-insensitive keywords only guarantee punctuation-only exact literals.
+		hasAlpha := false
+		for i := range len(lit) {
+			b := lit[i]
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+				hasAlpha = true
+				break
+			}
+		}
+		if !hasAlpha && covered(lit) {
+			continue
+		}
+		if !slices.Contains(candExact, lit) {
+			candExact = append(candExact, lit)
+		}
+	}
+	// Prune exact literals that are substrings of another exact literal.
+	for i, lit := range candExact {
+		redundant := false
+		for j, other := range candExact {
+			if i != j && len(other) >= len(lit) && strings.Contains(other, lit) {
+				redundant = true
+				break
+			}
+		}
+		if !redundant {
+			exact = append(exact, lit)
+		}
+	}
+	// Prefer longest literals first so the most selective check runs first.
+	slices.SortFunc(exact, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+
+	var candFolded []string
+	for _, lit := range foldeds {
+		if len(lit) < 2 || covered(lit) {
+			continue
+		}
+		coveredByExact := false
+		for _, ex := range exact {
+			if strings.Contains(strings.ToLower(ex), lit) {
+				coveredByExact = true
+				break
+			}
+		}
+		if coveredByExact || slices.Contains(candFolded, lit) {
+			continue
+		}
+		candFolded = append(candFolded, lit)
+	}
+	for i, lit := range candFolded {
+		redundant := false
+		for j, other := range candFolded {
+			if i != j && len(other) >= len(lit) && strings.Contains(other, lit) {
+				redundant = true
+				break
+			}
+		}
+		if !redundant {
+			folded = append(folded, lit)
+		}
+	}
+	slices.SortFunc(folded, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return exact, folded
+}
+
+// mandatoryLiterals collects ASCII literal substrings required by every match
+// of re, distinguishing exact-case literals (no FoldCase or punctuation-only)
+// from case-insensitive literals.
+func mandatoryLiterals(re *syntax.Regexp) ([]string, []string) {
+	var exact, folded []string
+	switch re.Op {
+	case syntax.OpLiteral:
+		if len(re.Rune) < 2 {
+			return nil, nil
+		}
+		isExact := re.Flags&syntax.FoldCase == 0
+		buf := make([]byte, 0, len(re.Rune))
+		low := make([]byte, 0, len(re.Rune))
+		hasAlpha := false
+		for _, r := range re.Rune {
+			if r >= utf8.RuneSelf {
+				return nil, nil
+			}
+			b := byte(r)
+			buf = append(buf, b)
+			if b >= 'A' && b <= 'Z' {
+				hasAlpha = true
+				low = append(low, b+('a'-'A'))
+			} else {
+				if b >= 'a' && b <= 'z' {
+					hasAlpha = true
+				}
+				low = append(low, b)
+			}
+		}
+		if isExact || !hasAlpha {
+			return []string{string(buf)}, nil
+		}
+		return nil, []string{string(low)}
+	case syntax.OpCapture, syntax.OpPlus:
+		return mandatoryLiterals(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min > 0 {
+			return mandatoryLiterals(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			e, f := mandatoryLiterals(sub)
+			exact = append(exact, e...)
+			folded = append(folded, f...)
+		}
+		return exact, folded
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return nil, nil
+		}
+		exact, folded = mandatoryLiterals(re.Sub[0])
+		if len(exact) == 0 && len(folded) == 0 {
+			return nil, nil
+		}
+		for _, sub := range re.Sub[1:] {
+			e, f := mandatoryLiterals(sub)
+			exact = intersectStrings(exact, e)
+			folded = intersectStrings(folded, f)
+			if len(exact) == 0 && len(folded) == 0 {
+				return nil, nil
+			}
+		}
+		return exact, folded
+	}
+	return nil, nil
+}
+
+func intersectStrings(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	var out []string
+	for _, x := range a {
+		if slices.Contains(b, x) && !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// RequiredExactLiteral returns the longest mandatory exact-case ASCII literal
+// of at least 2 bytes in re, along with the syntax preceding and following it
+// when it appears in a top-level concatenation.
+func RequiredExactLiteral(re *syntax.Regexp) (string, []*syntax.Regexp, []*syntax.Regexp) {
+	var lit string
+	var before, after []*syntax.Regexp
+	re = stripCap(re)
+	if re.Op != syntax.OpConcat {
+		return "", nil, nil
+	}
+	for i, sub := range re.Sub {
+		s := stripCap(sub)
+		if s.Op == syntax.OpLiteral && len(s.Rune) >= 2 {
+			if l, ok := exactASCIILiteral(s); ok && len(l) > len(lit) {
+				lit = l
+				before = re.Sub[:i]
+				after = re.Sub[i+1:]
+			}
+			continue
+		}
+		// Also descend one level into a captured concatenation (e.g. ([A-Za-z0-9+/]{86}==)).
+		if s.Op == syntax.OpConcat {
+			for j, inner := range s.Sub {
+				in := stripCap(inner)
+				if in.Op == syntax.OpLiteral && len(in.Rune) >= 2 {
+					if l, ok := exactASCIILiteral(in); ok && len(l) > len(lit) {
+						lit = l
+						before = append(slices.Clone(re.Sub[:i]), s.Sub[:j]...)
+						after = append(slices.Clone(s.Sub[j+1:]), re.Sub[i+1:]...)
+					}
+				}
+			}
+		}
+	}
+	return lit, before, after
+}
+
+func stripCap(re *syntax.Regexp) *syntax.Regexp {
+	for re.Op == syntax.OpCapture {
+		re = re.Sub[0]
+	}
+	return re
+}
+
+func exactASCIILiteral(re *syntax.Regexp) (string, bool) {
+	isExact := re.Flags&syntax.FoldCase == 0
+	buf := make([]byte, 0, len(re.Rune))
+	hasAlpha := false
+	for _, r := range re.Rune {
+		if r >= utf8.RuneSelf {
+			return "", false
+		}
+		b := byte(r)
+		if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+			hasAlpha = true
+		}
+		buf = append(buf, b)
+	}
+	if !isExact && hasAlpha {
+		return "", false
+	}
+	return string(buf), true
+}
+
+// ContainsFoldASCII reports whether text contains lowerLit (an all-lowercase
+// ASCII literal of length >= 1), treating ASCII case as equivalent and
+// conservatively returning true if lowerLit can fold to a present Unicode rune.
+func ContainsFoldASCII(text, lowerLit string) bool {
+	m := len(lowerLit)
+	if m == 0 {
+		return true
+	}
+	if len(text) < m {
+		return false
+	}
+	hasSOrK := false
+	anchorIdx := -1
+	for i := range m {
+		b := lowerLit[i]
+		if b == 's' || b == 'k' {
+			hasSOrK = true
+		}
+		if anchorIdx < 0 && !(b >= 'a' && b <= 'z') {
+			anchorIdx = i
+		}
+	}
+	if anchorIdx >= 0 {
+		// Jump directly to the exact non-letter byte via SIMD IndexByte.
+		anchor := lowerLit[anchorIdx]
+		tailLen := m - 1 - anchorIdx
+		for i := 0; i < len(text); {
+			j := strings.IndexByte(text[i:], anchor)
+			if j < 0 {
+				return false
+			}
+			pos := i + j
+			if pos >= anchorIdx && pos+tailLen < len(text) &&
+				equalFoldASCII(text[pos-anchorIdx:pos], lowerLit[:anchorIdx]) &&
+				equalFoldASCII(text[pos+1:pos+1+tailLen], lowerLit[anchorIdx+1:]) {
+				return true
+			}
+			if hasSOrK {
+				// '\u017f' (2B) and '\u212a' (3B) expand each rune to at most 3 bytes.
+				lo := max(0, pos-3*anchorIdx)
+				hi := min(len(text), pos+1+3*tailLen)
+				for k := lo; k < hi; k++ {
+					if text[k] >= utf8.RuneSelf {
+						return true
+					}
+				}
+			}
+			i = pos + 1
+		}
+		return false
+	}
+	// All bytes of lowerLit are lowercase ASCII letters ('a'..'z').
+	c0 := lowerLit[0]
+	limit := len(text) - m
+	for i := 0; i <= limit; i++ {
+		b := text[i]
+		if (b | 0x20) == c0 {
+			if equalFoldASCII(text[i+1:i+m], lowerLit[1:]) {
+				return true
+			}
+		} else if hasSOrK && b >= utf8.RuneSelf {
+			return true
+		}
+	}
+	if hasSOrK {
+		for i := limit + 1; i < len(text); i++ {
+			if text[i] >= utf8.RuneSelf {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func equalFoldASCII(s, lower string) bool {
+	for i := 0; i < len(lower); i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if b != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // mandatoryPunctuation intersects alternatives and ignores optional syntax.

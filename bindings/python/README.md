@@ -21,8 +21,6 @@ You can install either component individually.
 pip install betterleaks
 ```
 
-Use `pip install --pre betterleaks` to include release candidates when pip chooses a version.
-
 ### Platform Support
 
 | Platform | Architecture | CLI (`betterleaks`) | Python API (`scan_string` / `scan_file`) |
@@ -46,6 +44,12 @@ pip install ./bindings/python/cli ./bindings/python/sdk ./bindings/python
 For a Windows checkout install, use `pip install ./bindings/python/cli ./bindings/python`.
 
 ## Python Quickstart
+
+Use `scan_git_diff` for added lines, `scan_git` for local history,
+`scan_directory` for a tree and `scan_container` for images. Use
+`redact_string` or `create_redactor` to redact complete messages.
+The [SDK guide](https://github.com/betterleaks/betterleaks/blob/main/bindings/python/sdk/README.md)
+covers options, cancellation and incremental delivery.
 
 The native SDK runs on the macOS and Linux targets listed above. Its scan methods return Python dataclasses (`Finding`, `Match`, `Location`) with full type annotations across `scan_string`, `scan_file`, and `Scanner`.
 

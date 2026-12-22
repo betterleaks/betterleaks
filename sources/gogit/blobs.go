@@ -47,7 +47,7 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 		}
 		obj, err := store.EncodedObject(gitobj.AnyObject, id)
 		if isLimit(err) {
-			s.skip(err, "object %s", id)
+			s.skip(ctx, err, "object %s", id)
 			return nil
 		}
 		if err != nil {
@@ -56,12 +56,16 @@ func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yie
 		if obj.Type() != gitobj.BlobObject {
 			return nil
 		}
+		if err := s.checkBlobSize(id, obj.Size()); err != nil {
+			s.skip(ctx, err, "object %s", id)
+			return nil
+		}
 		reader, err := obj.Reader()
 		if err != nil {
 			return err
 		}
 		// A blob has no intrinsic filename. Archive detection uses magic bytes.
-		file := &filesystem.File{Path: "", Symlink: "", DetectArchive: true, StrictArchives: false, Content: reader, Attributes: attrs, MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger}
+		file := &filesystem.File{Path: "", Symlink: "", DetectArchive: true, StrictArchives: false, BuiltinArchiveFormats: s.BuiltinArchiveFormats, Content: reader, Attributes: attrs, MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger}
 		err = file.Fragments(ctx, yield)
 		closeErr := reader.Close()
 		return errors.Join(err, closeErr)
@@ -114,7 +118,7 @@ func reachableObjects(ctx context.Context, r *repository, ids []gitobj.Hash) ([]
 	add := func(id gitobj.Hash, kind gitobj.ObjectType) error {
 		i, found := slices.BinarySearchFunc(ids, id, func(a, b gitobj.Hash) int { return a.Compare(b.Bytes()) })
 		if !found {
-			return fmt.Errorf("reachable object %s is missing from object inventory", id)
+			return fmt.Errorf("reachable object %s is missing from object inventory: %w", id, missingObjectError{})
 		}
 		if reached[i] != 0 {
 			return nil

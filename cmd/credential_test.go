@@ -72,7 +72,7 @@ func TestCredentialCommandUsageErrorsDoNotEchoSecrets(t *testing.T) {
 				var exitCode int
 				root.runtime.exit = func(code int) { exitCode = code }
 				require.NoError(t, runCLIWithErrorHandling(args, root.runtime))
-				assert.Equal(t, parseErr.ExitCode(), exitCode)
+				assert.Equal(t, exitCodeError, exitCode)
 				assert.Contains(t, stdout.String(), "Usage: betterleaks "+command)
 				assert.Contains(t, stderr.String(), test.want)
 				assert.NotContains(t, stdout.String()+stderr.String(), "sensitive-token")
@@ -702,6 +702,7 @@ revoke = '''{"result": "revoked"}'''
 
 func TestReadCredentialInputLimitsStdin(t *testing.T) {
 	_, err := readCredentialInput(
+		t.Context(),
 		strings.NewReader(strings.Repeat("x", maxCredentialInputBytes+1)),
 		&CredentialFlags{},
 	)

@@ -414,9 +414,17 @@ func (s *Source) scanRepo(ctx context.Context, client *github.Client, repo *gith
 	repoAttrs := s.repoAttributes(repo, "")
 
 	if s.Prefilter != nil && s.Prefilter(s.repoAttributes(repo, ResourceRepo)) {
+		sources.AddMetadataCount(ctx, "github.repos_skipped", 1)
 		logger.Debug("skipping repository based on prefilter")
 		return nil
 	}
+	sources.AddMetadataCount(ctx, "github.repos_scanned", 1)
+	repoFailed := false
+	defer func() {
+		if repoFailed {
+			sources.AddMetadataCount(ctx, "github.repos_failed", 1)
+		}
+	}()
 
 	ghYield := s.wrapYieldWithAttrs(repoAttrs, yield)
 
@@ -425,6 +433,9 @@ func (s *Source) scanRepo(ctx context.Context, client *github.Client, repo *gith
 	run := func(label string, fn func() error) error {
 		logger.Info("scanning", "resource", label)
 		if err := fn(); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				repoFailed = true
+			}
 			logger.Error("scan failed", "error", err, "resource", label)
 			return err
 		}

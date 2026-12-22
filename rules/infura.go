@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "infura-api-key",
 	Confidence:  "medium",
 	Description: "Detected an Infura API key, which may allow access to Infura RPC services and consume project quota.",
-	Regex:       rulebuilder.Assignment([]string{"infura"}, `[0-9a-fA-F]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"infura"}, `[0-9a-fA-F]{32}`),
 	Keywords:    []string{"infura"},
 	ValidateExpr: `let r = http.get("https://mainnet.infura.io/v3/" + finding["secret"], {});
 (r.status in [200]) ? {"result": "valid"} :

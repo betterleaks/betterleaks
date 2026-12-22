@@ -25,7 +25,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "linkedin-client-secret",
 	Confidence:  "medium",
 	Description: "Discovered a LinkedIn Client secret, potentially compromising LinkedIn application integrations and user data.",
-	Regex:       rulebuilder.Assignment([]string{"linked[_-]?in"}, `(?i)[a-z0-9]{16}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"linked[_-]?in"}, `(?i)[a-z0-9]{16}`),
 	Keywords: []string{
 		"linkedin",
 		"linked_in",

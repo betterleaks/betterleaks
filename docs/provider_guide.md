@@ -1,7 +1,7 @@
 # Design API keys for secret scanning
 
 Design for detection before issuing credentials. A recognizable format and a
-published rule help customers find exposed keys; validation and revocation help
+published rule help customers find exposed keys. Validation and revocation help
 them confirm and contain the exposure.
 
 This guide is for providers designing credentials and adding support to
@@ -12,7 +12,8 @@ for the rule authoring workflow.
 ## Use a distinctive prefix
 
 A unique, greppable prefix identifies the issuer and reduces false positives.
-Include the credential type, with version and environment markers where useful:
+Include the credential type, with version and environment markers where useful.
+For example, a provider could issue these three types of key.
 
 ```text
 acmecloud_pat_v1_live_<64 lowercase hexadecimal characters>
@@ -26,10 +27,10 @@ are still secrets. See [GitHub's partner guidance](https://docs.github.com/en/co
 
 ## Preserve randomness
 
-For a new opaque bearer key, start with **32 cryptographically random bytes**:
-64 hexadecimal characters or 43 unpadded base64url characters. Add the prefix
-without shortening the random body. Fixed prefixes, timestamps, and checksums
-add no independent randomness. [OWASP entropy guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#session-id-entropy).
+For a new opaque bearer key, we recommend **32 cryptographically random bytes**.
+That gives you 64 hexadecimal characters or 43 unpadded base64url characters.
+Add the prefix without shortening the random body. Fixed prefixes, timestamps,
+and checksums add no independent randomness. See [OWASP's explanation of entropy](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#session-id-entropy).
 
 Document the alphabet, case, length, encoding, padding, and supported versions.
 Avoid personal data in the token. Use synthetic, never-issued values in rule
@@ -39,24 +40,25 @@ tests.
 
 A public checksum lets scanners reject malformed candidates without an API call.
 It adds no secret entropy and does not prove issuance or liveness.
-[GitHub's token design](https://github.blog/engineering/behind-githubs-new-authentication-token-formats/)
+[GitHub's token design](https://github.blog/engineering/platform-security/behind-githubs-new-authentication-token-formats/)
 uses this approach with CRC32.
 
-One option using an existing binding is a truncated SHA-256 checksum:
+The example below uses a truncated SHA-256 checksum that Betterleaks can verify
+with its built-in `crypto.sha256` function.
 
 1. Generate 32 random bytes and encode them as 64 lowercase hex characters.
 2. Prepend `acmecloud_pat_v1_live_` to form the body.
 3. Hash the exact UTF-8 body, without a newline. Append `_` and the first eight
    characters of the lowercase hex digest.
 
-Publish the algorithm and test vectors. This synthetic token is one such vector:
+Publish the algorithm and test vectors. This synthetic token is one such vector.
 
 ```text
 acmecloud_pat_v1_live_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f_8e7ad039
 ```
 
-The rule's [Expr filter](config.md#filtering) discards checksum mismatches
-(`true` means discard):
+The rule's [Expr filter](config.md#filtering) returns `true` to discard a token
+when the checksum doesn't match.
 
 ```toml
 [[rules]]
@@ -73,34 +75,49 @@ crypto.sha256(token[:len(token)-9])[:8] != token[len(token)-8:]
 ## Provide a validation API
 
 Validation tells responders whether an exposed key still works. Offer a
-read-only HTTPS endpoint authenticated by the credential, without requiring
-unrelated product permissions: restricted keys can still be valid.
+read-only HTTPS endpoint authenticated by the credential. A valid key with
+limited permissions should be able to check its own status.
 
 Document responses for active, invalid, expired, and revoked keys, plus rate
 limits and temporary failures. OAuth services can use
 [RFC 7662 introspection](https://www.rfc-editor.org/rfc/rfc7662.html#section-2),
 with its authorization requirements.
 
-For this fictional API, `GET /tokens/self` returns `200 {"active": true}` for an
-active key and `401 {"error": "invalid_token"}` for an invalid key. Add this
-`validate` field to the same rule:
+For this fictional API, `GET /tokens/self` returns HTTP 200 with
+`{"active": true, "owner": "demo", "scopes": ["read"]}` for an active key
+and HTTP 401 with `{"error": "invalid_token"}` for an invalid key. Add
+`validate` and `analyze` to the same rule.
 
 ```toml
 validate = '''
 let r = http.get("https://api.acmecloud.example/tokens/self", {
   "Authorization": "Bearer " + finding["secret"]
 });
-r.status == 200 && type(r.json) == "map" && r.json?.active == true ? {"result": "valid"}
-  : r.status == 401 && type(r.json) == "map" && r.json?.error == "invalid_token" ? {"result": "invalid"}
-  : validate.unknown(r)
+r.status == 200 && type(r.json) == "map" && r.json?.active == true ? {
+  "result": "valid",
+  "analysis": {"owner": r.json?.owner ?? "", "scopes": r.json?.scopes ?? []}
+} : r.status == 401 && type(r.json) == "map" && r.json?.error == "invalid_token" ? {
+  "result": "invalid"
+} : validate.unknown(r)
+'''
+
+analyze = '''
+let scopes = validation.analysis.scopes;
+{
+  "identity": {"username": validation.analysis.owner},
+  "capabilities": analysis.capabilities({
+    "read": "read" in scopes,
+    "write": "write" in scopes
+  })
+}
 '''
 ```
 
 An HTTP 200 alone is insufficient. Return `unknown` for ambiguous responses,
-including permission failures. Identity, expiry, and scopes help responders
-assess impact; [analysis expressions](config.md#validation-and-credential-analysis)
-can reuse this evidence through `validation.analysis`. Keep secrets out of
-response metadata and logs.
+including permission failures. The [analysis expression](config.md#validation-and-credential-analysis)
+reuses the owner and scopes from `validation.analysis` without a second
+request. Map only grants the provider confirms. Keep secrets out of metadata
+and logs.
 
 ## Make revocation observable
 
@@ -109,7 +126,7 @@ whole account. Support individual credentials, document authorization and repeat
 requests, and distinguish completed invalidation from queued work.
 
 Here, `DELETE /tokens/self` authenticates with the key and returns `204` only once
-it is unusable. Add this `revoke` field to the same rule:
+it is unusable. Add this `revoke` field to the same rule.
 
 ```toml
 revoke = '''
@@ -124,9 +141,30 @@ Document propagation delays and effects on related keys. OAuth revocation follow
 [RFC 7009](https://www.rfc-editor.org/rfc/rfc7009.html#section-2), where HTTP 200
 also covers an already-invalid token. Support expiry and rotation alongside
 revocation. Betterleaks runs revocation only through the explicit `revoke`
-command; see the [revocation contract](config.md#explicit-credential-revocation).
+command. See the [revocation contract](config.md#explicit-credential-revocation).
 
 ## Add and test your rule
+
+To test detection locally, save the TOML blocks above in order as
+`acmecloud.toml` and append these fixtures. The second token differs only
+in the final checksum digit.
+
+```toml
+[[rules.tests]]
+name = "published test vector"
+input = "acmecloud_pat_v1_live_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f_8e7ad039"
+expect = [{ secret = "acmecloud_pat_v1_live_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f_8e7ad039" }]
+
+[[rules.tests]]
+name = "checksum mismatch"
+input = "acmecloud_pat_v1_live_000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f_8e7ad030"
+expect = []
+```
+
+Run `betterleaks config check acmecloud.toml`. It should report two passing
+tests. The check compiles all provider expressions without making requests.
+
+### Contribute the rule to Betterleaks
 
 From the Betterleaks repository root, run `make newrule NAME=acmecloud`, or edit
 the provider's existing file in [`rules/`](../rules). Replace the starter fields
@@ -134,38 +172,44 @@ with your format and expressions. The TOML `filter`, `validate`, `analyze`, and
 `revoke` fields correspond to `FilterExpr`, `ValidateExpr`, `AnalyzeExpr`, and
 `RevokeExpr` on the Go `config.Rule`.
 
-Add synthetic detection fixtures covering checksum mismatches, boundaries, and
-incorrect lengths. Rules register with `rulebuilder.Add`; there is no provider
-list to update. Run the focused tests, then regenerate the default configuration:
+Use `rulebuilder.Match` and `rulebuilder.NoMatch` to port the fixtures to the
+Go rule's `Tests` field. Add cases for boundaries and incorrect lengths.
+Rules register with `rulebuilder.Add`. Run the focused tests, then regenerate
+the default configuration.
 
 ```sh
 go test ./rules -run TestRules/acmecloud
 make config
-betterleaks config check config/betterleaks.toml
+go run . config check config/betterleaks.toml
 ```
 
 The Go commands require Go 1.26+. `make config` runs the rule tests and regenerates
-`config/betterleaks.toml`. `config check` runs detection fixtures and compiles all
-expressions, including validation and revocation, without executing provider
-requests. See the [contribution guide](../.github/CONTRIBUTING.md#adding-new-betterleaks-rules)
+`config/betterleaks.toml`. Fixtures stay in the Go sources, so `config check`
+on the generated file checks compilation and reports zero rule tests.
+See the [contribution guide](../.github/CONTRIBUTING.md#adding-new-betterleaks-rules)
 for the full workflow.
 
-Test API behavior separately with Betterleaks v2 and a disposable sandbox key.
-After replacing the fictional endpoints, use the same key for this lifecycle:
+### Verify the provider contract
+
+Use a mock HTTP transport to test provider responses, request methods, paths,
+and counts. For an end-to-end check, replace the fictional URLs with your
+sandbox endpoints and use a disposable key. The `revoke` command immediately
+requests invalidation.
 
 ```sh
 printf '%s\n' "$ACME_TEST_TOKEN" |
-  betterleaks validate -c config/betterleaks.toml --rule acmecloud-api-key --simple
+  betterleaks analyze -c config/betterleaks.toml --rule acmecloud-api-key --jsonl
 printf '%s\n' "$ACME_TEST_TOKEN" |
-  betterleaks revoke -c config/betterleaks.toml --rule acmecloud-api-key --simple
+  betterleaks revoke -c config/betterleaks.toml --rule acmecloud-api-key --simple --no-color
 printf '%s\n' "$ACME_TEST_TOKEN" |
-  betterleaks validate -c config/betterleaks.toml --rule acmecloud-api-key --simple
+  betterleaks validate -c config/betterleaks.toml --rule acmecloud-api-key --simple --no-color
 ```
 
-Expect `VALID`, `REVOKED`, then `INVALID` for this API contract. In vendor CI,
-assert the reported status (`--jsonl` provides structured output); a successful
-command exit alone does not establish validity. Also test restricted and expired
-keys, malformed responses, rate limits, and queued revocations.
+With the sample responses above, the first command reports `analysis.status`
+of `valid`, username `demo`, capability `read`, and severity `medium`. The
+next two commands print `REVOKED` and `INVALID`. In CI, assert the reported
+status. A successful exit alone cannot establish validity. Also test restricted
+and expired keys, malformed responses, rate limits, and queued revocations.
 
 Submit the rule, synthetic fixtures, generated configuration, and API
 documentation in a PR. Keep working keys out of fixtures and preserve older

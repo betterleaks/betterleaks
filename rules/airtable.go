@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Uncovered a possible Airtable API Key, potentially compromising database access and leading to data leakage or alteration.",
 	ID:          "airtable-api-key",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"airtable"}, `(?i)[a-z0-9]{17}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"airtable"}, `(?i)[a-z0-9]{17}`),
 	Keywords:    []string{"airtable"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{
@@ -64,7 +64,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description:  "Detected an Airtable OAuth token, which may allow unauthorized access to Airtable resources granted to an OAuth integration.",
 	ID:           "airtable-oauth-token",
 	Confidence:   "high",
-	Regex:        rulebuilder.Assignment([]string{"airtable"}, `(?i)[A-Z0-9]+\.v1\.[A-Z0-9_-]+\.[a-f0-9]+`),
+	Regex:        rulebuilder.ProviderAssignment([]string{"airtable"}, `(?i)[A-Z0-9]+\.v1\.[A-Z0-9_-]+\.[a-f0-9]+`),
 	Keywords:     []string{"airtable"},
 	ValidateExpr: airtableValidateExpr,
 	AnalyzeExpr:  airtableAnalyzeExpr,

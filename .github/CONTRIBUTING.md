@@ -12,21 +12,31 @@ link your PR to an issue.
 
 ### Pull Requests
 
-Fill out the template as best you can. Make sure your tests pass. If you see a
-PR that isn't one you opened and want it introduced in the next release,
-give it a :thumbsup: on the PR description.
+Make sure your tests pass. Run benchmarks if it's touching any critical scanning.
+New rules better not be shit
 
 ### Code organization
 
-- **Keep a struct definition and all of its methods in the same file.** This
-  includes exported and unexported methods. Add new methods to that file.
-- Keep supporting helpers alongside the code they serve. Do not create a file
-  for each feature, operation, or small addition. File length alone is not a
-  reason to split a struct's implementation.
+Organize Go packages around cohesive files rather than one file per feature,
+PR, or small helper.
+
+- **Default to keeping a struct, its methods, and its supporting helpers in the
+  same file.** This includes exported and unexported methods, especially on
+  public SDK types. Use `analyze/analyzer.go` as the model: `Analyzer`, its
+  direct credential operations, streaming methods, and requirement queries all
+  live together.
+- **Do not create a new file for each feature, operation, option struct, or
+  small helper.** Add new methods and helpers alongside the code they serve.
+  File length alone is not a reason to split a file.
+- **Split files only for clear boundaries:** platform/build-tag splits (such as
+  `_unix.go` and `_windows.go`) or substantial, distinct subsystems whose
+  separation makes the package genuinely easier to navigate (such as provider
+  bindings in `internal/exprruntime` or packfile, history, and reflog handling
+  in `sources/gogit`). When a domain grows large enough for its own file,
+  prefer giving it cohesive types or functions rather than scattering methods
+  of one catch-all struct across many files.
 - Read the existing package before adding files. Follow its ownership and
   layout; do not reintroduce files that were deliberately consolidated.
-- Use `analyze/analyzer.go` as the model: `Analyzer`, its direct credential
-  operations, streaming methods, and requirement queries all live together.
 
 ### Tests
 
@@ -86,7 +96,7 @@ from them.
        Confidence:  "medium",
 
        // Regex used for detecting secrets. See below for more details
-       Regex: rulebuilder.Assignment([]string{"beamer"}, `(?i)b_[a-z0-9=_\-]{44}`),
+       Regex: rulebuilder.ProviderAssignment([]string{"beamer"}, `(?i)b_[a-z0-9=_\-]{44}`),
 
        // Lowercase keywords used for string matching on fragments (think of this as a prefilter)
        Keywords: []string{"beamer"},
@@ -100,7 +110,7 @@ from them.
    ```
 
    To help with maintenance, _most_ rules should be uniform, so build the regex
-   with one of two `rulebuilder` helpers:
+   with one of three `rulebuilder` helpers:
 
    - `Token(pattern)` for a credential distinctive enough to stand alone. It
      adds the standard token boundaries. Pulumi's API token has the prefix
@@ -110,12 +120,27 @@ from them.
      not unique enough on its own. Names are case-insensitive regex fragments
      and should match the rule's `Keywords`: both tell Betterleaks "_at least
      one of these strings must be present to be considered a leak_".
+   - `ProviderAssignment(names, pattern)` for a provider's only credential of
+     this shape. It is `Assignment` that also finds the credential in a field
+     such as `api_key` or `token` inside a call, object, or config block named
+     for the provider: `BeamerClient(api_key="b_...")`, a `beamer:` YAML block,
+     a `[beamer]` table, or `provider "beamer" {...}`. Here names must name the
+     provider, not a field. Keep `Assignment` for component rules and sibling
+     rules whose values share a shape. Most rules need no options:
+     - `WithFields("api key")` accepts only the listed fields, in provider
+       scopes and after the provider name: `PINECONE_API_KEY=...` and
+       `Pinecone(api_key="...")` match, `PINECONE_PROJECT_ID=...` does not. Write
+       field names as words separated by spaces; `"api key"` also matches
+       `apiKey`, `API_KEY`, `api-key`, and `api.key`.
+     - `WithAssignmentAliases("CO_API_KEY")` adds a direct assignment name that
+       does not contain the provider's name. It does not open a provider scope.
+       Add the alias to the rule's `Keywords` so it matches on its own.
 
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.
-   Write a raw `Regex` only when neither helper fits.
+   Write a raw `Regex` only when no helper fits.
 
-   Both helpers are tested once across common assignment syntaxes (env files,
+   The helpers are tested once across common assignment syntaxes (env files,
    JSON, YAML, source code), so a rule's tests only need to prove its format:
 
    - `Match(name, input, secret)`: `input` must produce exactly one finding,

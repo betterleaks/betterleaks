@@ -71,6 +71,8 @@ func TestGenericRulesDetectEscapedJSONSecrets(t *testing.T) {
 		`{"content":"password = undefined"}`,
 		`{"content":"password = null"}`,
 		`{"content":"password = true"}`,
+		`{"content":"password = process.env.PASSWORD"}`,
+		`{"content":"password = config.password"}`,
 		"{\"api_key\":\"aaaaaaaaaaaaaaaa\"}",
 		"{\"content\":\"{\\\"api_key\\\":\\\"YOUR_API_KEY\\\"}\"}",
 	}

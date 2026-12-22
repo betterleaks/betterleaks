@@ -53,13 +53,9 @@ func (rt *runtimeBindings) awsValidate(accessKeyID, secretAccessKey string) map[
 	return callSTSWithRuntime(rt, e, endpoint, accessKeyID, secretAccessKey)
 }
 
-// callSTS performs a SigV4-signed POST to the STS endpoint and returns a
+// callSTSWithRuntime performs a SigV4-signed POST to the STS endpoint and returns a
 // response map with {status, arn, account, userid}. The validation expression is
 // responsible for interpreting the status code and building the final result.
-func callSTS(ctx context.Context, e *Runtime, endpoint, accessKeyID, secretAccessKey string) map[string]any {
-	return callSTSWithRuntime(&runtimeBindings{ctx: ctx}, e, endpoint, accessKeyID, secretAccessKey)
-}
-
 func callSTSWithRuntime(rt *runtimeBindings, e *Runtime, endpoint, accessKeyID, secretAccessKey string) map[string]any {
 	body := stsRequestBody
 

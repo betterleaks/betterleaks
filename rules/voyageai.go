@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "voyageai-api-key",
 	Confidence:  "medium",
 	Description: "Detected a Voyage AI API key, which may expose embedding and retrieval model access to unauthorized parties.",
-	Regex:       rulebuilder.Assignment([]string{"voyage"}, `(?:pa|al)-[A-Za-z0-9_-]{43}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"voyage"}, `(?:pa|al)-[A-Za-z0-9_-]{43}`),
 	Keywords:    []string{"voyage"},
 	ValidateExpr: `let r = http.post("https://api.voyageai.com/v1/embeddings", {
     "Authorization": "Bearer " + finding["secret"],

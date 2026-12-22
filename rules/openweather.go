@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "openweather-api-key",
 	Confidence:  "medium",
 	Description: "OpenWeather API key.",
-	Regex:       rulebuilder.Assignment([]string{"openweather", "pyowm"}, `[a-z0-9]{32}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"openweather", "pyowm"}, `[a-z0-9]{32}`),
 	Keywords:    []string{"openweather", "pyowm"},
 	ValidateExpr: `let r = http.get("https://api.openweathermap.org/data/2.5/forecast?q=London&appid=" + finding["secret"], {
     "Accept": "application/json"

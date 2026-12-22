@@ -1,54 +1,62 @@
 # Betterleaks
 
-<img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
+<p align="center">
+  <img src="docs/assets/betterleaks-cube-medium.gif" alt="Rotating Betterleaks cube" width="160" height="160" />
+</p>
 
-Betterleaks is a configurable, fast, and thorough secrets scanner. It is maintained by the folks who made Gitleaks, including the original author.
-Check out this series of blog posts to learn how the detection engine works: 1. [Regex is all you need](https://lookingatcomputer.substack.com/p/regex-is-almost-all-you-need), 2. [Rare Not Random](https://lookingatcomputer.substack.com/p/rare-not-random), 3. [Express YourCELf](https://lookingatcomputer.substack.com/p/express-yourcelf-filtering-and-validating), 4. [Better generic secrets detection](https://www.aikido.dev/blog/better-generic-secrets-detection-non-secrets).
+<p align="center">
+  <a href="https://discord.gg/VMXn6hj3bT"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Join our Discord" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license" /></a>
+  <br />
+  <a href="https://x.com/lookatcomputer"><img src="https://img.shields.io/badge/%40lookatcomputer-000000?logo=x&amp;logoColor=white" alt="@lookatcomputer on X" /></a>
+</p>
 
-Development is supported by
-<a href="https://www.aikido.dev"><img src="docs/assets/aikido_log.svg" alt="Aikido Security" width="80" /></a>
+Betterleaks is a better secrets scanner. Development supported by
+<a href="https://www.aikido.dev"><img src="docs/assets/aikido_logo_simple.png" alt="Aikido" height="18" align="middle" /></a> <a href="https://www.aikido.dev">Aikido</a>.
 
-### Notable Features
 
-| Feature | Description |
-| :--- | :--- |
-| **Fast scans** | About **30× the filesystem throughput of Gitleaks** on the full benchmark directory, using scanner-reported MB/s. [See benchmarks](#benchmarks). |
-| **Secrets Validation** | Validate if a detected secret is active by making asynchronous HTTP requests directly from within the rule definition using Expr. |
-| **Secrets Analysis** | Enrich valid credentials with provider-neutral identity, account, capability, and severity information. |
-| **Secrets Revocation** | Optionally revoke secrets. |
-| **Expr-based filtering** | Write contextual rule filters that evaluate fragment (data chunks) attributes (like git author, commit message, and file path) and finding data to reduce false positives. |
-| **BPE filtering** | Filter out natural language false positives by using BPE tokenization to measure how "rare" or non-human a string is. |
-| **New Sources** | Support for sources like GitHub, GitLab, Hugging Face, S3, and more. It's easy to add new sources too!   |
-| **Container Images** | Scan all platforms, historical layers, configuration, and embedded attestations, with digest provenance and deleted/overwritten path reporting. See the [container guide](docs/scanning.md#container). |
-| **Portability** | Runs on any modern OS/Arch. The small binary can be integrated in any system. |
+```bash
+~ betterleaks fs ohmygodddddd.txt -a
 
-### Benchmarks
+┌─posthog-personal-api-key──○
+│
+│ 1 │ phx_Pu3fGbTlyxJXfQGHEZ9xi4yUFAc5EVYu7K2wC6RzKoMRBbKz
+│   │ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+│
+│   path ............ ohmygodddddd.txt
+│   confidence ...... HIGH
+│ attributes:
+│   resource ...... fs.content
+│ analysis:
+│   capabilities ....................... read, write
+│   identity.id ........................ 881540
+│   metadata.expires_at ................ "2026-12-03T22:46:33.793000Z"
+│   metadata.key_id .................... "BrfT2yY5Gv9U4evUb7mNUamaXwKYv8qgNzpyvHXW"
+│   metadata.region .................... "us"
+│   metadata.scoped_organizations ...... [01a1f0af-4ab3-0001-1e90-750e0d8627c7]
+│   metadata.scopes .................... [canvas:read, notebook:write]
+│   severity ........................... HIGH
+│   status ............................. VALID
+└○
 
-The charts compare Gitleaks v8.30.1 with five Betterleaks releases on an Apple M5 using RE2. The v2 measurements use Betterleaks v2.0.0-rc.16 (`feb20f2a`).
+~ betterleaks revoke --rule posthog-personal-api-key phx_Pu3fGbTlyxJXfQGHEZ9xi4yUFAc5EVYu7K2wC6RzKoMRBbKz
 
-![Filesystem throughput by release. Betterleaks v2 reached 1,460.26 MB/s on the GitLab checkout and 1,158.00 MB/s on the full benchmark directory.](docs/assets/fs-throughput-v2-milestones.svg)
+REVOKED
+```
 
-![Git history scan time by release. Gitleaks took 315.94 seconds on GitLab and 14.42 seconds on Rails. Betterleaks v2 took 41.42 and 2.38 seconds, respectively.](docs/assets/git-scan-time-v2-milestones.svg)
+> [!NOTE]
+> Learn how to [run scans](docs/scanning.md), [write rules](docs/config.md), [migrate to v2](docs/v2_migration.md), or [design API keys that scanners can detect](docs/provider_guide.md).
 
 ### Installation
 
-The `main` branch is for v2 development. V1 maintenance and documentation live on the [`v1.x` branch](https://github.com/betterleaks/betterleaks/tree/v1.x).
-
-Upgrading from v1? See the [v2 migration guide](docs/v2_migration.md) for CLI, config, report, and SDK changes.
-
-Until the first stable v2 release, package managers and the Docker `latest` tag
-may still provide v1. Use the migration guide's [release candidate instructions](docs/v2_migration.md#trying-the-release-candidate)
-to try v2 before then.
-
-```
-# Package managers
+```bash
+# Package managers (choose one)
 brew install betterleaks
 brew install --cask betterleaks/tap/betterleaks
+pip install betterleaks-cli
+mise use betterleaks@latest
 
-# Fedora Linux
-sudo dnf install betterleaks
-
-# Containers (stable v2)
+# Containers
 docker pull ghcr.io/betterleaks/betterleaks:v2
 
 # Go
@@ -60,127 +68,36 @@ cd betterleaks
 make build
 ```
 
-Stable v2 releases update the tap's `betterleaks` cask and Docker `:v2` and
-`:latest` tags. Homebrew core updates separately. To keep v1 installed alongside
-v2, use `brew install --cask betterleaks/tap/betterleaks@1` (command:
-`betterleaks-v1`) or the Docker `:v1` tag.
+
 
 ### Usage
 
-Scans detect secrets without credential provider requests by default. Use
-`-v` / `--validate` to check credentials, or `-a` / `--analyze` to also resolve
-identity and permissions. Analysis implies validation. Set `BETTERLEAKS_VALIDATE=true` or `BETTERLEAKS_ANALYZE=true` to enable these stages through the environment. Explicit flags override the corresponding variable.
 
-```
+```bash
 # Scan the filesystem
-betterleaks /path/to/target
-# Equivalent explicit command
-betterleaks filesystem /path/to/target
-# Short command alias
 betterleaks fs /path/to/target
-# Flags may also precede the command
-betterleaks --no-banner fs /path/to/target
 
-# Validate detected credentials
-betterleaks fs /path/to/target -v
 # Validate and analyze identity and permissions
 betterleaks fs /path/to/target -a
 
 # Scan a git repo
 betterleaks git /path/to/repo
 
-# Also scan merge commit patches (against the first parent)
-betterleaks git /path/to/repo --include=merges
-
-# Scan a remote PR's commits relative to its base branch
-betterleaks git https://github.com/owner/repo \
-  --clone-ref=refs/pull/123/head --revision=main..refs/pull/123/head
-
-# Automatically detect a remote repository and scan its history
-betterleaks https://github.com/betterleaks/betterleaks
-# The default command can also be named explicitly
-betterleaks auto https://github.com/betterleaks/betterleaks
-# Explicitly download and scan a web response (without crawling)
-betterleaks url https://example.com/config.txt
-
-# Scan GitHub org
-betterleaks github https://github.com/betterleaks
-# Scan GitHub user
-betterleaks github https://github.com/cooluser123456789 --include issues,prs,actions,releases,gists
-# Scan a PR's title, description, and comments
-betterleaks github https://github.com/betterleaks/betterleaks/pull/113
-
-# Scan GitLab group or project
-betterleaks gitlab https://gitlab.com/mygroup
-betterleaks gitlab https://gitlab.com/mygroup/myproject --include issues,mrs,releases,ci-jobs
-# Scan a specific GitLab merge request
-betterleaks gitlab https://gitlab.com/mygroup/myproject/-/merge_requests/42
-
-# Scan Hugging Face models, datasets, Spaces, and buckets
-betterleaks huggingface https://huggingface.co/myorg
-betterleaks hf https://huggingface.co/datasets/myorg/mydataset
-betterleaks hf --include=discussions,prs https://huggingface.co/myorg/model
-betterleaks hf hf://buckets/myorg/mybucket/path
-
-# Scan a public s3 dataset (Common Crawl).
-betterleaks s3 https://commoncrawl.s3.us-east-1.amazonaws.com/crawl-data/CC-MAIN-2018-17/segments/1524125937193.1/warc/
-# Enumerate and scan every bucket in a Cloudflare R2 account
-betterleaks s3 'https://<account-id>.r2.cloudflarestorage.com/*'
-
-# Scan a registry image: every platform, historical layer, and image metadata
-betterleaks container ghcr.io/owner/app:latest
-# Scan one platform of a public image without saved registry credentials
-betterleaks container ubuntu:24.04 --platform linux/amd64 --anonymous
-# Scan an image from the local Docker daemon, or a `docker save` archive
-betterleaks container --daemon docker myapp:latest
-betterleaks container --archive image.tar
-
-# Scan stdin
-cat some_file.txt | betterleaks stdin
-
-# Revalidate a known credential without running detection
-printf '%s\n' "$GITHUB_TOKEN" | betterleaks validate --rule github-pat
-
-# Find rule IDs that support credential analysis
-betterleaks config show ids --analysis
+# Scan a container image for secrets
+betterleaks container registry.example.com/team/api:1.2.3
 
 # Validate it and resolve identity and permissions
 printf '%s\n' "$GITHUB_TOKEN" | betterleaks analyze --rule github-pat
 
-# Print only its status (for example, VALID)
-printf '%s\n' "$GITHUB_TOKEN" | betterleaks validate --rule github-pat --simple
-```
+# Revoke a Buildkite user access token
+printf '%s\n' "$BUILDKITE_TOKEN" | betterleaks revoke --rule buildkite-user-access-token
 
-Git URL scans fetch full branch and tag history, plus notes, into a temporary
-bare repository. Use `--clone-ref` to add specific review refs or patterns, or
-`--clone-all-refs` to fetch all advertised refs. See the [Git scanning guide](docs/scanning.md#git)
-for resource selection, commit filters, and staged-change scans.
-
-Use `--hmac-key` or `BETTERLEAKS_FINGERPRINT_HMAC_KEY` for keyed match fingerprints;
-see [fingerprint privacy and key setup](docs/scanning.md#ignore-exact-secret-values).
-
-`-j` / `--jobs` controls detection concurrency only, defaulting to `4 * GOMAXPROCS`.
-Sources manage their own bounded reads and downloads.
-
-Rules may also define an optional `revoke` Expr for explicit credential revocation.
-Use `betterleaks config show ids --revocation` to find configured support and
-`betterleaks revoke --rule <id>` to execute it. Scans never run revocation.
-See the [revocation guide](docs/config.md#explicit-credential-revocation).
-
-### Redacting text
-
-`betterleaks redact [file]` reads a file or stdin (`-`) and writes sanitized
-text to stdout, replacing detected secret values with `[REDACTED]`.
-
-```sh
-betterleaks redact session.txt > safe.txt
+# Redact credentials in logs
 tail -f app.log | betterleaks redact --line-buffered
-producer | betterleaks redact --whole
 ```
 
-See the [redaction guide](docs/scanning.md#redact) for flags, streaming modes,
-and exit codes, or use the [`redact` Go package](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/redact)
-([examples/redact.go](examples/redact.go), [examples/redact_custom.go](examples/redact_custom.go)).
+**Exit codes:** `0` = clean / ok, `1` = completed scan with findings (override with `--exit-code`), `2` = error or incomplete scan. See [exit codes](docs/scanning.md#exit-codes) for details and CI examples.
+
 
 ### Go SDK
 
@@ -218,19 +135,19 @@ func main() {
 }
 ```
 
-See the [examples directory](examples/) for runnable SDK examples covering redaction, custom configuration, analysis, regex engines, and concurrent scanning.
+See the [examples directory](examples/) for runnable SDK examples covering custom configuration, analysis, regex engines, and concurrent scanning.
 
-See the [`scan` package documentation](https://pkg.go.dev/github.com/betterleaks/betterleaks/v2/scan)
-for complete default-config and custom-config examples.
-
-Experimental [C, Rust, and Node.js bindings](bindings/README.md) target macOS and
-glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper and do not need
-Go installed when using a matching prebuilt archive.
+Experimental [Python](bindings/python/README.md) and [C/Rust bindings](bindings/README.md)
+target macOS and glibc Linux on x86-64 and ARM64. Rust consumers use a safe wrapper
+and do not need Go installed when using a matching prebuilt archive.
+For the [Node.js examples](examples/README.md#python-and-nodejs), install the SDK
+from npm on glibc Linux or [build it locally on macOS](examples/README.md#nodejs-on-macos)
+while [our appeal](https://github.com/github/advisory-database/issues/12684#issue-7015597319) is pending.
 
 ### Configuration
 
 Betterleaks' strength comes from its expressive configuration. Filtering,
-validation, and analysis logic are defined as [Expr](https://expr-lang.org).
+validation, analysis, and revocation logic are defined as [Expr](https://expr-lang.org).
 `prefilter`s run before any regex matching occurs and only have access to the
 `attributes` map. `attributes` describe a resource like a git patch. Use
 `prefilter`s to quickly bail out before more expensive scanning happens.
@@ -321,6 +238,21 @@ let scopes = input["scopes"] ?? [];
   })
 }
 '''
+
+# Submit the token to GitHub when running `betterleaks revoke --rule github-pat`
+revoke = '''
+let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let r = http.post(base_url + "/credentials/revoke", {
+  "Accept": "application/vnd.github+json",
+  "Content-Type": "application/json",
+  "X-GitHub-Api-Version": "2026-03-10"
+}, toJSON({"credentials": [finding["secret"]]}));
+r.status == 202 ? {
+  "result": "unknown",
+  "reason": "GitHub accepted the revocation request; completion is unconfirmed",
+  "metadata": {"submitted": true}
+} : revoke.unknown(r)
+'''
 ```
 
 Multipart rules declare nearby component rules with `components` and read them
@@ -330,10 +262,6 @@ available through `finding["captures"]`.
 
 Refer to the default [betterleaks config](https://github.com/betterleaks/betterleaks/blob/main/config/betterleaks.toml) for examples and the [config docs](docs/config.md) for more information about the `betterleaks.toml` config. If you're using Betterleaks in production, it is recommended you maintain your own config instead of extending the upstream default config directly. This keeps your rule set stable across Betterleaks upgrades and lets you review new upstream rules before adopting them.
 
-See the [scanning guide](docs/scanning.md#ignore-exact-secret-values) for
-`.betterleaksignore`, `--ignore-file`, and `betterleaks fingerprint`.
-
-Test out your rules in the [Betterleaks Playground](https://betterleaks.com/playground)
 
 API providers can use the [provider guide](docs/provider_guide.md) to design
 detectable credentials, expose validation and revocation APIs, and contribute
@@ -350,10 +278,14 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 - [GAMSPy](https://github.com/GAMS-dev/gamspy)
 - [Kingfisher](https://github.com/mongodb/kingfisher)
 - [LeakTK](https://github.com/leaktk)
-- [MegaLinter](https://megalinter.io) - open-source linter aggregator for CI, ships Betterleaks out of the box ([Betterleaks page](https://megalinter.io/latest/descriptors/repository_betterleaks/))
+- [MegaLinter](https://megalinter.io)
 - [Moyai](https://moyai.ai/)
 - [Nhost](https://github.com/nhost/nhost)
 - [Pipeleek](https://github.com/CompassSecurity/pipeleek)
 - [Siemens](https://github.com/siemens)
 - [Veridox](https://veridox.ai)
 - [Webflow](https://github.com/webflow/ctxcop)
+
+---
+
+**Join our community** [Discord](https://discord.gg/VMXn6hj3bT) | [X.com](https://x.com/lookatcomputer)

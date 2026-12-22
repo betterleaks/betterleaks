@@ -69,8 +69,38 @@ func TestCredentialReportRedactsOverlappingSecretsAndMetadataKeys(t *testing.T) 
 	if value != "[redacted] [redacted]" {
 		t.Fatalf("sanitized metadata value = %#v", value)
 	}
-	if got.Attributes["credential-[redacted]"] != "[redacted] [redacted]" {
+	if got.Attributes["credential-abcdef"] != "[redacted] [redacted]" {
 		t.Fatalf("sanitized attributes = %#v", got.Attributes)
+	}
+}
+
+func TestCredentialReportPreservesRuleIDAndAttributeKeys(t *testing.T) {
+	got := NewCredentialReport(Finding{
+		RuleID: "generic-credential-uri",
+		Attributes: map[string]string{
+			sources.AttrResource:   sources.ResourceFileContent,
+			sources.AttrGitSHA:     "0123456789abcdef",
+			sources.AttrGitMessage: "leaked secret-value",
+		},
+		ComponentSets: []ComponentSet{{
+			Components: []ComponentFinding{{RuleID: "auth-host-component"}},
+		}},
+	}, []string{"u", "h", "secret-value"})
+
+	if got.RuleID != "generic-credential-uri" {
+		t.Fatalf("rule_id = %q", got.RuleID)
+	}
+	if got.ComponentSets[0].Components[0].RuleID != "auth-host-component" {
+		t.Fatalf("component rule_id = %q", got.ComponentSets[0].Components[0].RuleID)
+	}
+	if _, ok := got.Attributes[sources.AttrResource]; !ok {
+		t.Fatalf("missing resource attribute key: %#v", got.Attributes)
+	}
+	if _, ok := got.Attributes[sources.AttrGitSHA]; !ok {
+		t.Fatalf("missing git.sha attribute key: %#v", got.Attributes)
+	}
+	if got.Attributes[sources.AttrGitMessage] != "leaked [redacted]" {
+		t.Fatalf("git.message = %q", got.Attributes[sources.AttrGitMessage])
 	}
 }
 

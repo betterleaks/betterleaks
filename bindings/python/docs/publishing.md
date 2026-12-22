@@ -19,11 +19,11 @@ Under repository **Settings → Environments**, allow only deployments from the 
 
 [PyPI organization projects](https://docs.pypi.org/organization-accounts/actions/project-actions/) · [Trusted publishers](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) · [TestPyPI](https://packaging.python.org/en/latest/guides/using-testpypi/)
 
-## Cutting an RC or stable release
+## Publishing a stable v2 release
 
-1. Merge the packaging changes and confirm **Python distributions** passes on the intended commit. Push the normal Betterleaks release tag. For example, `v2.0.0-rc.N` maps to Python version `2.0.0rcN` (replace N with the release number).
+1. Merge the packaging changes and confirm **Python distributions** passes on the intended commit. Push a stable v2 tag. For example, `v2.0.2` produces version `2.0.2` of all three Python packages.
 2. Once **Release** succeeds, **Publish Python distributions** validates the upstream repository, run, tag, commit and ancestry on main. It verifies the signed CLI checksums and signer identity from that Release run, packages the same GoReleaser executables used by npm, and builds the SDK from the tagged commit. CI tests the native wheels on each supported platform, installs the umbrella from the wheelhouse, and checks the complete set of files.
-3. The workflow uploads the CLI, SDK and umbrella to TestPyPI in that order and smoke-tests the exact RC from the index. Review the run, the expected version and the smoke result. Approve the production deployment in GitHub Actions. It uploads the same artifact with PyPI attestations.
-4. In a fresh virtual environment, install the exact version, run `betterleaks --version`, and on a native SDK platform run `python -c "import betterleaks; print(betterleaks.scan_string('ordinary text'))"`. The CLI and package version use the Go and Python spellings of the same release.
+3. The workflow uploads the CLI, SDK and umbrella to TestPyPI in that order and smoke-tests the exact version from the index. Review the version and smoke test result before approving the production deployment in GitHub Actions. It uploads the same artifact with PyPI attestations.
+4. In a fresh virtual environment, install the exact version and confirm `betterleaks --version` matches the package version. On a native SDK platform run `python -c "import betterleaks; print(betterleaks.scan_string('ordinary text'))"`.
 
 For a partial upload use **Re-run failed jobs** on the original publishing run. Each upload compares bytes already on the index and resumes with the remaining files. A digest mismatch requires investigation. PyPI release files are immutable. If a new build is needed after a partial release, cut a fresh version. Manual dispatch on main takes the successful upstream Release run ID.

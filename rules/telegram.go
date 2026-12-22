@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Detected a Telegram Bot API Token, risking unauthorized bot operations and message interception on Telegram.",
 	ID:          "telegram-bot-api-token",
 	Confidence:  "high",
-	Regex:       rulebuilder.Assignment([]string{"telegr"}, "(?i)[0-9]{5,16}:(?-i:A)[a-z0-9_\\-]{34}"),
+	Regex:       rulebuilder.ProviderAssignment([]string{"telegr"}, "(?i)[0-9]{5,16}:(?-i:A)[a-z0-9_\\-]{34}"),
 	Keywords: []string{
 		"telegr",
 	},
