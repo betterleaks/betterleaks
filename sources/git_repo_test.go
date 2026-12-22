@@ -1211,7 +1211,9 @@ func TestGitRemoteURLDevNullFile(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = os.Remove(dir) })
 			}
-			require.NoError(t, os.WriteFile(file, nil, 0o600))
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Skipf("cannot create %s: %v", file, err)
+			}
 			t.Cleanup(func() { _ = os.Remove(file) })
 		}
 	}
