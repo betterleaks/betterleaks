@@ -345,6 +345,7 @@ func TestConfigShowIDsBuiltinRevocation(t *testing.T) {
 		"github-fine-grained-pat", "github-oauth", "github-pat", "github-refresh-token",
 		"gitlab-pat", "gitlab-pat-routable", "gitlab-pat-routable-versioned",
 		"huggingface-access-token", "huggingface-organization-api-token",
+		"posthog-personal-api-key",
 		"slack-bot-token", "slack-user-token", "twitch-api-token",
 	}
 	require.Equal(t, strings.Join(want, "\n")+"\n", stdout.String())

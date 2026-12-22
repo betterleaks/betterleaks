@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitclone"
@@ -66,8 +67,10 @@ type Source struct {
 	MaxCount int
 	// Workers defaults to GOMAXPROCS, at most 16.
 	Workers int
-	// CacheMiB defaults to 512 and limits cached materialized content bytes,
-	// excluding object overhead. Parsed trees have a separate 32 MiB budget.
+	// CacheMiB limits cached materialized content bytes, including per-entry
+	// cache metadata overhead. Zero selects a repository-aware default (24 MiB
+	// for packs <=24 MiB, 64 MiB up to 512 MiB, scaling smoothly up to 224 MiB
+	// for multi-GiB packfiles).
 	CacheMiB int
 	// DiskCacheMiB enables a private temporary cache of large reconstructed
 	// objects, for repositories with deep delta chains of large files. The file
@@ -75,7 +78,7 @@ type Source struct {
 	// os.TempDir and removed when the scan ends.
 	DiskCacheMiB int
 	// MaxBlobBytes defaults to 64 MiB. Larger blobs are skipped with a warning. It
-	// bounds diff inputs, not total working memory or the process's RSS.
+	// applies to diffs, standalone objects and notes. Reconstruction has a separate limit.
 	MaxBlobBytes int64
 	// Include and Exclude accept history, merges, objects, unreachable-objects,
 	// commit-messages, notes, tag-messages, and reflogs. Reflogs scans each entry's
@@ -91,7 +94,10 @@ type Source struct {
 	// MaxArchiveDepth controls nested archive expansion; zero disables it.
 	// The CLI uses 8 by default.
 	MaxArchiveDepth int
-	Logger          *slog.Logger
+	// BuiltinArchiveFormats enables faster probing for the formats bundled with
+	// Betterleaks. Leave it false when using additional archives.RegisterFormat matchers.
+	BuiltinArchiveFormats bool
+	Logger                *slog.Logger
 	// Platform and RemoteURL control finding links. By default they are resolved
 	// from the local repository's fetch remote without invoking Git. NoPlatform
 	// disables links; RemoteURL overrides the configured remote.
@@ -249,34 +255,50 @@ func (s *Source) Fragments(ctx context.Context, yield sources.FragmentsFunc) err
 	}
 	// One walk covers every commit resource. Reflogs, when selected, add the
 	// commits they record to it before it starts.
+	store := r.Storer.(*objectStorage)
+	if store.partialClone {
+		sources.SetMetadataFlag(ctx, "git.partial_clone")
+	}
+	if len(store.shallow) > 0 {
+		sources.SetMetadataFlag(ctx, "git.shallow")
+	}
+	wrap := func(err error) error {
+		if err != nil && store.partialClone && errors.Is(err, missingObjectError{}) {
+			return fmt.Errorf("%w: %w", ErrPartialClone, err)
+		}
+		return err
+	}
 	var walk *history
 	if sel.scope() != 0 {
 		if walk, err = resolved.history(ctx, r); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.reflogs {
-		if err := resolved.reflogs(ctx, r.Storer.(*objectStorage), walk, yield); err != nil {
-			return err
+		if err := resolved.reflogs(ctx, store, walk, yield); err != nil {
+			return wrap(err)
 		}
 	}
 	if walk != nil {
 		if err := resolved.commits(ctx, r, walk, sel, yield); err != nil {
-			return err
+			return wrap(err)
+		}
+		if sel.tags || sel.notes || sel.objects || sel.unreachable {
+			store.objects.Clear()
 		}
 	}
 	if sel.tags {
 		if err := resolved.tagMessages(ctx, r, yield); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.notes {
 		if err := resolved.notes(ctx, r, yield); err != nil {
-			return err
+			return wrap(err)
 		}
 	}
 	if sel.objects || sel.unreachable {
-		return resolved.blobs(ctx, r, !sel.objects, yield)
+		return wrap(resolved.blobs(ctx, r, !sel.objects, yield))
 	}
 	return ctx.Err()
 }
@@ -287,11 +309,11 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if workers == 0 {
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
-	maxBlob := s.MaxBlobBytes
-	if maxBlob == 0 {
-		maxBlob = defaultMaxBlobBytes
-	}
-	shared := worker{source: s, trees: &treeCache{r: r}, store: walk.store, maxBlob: maxBlob, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	var scanned atomic.Int64
+	defer func() {
+		sources.AddMetadataCount(ctx, "git.commits_scanned", scanned.Load())
+	}()
 	// The producer owns traversal; at most one queued commit per worker.
 	group, workCtx := errgroup.WithContext(ctx)
 	jobs := make(chan *gitobj.Commit, workers)
@@ -309,6 +331,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 					if err := w.commit(workCtx, commit, yield); err != nil {
 						return fmt.Errorf("commit %s: %w", commit.Hash, err)
 					}
+					scanned.Add(1)
 				}
 			}
 		})
@@ -367,19 +390,32 @@ func commitAttributes(c *gitobj.Commit) map[string]string {
 
 type worker struct {
 	source  *Source
-	trees   *treeCache
+	repo    *repository
 	store   *objectStorage
-	maxBlob int64
 	differ  lineDiffer
 	patches *patchCache
 	scope   commitResources
 	merges  bool
 }
 
+// The storage reconstruction limit also covers commits, trees and delta bases.
+// Enforce the smaller content limit wherever a blob enters the scan.
+func (s *Source) checkBlobSize(id gitobj.Hash, size int64) error {
+	limit := s.MaxBlobBytes
+	if limit == 0 {
+		limit = defaultMaxBlobBytes
+	}
+	if size > limit {
+		return limitf("blob %s size %d exceeds limit %d", id, size, limit)
+	}
+	return nil
+}
+
 // skip logs content that exceeded a limit. As sources.Source asks of skippable
 // input, it is a warning rather than a yielded error: a configured limit on one
 // large binary must not fail the scan of everything else.
-func (s *Source) skip(err error, format string, args ...any) {
+func (s *Source) skip(ctx context.Context, err error, format string, args ...any) {
+	sources.AddMetadataCount(ctx, "git.skipped_content", 1)
 	logging.OrDiscard(s.Logger).Warn("skipped Git content over a limit", "content", fmt.Sprintf(format, args...), "error", err)
 }
 
@@ -387,39 +423,50 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	attrs := commitAttributes(c)
-	if w.source.RemoteURL != "" {
-		attrs[sources.AttrGitRemoteURL] = w.source.RemoteURL
-		attrs[sources.AttrGitPlatform] = w.source.Platform.String()
+	var attrs map[string]string
+	ensureAttrs := func() map[string]string {
+		if attrs == nil {
+			attrs = commitAttributes(c)
+			if w.source.RemoteURL != "" {
+				attrs[sources.AttrGitRemoteURL] = w.source.RemoteURL
+				attrs[sources.AttrGitPlatform] = w.source.Platform.String()
+			}
+		}
+		return attrs
 	}
+	parents := w.store.parents(c)
+	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges)
 	if w.scope&scanMessages != 0 {
-		messageAttrs := maps.Clone(attrs)
+		messageAttrs := ensureAttrs()
+		if scanPatch {
+			messageAttrs = maps.Clone(messageAttrs)
+		}
 		messageAttrs[sources.AttrResource] = sources.ResourceGitCommitMessage
 		if w.source.Prefilter == nil || !w.source.Prefilter(messageAttrs) {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, Attributes: messageAttrs}, nil); err != nil {
+			if err := yield(sources.Fragment{Raw: c.Message, StartLine: 1, StartColumnOffset: 0, Attributes: messageAttrs}, nil); err != nil {
 				return err
 			}
 		}
 	}
-	parents := w.store.parents(c)
-	if w.scope&scanPatches == 0 || (len(parents) > 1 && !w.merges) {
+	if !scanPatch {
 		return nil
 	}
 	var parent gitobj.Hash
 	if len(parents) > 0 {
 		parent = parents[0]
 	}
-	changes, err := treeChanges(ctx, w.trees, c, parent)
+	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
-		w.source.skip(err, "commit %s", c.Hash)
+		w.source.skip(ctx, err, "commit %s", c.Hash)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	var baseAttrs map[string]string
 	for i, change := range changes {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -427,21 +474,20 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		if change.To.Name == "" {
 			continue
 		}
-		// Earlier paths own separate maps. The final path can take ownership
-		// of the original commit attributes.
-		fileAttrs := attrs
-		if i+1 < len(changes) {
-			fileAttrs = maps.Clone(attrs)
+		if baseAttrs == nil {
+			baseAttrs = ensureAttrs()
+			baseAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
 		}
-		fileAttrs[sources.AttrPath] = change.To.Name
-		fileAttrs[sources.AttrResource] = sources.ResourceGitPatchContent
-		fileAttrs[sources.AttrGitBlobSHA] = change.To.TreeEntry.Hash.String()
-		if w.source.Prefilter != nil && w.source.Prefilter(fileAttrs) {
+		// Mutate baseAttrs in place for prefiltering and zero-addition diffs;
+		// clone only when a fragment is actually yielded and later paths remain.
+		baseAttrs[sources.AttrPath] = change.To.Name
+		baseAttrs[sources.AttrGitBlobSHA] = change.To.TreeEntry.Hash.String()
+		if w.source.Prefilter != nil && w.source.Prefilter(baseAttrs) {
 			continue
 		}
-		err := w.change(ctx, change, fileAttrs, yield)
+		err := w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
 		if isLimit(err) {
-			w.source.skip(err, "commit %s path %q", c.Hash, change.To.Name)
+			w.source.skip(ctx, err, "commit %s path %q", c.Hash, change.To.Name)
 			continue
 		}
 		if err != nil {

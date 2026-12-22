@@ -5,16 +5,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"sync"
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/betterleaks/betterleaks/v2/analyze"
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/fingerprint"
+	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -31,6 +34,7 @@ const (
 	statusScan        = 3
 	statusLimit       = 4
 	statusInternal    = 5
+	statusCancelled   = 6
 	maxOptionsBytes   = 8 << 20
 	maxAttributeBytes = 1 << 20
 	maxInputBytes     = 64 << 20
@@ -52,61 +56,38 @@ func failure(status int32, message string) error {
 	return &apiError{status: status, err: errors.New(message)}
 }
 
-type scannerOptions struct {
+type engineOptions struct {
 	ConfigTOML     *string `json:"config_toml"`
 	ConfigPath     string  `json:"config_path"`
 	Workers        int     `json:"workers"`
 	MaxDecodeDepth int     `json:"max_decode_depth"`
 	MaxInputBytes  int     `json:"max_input_bytes"`
-	MaxFindings    int     `json:"max_findings"`
+}
+
+type scannerOptions struct {
+	engineOptions
+	MinimumConfidence   string   `json:"minimum_confidence"`
+	MatchContext        string   `json:"match_context"`
+	AllowSignatures     []string `json:"allow_signatures"`
+	IgnoredFingerprints []string `json:"ignored_fingerprints"`
+	FingerprintKey      *string  `json:"fingerprint_key"`
+	Validate            bool     `json:"validate"`
+	Analyze             bool     `json:"analyze"`
+	Redact              bool     `json:"redact"`
+	MaxFindings         int      `json:"max_findings"`
 }
 
 type nativeScanner struct {
-	scanner       *scan.Scanner
+	scanner       *scan.Scanner // Span scans use discovery only.
+	runner        *pipeline.Pipeline
 	prefilter     sources.PrefilterFunc
 	configHash    string
 	maxInputBytes int
 	maxFindings   int
+	mask          uint
 }
 
-// Only integer IDs cross the ABI. The registry roots Go objects; an in-flight
-// call also retains its own reference, independently of concurrent deletion.
-var scanners = struct {
-	sync.RWMutex
-	next   uint64
-	values map[uint64]*nativeScanner
-}{values: make(map[uint64]*nativeScanner)}
-
-func registerScanner(scanner *nativeScanner) (uint64, error) {
-	scanners.Lock()
-	defer scanners.Unlock()
-	if scanners.next == ^uint64(0) {
-		return 0, failure(statusInternal, "scanner handle space exhausted")
-	}
-	scanners.next++
-	scanners.values[scanners.next] = scanner
-	return scanners.next, nil
-}
-
-func lookupScanner(handle uint64) (*nativeScanner, error) {
-	scanners.RLock()
-	scanner := scanners.values[handle]
-	scanners.RUnlock()
-	if scanner == nil {
-		return nil, failure(statusInvalid, "invalid scanner handle")
-	}
-	return scanner, nil
-}
-
-func deleteScanner(handle uint64) bool {
-	scanners.Lock()
-	defer scanners.Unlock()
-	if _, ok := scanners.values[handle]; !ok {
-		return false
-	}
-	delete(scanners.values, handle)
-	return true
-}
+var scanners = make(registry[*nativeScanner])
 
 func decodeObject(data []byte, value any) error {
 	data = bytes.TrimSpace(data)
@@ -124,18 +105,9 @@ func decodeObject(data []byte, value any) error {
 	return nil
 }
 
-func newScanner(data []byte) (*nativeScanner, error) {
-	options := scannerOptions{MaxInputBytes: defaultInputBytes, MaxFindings: defaultFindings}
-	if len(data) > 0 {
-		if err := decodeObject(data, &options); err != nil {
-			return nil, &apiError{statusInvalid, fmt.Errorf("scanner options: %w", err)}
-		}
-	}
+func (options engineOptions) loadConfig() (*config.Config, error) {
 	if options.MaxInputBytes < 1 || options.MaxInputBytes > maxInputBytes {
 		return nil, failure(statusInvalid, "max_input_bytes must be between 1 and 67108864")
-	}
-	if options.MaxFindings < 1 || options.MaxFindings > 100_000 {
-		return nil, failure(statusInvalid, "max_findings must be between 1 and 100000")
 	}
 	if options.Workers < 0 || options.Workers > maxWorkers {
 		return nil, failure(statusInvalid, "workers must be between 0 and 1024")
@@ -156,20 +128,89 @@ func newScanner(data []byte) (*nativeScanner, error) {
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
+	return cfg, nil
+}
+
+func newScanner(data []byte) (*nativeScanner, error) {
+	options := scannerOptions{engineOptions: engineOptions{MaxInputBytes: defaultInputBytes}, MaxFindings: defaultFindings}
+	if len(data) > 0 {
+		if err := decodeObject(data, &options); err != nil {
+			return nil, &apiError{statusInvalid, fmt.Errorf("scanner options: %w", err)}
+		}
+	}
+	if options.MaxFindings < 1 || options.MaxFindings > 100_000 {
+		return nil, failure(statusInvalid, "max_findings must be between 1 and 100000")
+	}
+	cfg, err := options.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	var mask uint
+	if options.Redact {
+		mask = 100
+	}
 	engine := re2.RE2{}
 	skip, err := prefilter.Compile(cfg.PrefilterExpr, prefilter.Options{RegexEngine: engine})
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
-	scanner, err := scan.New(cfg, scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
-		scan.WithMaxDecodeDepth(options.MaxDecodeDepth))
+	opts := []scan.Option{
+		scan.WithRegexEngine(engine), scan.WithPrecompile(), scan.WithWorkers(options.Workers),
+		scan.WithMaxSpanMatches(maxRedactionMatches), scan.WithMaxDecodeDepth(options.MaxDecodeDepth), scan.WithRedaction(mask), scan.WithRedactedMetadata(),
+		scan.WithMinimumConfidence(options.MinimumConfidence),
+	}
+	if options.MatchContext != "" {
+		opts = append(opts, scan.WithMatchContext(options.MatchContext))
+	}
+	// An explicit empty list disables the default inline markers.
+	if options.AllowSignatures != nil {
+		opts = append(opts, scan.WithAllowSignatures(options.AllowSignatures...))
+	}
+	if options.FingerprintKey != nil {
+		key, err := base64.StdEncoding.Strict().DecodeString(*options.FingerprintKey)
+		if err != nil || len(key) == 0 {
+			return nil, failure(statusInvalid, "fingerprint_key must encode a nonempty key in base64")
+		}
+		opts = append(opts, scan.WithFingerprintKey(key))
+	}
+	if len(options.IgnoredFingerprints) > 0 {
+		hashes := make([]fingerprint.Hash, len(options.IgnoredFingerprints))
+		for i, value := range options.IgnoredFingerprints {
+			hash, err := fingerprint.Parse(value)
+			if err != nil {
+				return nil, &apiError{statusInvalid, fmt.Errorf("invalid ignored_fingerprints entry at index %d", i)}
+			}
+			hashes[i] = hash
+		}
+		opts = append(opts, scan.WithIgnoredFingerprints(hashes...))
+	}
+	scanner, err := scan.New(cfg, opts...)
 	if err != nil {
 		return nil, &apiError{statusConfig, err}
 	}
-	return &nativeScanner{scanner, skip, cfg.Hash(), options.MaxInputBytes, options.MaxFindings}, nil
+	var analyzer *analyze.Analyzer
+	var pipelineOptions []pipeline.Option
+	if options.Validate || options.Analyze {
+		analyzer, err = analyze.New(cfg, analyze.WithRegexEngine(engine), analyze.WithPrecompile())
+		if err != nil {
+			return nil, &apiError{statusConfig, err}
+		}
+		if !options.Analyze {
+			pipelineOptions = append(pipelineOptions, pipeline.WithValidationOnly())
+		}
+	}
+	runner, err := pipeline.New(scanner, analyzer, pipelineOptions...)
+	if err != nil {
+		return nil, &apiError{statusConfig, err}
+	}
+	return &nativeScanner{
+		scanner: scanner, runner: runner, prefilter: skip, configHash: cfg.Hash(),
+		maxInputBytes: options.MaxInputBytes, maxFindings: options.MaxFindings, mask: mask,
+	}, nil
 }
 
 type scanSummary struct {
+	Warnings       uint64 `json:"warnings,omitempty"`
 	BytesInspected uint64 `json:"bytes_inspected"`
 	Findings       int    `json:"findings"`
 }
@@ -182,8 +223,8 @@ type scanResponse struct {
 	Summary       scanSummary      `json:"summary"`
 }
 
-func (s *nativeScanner) scan(input, attributeJSON []byte) ([]byte, error) {
-	if len(input) > s.maxInputBytes {
+func textAttributes(input, attributeJSON []byte, limit int) (map[string]string, error) {
+	if len(input) > limit {
 		return nil, failure(statusLimit, "input exceeds max_input_bytes")
 	}
 	if !utf8.Valid(input) {
@@ -194,6 +235,16 @@ func (s *nativeScanner) scan(input, attributeJSON []byte) ([]byte, error) {
 		if err := decodeObject(attributeJSON, &attributes); err != nil {
 			return nil, &apiError{statusInvalid, fmt.Errorf("source attributes: %w", err)}
 		}
+	}
+	return attributes, nil
+}
+
+func (s *nativeScanner) inputLimit() int { return s.maxInputBytes }
+
+func (s *nativeScanner) process(input, attributeJSON []byte) ([]byte, error) {
+	attributes, err := textAttributes(input, attributeJSON, s.maxInputBytes)
+	if err != nil {
+		return nil, err
 	}
 	return s.scanSource(&sources.Reader{
 		Content: bytes.NewReader(input), Attributes: attributes, Prefilter: s.prefilter,
@@ -235,21 +286,23 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		ConfigHash:    s.configHash,
 		Findings:      []report.Finding{},
 	}
-	summary, err := s.scanner.Scan(context.Background(), source, func(finding report.Finding) error {
-		if len(response.Findings) == s.maxFindings {
-			return failure(statusLimit, "scan exceeds max_findings")
-		}
+	summary, err := s.run(context.Background(), source, func(finding report.Finding) error {
 		response.Findings = append(response.Findings, finding)
 		return nil
 	})
 	if err != nil {
-		var api *apiError
-		if errors.As(err, &api) {
-			return nil, api
-		}
-		return nil, &apiError{statusScan, err}
+		return nil, err
 	}
-	response.Summary = scanSummary{summary.BytesInspected, summary.Findings}
+	response.Summary = summary
+	if s.mask != 0 {
+		for i := range response.Findings {
+			response.Findings[i] = response.Findings[i].Clone()
+		}
+		report.RedactSourceMetadata(response.Findings, s.mask)
+		for i := range response.Findings {
+			response.Findings[i].Redact(s.mask)
+		}
+	}
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		return nil, &apiError{statusInternal, err}
@@ -258,4 +311,23 @@ func (s *nativeScanner) scanSource(source sources.Source) ([]byte, error) {
 		return nil, failure(statusLimit, "serialized results exceed 64 MiB")
 	}
 	return encoded, nil
+}
+
+func (s *nativeScanner) run(ctx context.Context, source sources.Source, handler scan.Handler) (scanSummary, error) {
+	count := 0
+	summary, err := s.runner.Scan(ctx, source, func(f report.Finding) error {
+		if count == s.maxFindings {
+			return failure(statusLimit, "scan exceeds max_findings")
+		}
+		count++
+		return handler(f)
+	})
+	if err != nil {
+		var api *apiError
+		if errors.As(err, &api) {
+			return scanSummary{}, api
+		}
+		return scanSummary{}, &apiError{statusScan, err}
+	}
+	return scanSummary{BytesInspected: summary.BytesInspected, Findings: summary.EmittedFindings, Warnings: 0}, nil
 }

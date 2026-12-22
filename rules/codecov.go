@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "codecov-access-token",
 	Confidence:  "high",
 	Description: "Found a pattern resembling a Codecov Access Token, posing a risk of unauthorized access to code coverage reports and sensitive data.",
-	Regex:       rulebuilder.Assignment([]string{"codecov"}, `(?i)[A-Z0-9-]{36}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"codecov"}, `(?i)[A-Z0-9-]{36}`),
 	Keywords:    []string{"codecov"},
 	ValidateExpr: `let r = http.get("https://api.codecov.io/api/v2/github/", {
     "Authorization": "Bearer " + finding["secret"],

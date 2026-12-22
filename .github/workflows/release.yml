@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v2.*"
+      - 'v2.[0-9]+.[0-9]+'
 
 permissions: {}
 
@@ -17,6 +17,11 @@ jobs:
     outputs:
       binaries: ${{ steps.binaries.outputs.artifact-id }}
     steps:
+      - name: Validate the stable v2 tag before publishing
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+
       # v6.0.2 (https://github.com/actions/checkout/releases/tag/v6.0.2)
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -59,8 +64,8 @@ jobs:
           version: "~> v2"
           args: release --clean
         env:
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
       - name: Select npm build inputs
         working-directory: dist
@@ -106,7 +111,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          [[ "$version" =~ ^2\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$version" =~ ^2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           src="candidate/npm/$version"
           mkdir signed
           cp -- "$src/betterleaks-$version.tgz" "$src/betterleaks-sdk-$version.tgz" \

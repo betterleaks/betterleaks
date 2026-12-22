@@ -29,11 +29,14 @@ func (r *repository) Head() (*gitobj.Reference, error) {
 }
 func (r *repository) CommitObject(id gitobj.Hash) (*gitobj.Commit, error) {
 	store, cached := r.Storer.(*objectStorage)
+	var slot int
 	if cached {
 		if err := store.ctx.Err(); err != nil {
 			return nil, err
 		}
-		if c := store.commits[id.Bytes()[0]].Load(); c != nil && c.Hash == id {
+		b := id.Bytes()
+		slot = (int(b[0])<<8 | int(b[1])) & (len(store.commits) - 1)
+		if c := store.commits[slot].Load(); c != nil && c.Hash == id {
 			return c, nil
 		}
 	}
@@ -42,17 +45,10 @@ func (r *repository) CommitObject(id gitobj.Hash) (*gitobj.Commit, error) {
 		return nil, err
 	}
 	c, err := gitobj.DecodeCommit(r.Storer, o)
-	if cached && err == nil && o.Size() <= 16<<10 {
-		store.commits[id.Bytes()[0]].Store(c)
+	if cached && err == nil && o.Size() <= 4<<10 {
+		store.commits[slot].Store(c)
 	}
 	return c, err
-}
-func (r *repository) TreeObject(id gitobj.Hash) (*gitobj.Tree, error) {
-	o, err := r.Storer.EncodedObject(gitobj.TreeObject, id)
-	if err != nil {
-		return nil, err
-	}
-	return gitobj.DecodeTree(r.Storer, o)
 }
 func (r *repository) Object(kind gitobj.ObjectType, id gitobj.Hash) (any, error) {
 	o, err := r.Storer.EncodedObject(kind, id)
@@ -129,7 +125,11 @@ func (r *repository) revisionBase(name string) (*gitobj.Commit, error) {
 	if len(name) == size*2 && gitobj.IsHash(name) {
 		// A full object ID is authoritative, including when it names a blob
 		// or missing object. A same-named branch must not substitute history.
-		return r.peelCommit(gitobj.NewHash(name))
+		c, err := r.peelCommit(gitobj.NewHash(name))
+		if errors.Is(err, gitobj.ErrObjectNotFound) {
+			return nil, gitobj.ErrObjectNotFound
+		}
+		return c, err
 	} else if len(name) > 0 && len(name) < size*2 {
 		// Validate the dangling nibble too. Truncating it before decoding
 		// treats names like z or abz as possible object IDs, causing needless

@@ -11,8 +11,9 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "{{name}}-api-key",
 	Confidence:  "high",
 	Description: "TODO: Detected a ... API key, which may allow ...",
-	// TODO: Token suits a distinctive prefix. Use rulebuilder.Assignment for a
-	// value that is only recognizable next to a name, such as {{name}}_token.
+	// TODO: Token suits a distinctive prefix. Use rulebuilder.ProviderAssignment
+	// for a value that is only recognizable next to the provider's name, such
+	// as {{name}}_token = "..." or {{name}}.NewClient(api_key="...").
 	Regex:    rulebuilder.Token(`{{name}}_[A-Za-z0-9]{32}`),
 	Keywords: []string{"{{name}}_"},
 	// TODO: Check the credential against the provider's API, if it is safe to.

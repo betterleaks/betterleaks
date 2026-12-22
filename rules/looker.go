@@ -21,7 +21,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Description: "Found a Looker Client Secret, risking unauthorized access to a Looker account and exposing sensitive data.",
 	ID:          "looker-client-secret",
 	Confidence:  "medium",
-	Regex:       rulebuilder.Assignment([]string{"looker"}, `(?i)[a-z0-9]{24}`),
+	Regex:       rulebuilder.ProviderAssignment([]string{"looker"}, `(?i)[a-z0-9]{24}`),
 	Keywords:    []string{"looker"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests: []config.RuleTest{

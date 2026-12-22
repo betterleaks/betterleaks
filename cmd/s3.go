@@ -42,16 +42,17 @@ func runS3(runtime *commandRuntime, globals *GlobalFlags, options *S3Cmd) {
 	}
 
 	src := &s3.Source{
-		Logger:          runtime.Logger(),
-		URL:             options.URL,
-		Region:          options.Region,
-		Anonymous:       options.Anonymous,
-		AccessKey:       options.AccessKey,
-		SecretKey:       options.SecretKey,
-		SessionToken:    options.SessionToken,
-		MaxObjectSize:   int64(options.MaxObjectSize),
-		Prefilter:       filters.shouldSkip,
-		MaxArchiveDepth: options.MaxArchiveDepth,
+		Logger:                runtime.Logger(),
+		URL:                   options.URL,
+		Region:                options.Region,
+		Anonymous:             options.Anonymous,
+		AccessKey:             options.AccessKey,
+		SecretKey:             options.SecretKey,
+		SessionToken:          options.SessionToken,
+		MaxObjectSize:         int64(options.MaxObjectSize),
+		Prefilter:             filters.shouldSkip,
+		MaxArchiveDepth:       options.MaxArchiveDepth,
+		BuiltinArchiveFormats: true,
 	}
 
 	findings := mustNewFindingCollector(runtime, &options.ScanFlags, globals.NoColor, start, cfg, "s3", options.URL)

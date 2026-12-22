@@ -855,9 +855,17 @@ func (s *Source) scanProject(ctx context.Context, proj *gitlabProject, yield sou
 
 	// L1 — drop the whole project early.
 	if s.Prefilter != nil && s.Prefilter(s.projectAttributes(proj, ResourceProject)) {
+		sources.AddMetadataCount(ctx, "gitlab.projects_skipped", 1)
 		logger.Debug("skipping project based on prefilter")
 		return nil
 	}
+	sources.AddMetadataCount(ctx, "gitlab.projects_scanned", 1)
+	projectFailed := false
+	defer func() {
+		if projectFailed {
+			sources.AddMetadataCount(ctx, "gitlab.projects_failed", 1)
+		}
+	}()
 
 	// L3 — every fragment from this project gets project attrs + per-fragment skip.
 	glYield := wrapGitLabYield(s.Prefilter, projectAttrs, yield)
@@ -865,6 +873,9 @@ func (s *Source) scanProject(ctx context.Context, proj *gitlabProject, yield sou
 	run := func(label string, fn func() error) error {
 		logger.Info("scanning", "resource", label)
 		if err := fn(); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				projectFailed = true
+			}
 			logger.Error("scan failed", "error", err, "resource", label)
 			return err
 		}

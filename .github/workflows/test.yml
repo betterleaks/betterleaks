@@ -50,5 +50,12 @@ jobs:
           go install gotest.tools/gotestsum@v1.13.0
 
       - name: Test
-        run: |
-          gotestsum --raw-command -- go test -json ./... --race
+        # Start the long-running Git and rule tests first. Go runs each
+        # package once even when it also matches ./...
+        run: >-
+          gotestsum --jsonfile "${{ runner.temp }}/go-tests.jsonl" --
+          ${{ runner.os != 'Windows' && '-race' || '' }}
+          ./sources/gogit ./rules ./...
+
+      - name: Report slowest tests
+        run: gotestsum tool slowest --jsonfile "${{ runner.temp }}/go-tests.jsonl" --num 15

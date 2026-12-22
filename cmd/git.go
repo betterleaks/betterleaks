@@ -105,6 +105,8 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 	}
 	if errors.Is(err, gogit.ErrExternalStore) {
 		runtime.Logger().Error("failed to scan Git repository; pass --allow-external-objects to read storage outside it", "error", err)
+	} else if errors.Is(err, gogit.ErrPartialClone) {
+		runtime.Logger().Error("failed to scan Git repository; fetch missing objects (for example, git backfill --all on Git 2.54+, or git fetch && git fetch --refetch --no-filter) or clone without --filter", "error", err)
 	} else if err != nil {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}
@@ -161,7 +163,7 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 			token = remoteGitToken(url)
 		}
 	} else if _, err := os.Stat(repo); err != nil {
-		// Report a missing target here, before the ignore-file lookup stats it.
+		// Report a missing target here before scanning starts.
 		if _, web := scm.ResolveRemoteURL(scm.UnknownPlatform, repo); web != "" {
 			return nil, fmt.Errorf("SSH and git:// URLs are not supported; use an HTTPS URL such as %s", web)
 		}
@@ -170,13 +172,19 @@ func (cmd GitCmd) gitSource() (*gogit.Source, error) {
 		}
 		return nil, err
 	}
+	workers := 0
+	if cmd.Jobs > 0 {
+		workers = min(cmd.Jobs, 16)
+	}
 	return &gogit.Source{
 		RepoPath: repo, URL: url, Token: token,
 		CloneRefs: cmd.CloneRefs, CloneAllRefs: cmd.CloneAllRefs,
 		Revision: cmd.Revision, Commits: commits, MaxCount: cmd.MaxCommits,
 		Since: since, Until: until, Author: cmd.Author, Committer: cmd.Committer,
+		Workers:      workers,
 		MaxBlobBytes: int64(cmd.GitMaxBlobMiB) << 20, Include: cmd.Include, Exclude: cmd.Exclude,
 		AllowExternalObjects: cmd.AllowExternal, Platform: platform, MaxArchiveDepth: cmd.MaxArchiveDepth,
+		BuiltinArchiveFormats: true,
 	}, nil
 }
 

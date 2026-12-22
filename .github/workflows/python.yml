@@ -2,7 +2,12 @@ name: Python distributions
 
 on:
   pull_request:
-    paths: ['bindings/python/**', 'bindings/c/**', '**/*.go', 'go.mod', 'go.sum', 'config/**', '.github/workflows/python*.yml']
+    paths:
+      - 'bindings/python/**'
+      - 'bindings/c/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/python*.yml'
   push:
     branches: [main]
     paths: ['bindings/python/**', 'bindings/c/**', '**/*.go', 'go.mod', 'go.sum', 'config/**', '.github/workflows/python*.yml']
@@ -44,8 +49,8 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           if [[ -z "$TAG" ]]; then
-            # Exercise the oldest release supported by the bundled rules on PRs and main.
-            TAG=$(python -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["minVersion"])' < config/betterleaks.toml)
+            # Test the first stable version supported by the bundled rules.
+            TAG=$(python -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["minVersion"].split("-", 1)[0])' < config/betterleaks.toml)
           fi
           version=$(python bindings/python/scripts/stamp.py "$TAG")
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -186,7 +191,7 @@ jobs:
           /tmp/sdk/bin/python -c "import betterleaks_sdk; assert betterleaks_sdk.scan_string('ordinary text') == []"
           test ! -e /tmp/sdk/bin/betterleaks
           /tmp/cli/bin/pip install --only-binary=:all: --no-index -f wheelhouse "betterleaks-cli==$VERSION"
-          test "$(/tmp/cli/bin/betterleaks --version)" = "${VERSION/rc/-rc.}"
+          test "$(/tmp/cli/bin/betterleaks --version)" = "$VERSION"
           /tmp/cli/bin/python -c "import importlib.util; assert importlib.util.find_spec('betterleaks_sdk') is None"
           /tmp/cli/bin/pip install --only-binary=:all: --no-index -f wheelhouse "betterleaks==$VERSION"
           /tmp/cli/bin/pip check

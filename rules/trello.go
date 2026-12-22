@@ -11,7 +11,7 @@ func TrelloAccessToken() config.Rule {
 		ID:          "trello-access-token",
 		Confidence:  "high",
 		Description: "Trello Access Token",
-		Regex:       rulebuilder.Assignment([]string{"trello"}, `(?i)[a-zA-Z-0-9]{32}`),
+		Regex:       rulebuilder.ProviderAssignment([]string{"trello"}, `(?i)[a-zA-Z-0-9]{32}`),
 
 		Keywords: []string{
 			"trello",

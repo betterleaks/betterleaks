@@ -52,7 +52,8 @@ func (e *Runtime) getOrCompileJoinedRegex(patterns []string) (*blregexp.Regexp, 
 		return nil, err
 	}
 	// Share lazy compilation, including failures, across concurrent evaluations.
-	cached, _ := e.regexCache.LoadOrStore(key, re)
+	// Clone single-element keys so pooled fragment slices cannot be retained.
+	cached, _ := e.regexCache.LoadOrStore(strings.Clone(key), re)
 	re = cached.(*blregexp.Regexp)
 	return re, re.Compile()
 }
@@ -139,7 +140,7 @@ func getOrBuildTrie(terms []string) *ahocorasick.Matcher {
 		return v.(*ahocorasick.Matcher)
 	}
 	trie := ahocorasick.CompileStrings(normalized)
-	acTrieCache.Store(key, trie)
+	acTrieCache.Store(strings.Clone(key), trie)
 	return trie
 }
 

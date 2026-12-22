@@ -18,6 +18,7 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("assignment", `planetScaleToken = "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-"`, "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-"),
 		rulebuilder.Match("planetScale assignment 2", `planetScaleToken = "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903"`, "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903"),
 		rulebuilder.Match("planetScale assignment 3", `planetScaleToken = "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa7=55r"`, "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903fsrsj9cld-8001fa7=55r"),
+		rulebuilder.Match("url user-info", `DATABASE_URL = "mysql://reporting:pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903@db.example.com/inventory"`, "pscale_pw_ki=bm50nvcz3-wjwuth1tchax6992fd-41l48soc903"),
 	},
 })
 
