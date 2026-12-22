@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+	"weak"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
@@ -641,12 +643,14 @@ func TestGitResourceSelection(t *testing.T) {
 		{Include: []string{"unknown"}}, {Exclude: []string{"unknown"}},
 		{Include: []string{""}}, {Exclude: []string{""}},
 		{Exclude: []string{"history"}},
+		{Include: []string{"merges", "notes"}, Exclude: []string{"history"}},
+		{Include: []string{"merge-edits", "notes"}, Exclude: []string{"history"}},
 		{Exclude: []string{"history", "notes", "commit-messages"}},
 	} {
 		s.RepoPath = repo
 		require.Error(t, s.Validate())
 	}
-	for _, resource := range []string{"history", "merges", "objects", "unreachable-objects", "notes", "commit-messages", "tag-messages", "reflogs"} {
+	for _, resource := range []string{"history", "merges", "merge-edits", "objects", "unreachable-objects", "notes", "commit-messages", "tag-messages", "reflogs"} {
 		s := &Source{RepoPath: repo, Include: []string{resource}, Exclude: []string{resource}}
 		require.ErrorContains(t, s.Validate(), "both included and excluded")
 	}
@@ -761,6 +765,43 @@ func TestTreeDiffChargesExpandedPaths(t *testing.T) {
 	require.True(t, isLimit(d.walk(t.Context(), &old, &current, "")))
 }
 
+// trackedTrees serves a different one-file tree for every ID and counts how many
+// of the trees it has served are still in use.
+type trackedTrees struct {
+	served []weak.Pointer[byte]
+	peak   int
+}
+
+func (s *trackedTrees) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
+	raw := "100644 secret.txt\x00" + string(id.Bytes())
+	s.served = append(s.served, weak.Make(unsafe.StringData(raw)))
+	runtime.GC()
+	live := 0
+	for _, tree := range s.served {
+		if tree.Value() != nil {
+			live++
+		}
+	}
+	s.peak = max(s.peak, live)
+	return &storedObject{id: id, kind: kind, raw: raw}, nil
+}
+
+// A small repository can hold a merge of many parents with large trees, which
+// must not all be in memory at once.
+func TestMergeReleasesParentTrees(t *testing.T) {
+	parents := make([]gitobj.Hash, 50)
+	for i := range parents {
+		parents[i] = gitobj.NewHash(fmt.Sprintf("%040x", i+2))
+	}
+	store := &trackedTrees{}
+	d := treeDiff{store: store}
+	require.NoError(t, d.walkMerge(t.Context(), parents, gitobj.NewHash(fmt.Sprintf("%040x", 1)), ""))
+	require.Len(t, d.changes, 1)
+	require.Equal(t, "secret.txt", d.changes[0].To.Name)
+	require.Len(t, d.from[0], len(parents))
+	require.LessOrEqual(t, store.peak, 4, "trees held at once")
+}
+
 // A tiny DAG represents more than 100,000 file paths, or over a million empty
 // directories. Neither may be expanded without a bound merely because its
 // unique objects fit in the cache.
@@ -792,6 +833,8 @@ func TestTreeExpansionBudget(t *testing.T) {
 			changes, err := rawTreeChanges(t.Context(), repo, &gitobj.Commit{TreeHash: id}, gitobj.ZeroHash)
 			require.True(t, isLimit(err), "%v", err)
 			require.Empty(t, changes, "an incomplete comparison must not yield partial patches")
+			d := treeDiff{store: repo.Storer}
+			require.True(t, isLimit(d.walkMerge(t.Context(), make([]gitobj.Hash, 2), id, "")))
 		})
 	}
 }

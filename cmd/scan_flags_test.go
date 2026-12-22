@@ -529,6 +529,7 @@ func TestGitMergeOptionValidation(t *testing.T) {
 	for _, args := range [][]string{
 		{"git", "--include=merges", "--exclude=merges"},
 		{"git", "--include=merges", "--exclude=history"},
+		{"git", "--include=merge-edits", "--exclude=history"},
 	} {
 		_, err := parseCLIForTest(t, args...)
 		require.Error(t, err, "%v", args)
