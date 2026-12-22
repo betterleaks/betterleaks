@@ -1196,6 +1196,33 @@ func TestGitRemoteURL(t *testing.T) {
 	}
 }
 
+func TestGitRemoteURLDevNullFile(t *testing.T) {
+	f := newGitFixture(t)
+	f.git("config", "remote.origin.url", "https://example.com/repo.git")
+	temp := useTempDir(t)
+	if runtime.GOOS == "windows" {
+		// git for windows read GIT_DIR=/dev/null as \dev\null on this drive.
+		dir := filepath.Join(filepath.VolumeName(temp)+`\`, "dev")
+		file := filepath.Join(dir, "null")
+		if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Skipf("cannot create %s: %v", dir, err)
+				}
+				t.Cleanup(func() { _ = os.Remove(dir) })
+			}
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Skipf("cannot create %s: %v", file, err)
+			}
+			t.Cleanup(func() { _ = os.Remove(file) })
+		}
+	}
+	got, err := gitRemoteURL(t.Context(), f.path)
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/repo.git", got)
+	requireNoPrivateGitDirectories(t, temp)
+}
+
 func TestGitRemoteURLResets(t *testing.T) {
 	const (
 		oldURL   = "https://example.com/old.git"

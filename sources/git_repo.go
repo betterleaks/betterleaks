@@ -460,10 +460,21 @@ func readGitConfig(ctx context.Context, path string) (gitConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// point GIT_DIR into a new empty directory so it never exists. on windows,
+	// /dev/null is \dev\null on the current drive and may be a regular file.
+	dir, err := os.MkdirTemp("", "betterleaks-git-config-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			logging.Debug().Err(err).Str("path", dir).Msg("could not remove temporary directory")
+		}
+	}()
 	cmd := exec.CommandContext(ctx, "git", "config", "--file", "-", "--no-includes", "--null", "--list")
 	cmd.Stdin = bytes.NewReader(data)
-	cmd.Dir = os.TempDir()
-	cmd.Env = append(isolatedGitEnv(), "GIT_DIR=/dev/null")
+	cmd.Dir = dir
+	cmd.Env = append(isolatedGitEnv(), "GIT_DIR="+filepath.Join(dir, "git"))
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
