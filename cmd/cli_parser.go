@@ -18,19 +18,39 @@ type cliParser struct {
 
 func (p *cliParser) Parse(args []string) (*kong.Context, error) {
 	ctx, err := p.Kong.Parse(p.commandFirstArgs(p.Model.Node, expandRuleFlagShorthands(args)))
-	return ctx, credentialParseError(err)
+	return ctx, removedFlagError(credentialParseError(err))
 }
 
-// Keep Kong's context and exit status, but never echo an unexpected positional
-// argument from a credential command: it may be the secret itself.
-type credentialUsageError struct {
+// usageError replaces the message of a parse error but keeps Kong's context and
+// exit status.
+type usageError struct {
 	*kong.ParseError
 	message string
 }
 
-func (e credentialUsageError) Error() string { return e.message }
-func (e credentialUsageError) Unwrap() error { return e.ParseError }
+func (e usageError) Error() string { return e.message }
+func (e usageError) Unwrap() error { return e.ParseError }
 
+const removedShortVMessage = "-v was removed in v2.1.0: findings print by default; use --validate to check credentials against providers, or -a/--analyze for analysis, which enables validation against providers too"
+
+// -v meant --verbose in v1 and --validate in v2.0.x. Kong's own suggestions
+// would offer unrelated shorthands. Commands without --validate keep them.
+func removedFlagError(err error) error {
+	var parseErr *kong.ParseError
+	if !errors.As(err, &parseErr) || !strings.HasPrefix(err.Error()+",", "unknown flag -v,") {
+		return err
+	}
+	if parseErr.Context != nil {
+		node := parseErr.Context.Selected()
+		if node != nil && !slices.ContainsFunc(node.Flags, func(flag *kong.Flag) bool { return flag.Name == "validate" }) {
+			return err
+		}
+	}
+	return usageError{parseErr, removedShortVMessage}
+}
+
+// Never echo an unexpected positional argument from a credential command: it
+// may be the secret itself.
 func credentialParseError(err error) error {
 	var parseErr *kong.ParseError
 	if !errors.As(err, &parseErr) || parseErr.Context == nil {
@@ -43,10 +63,10 @@ func credentialParseError(err error) error {
 	}
 	unexpected := strings.HasPrefix(err.Error(), "unexpected argument ")
 	if !flagWasSet(ctx, "rule") && (unexpected || strings.Contains(err.Error(), "missing flags: --rule")) {
-		return credentialUsageError{parseErr, "missing flags: --rule; use --rule <rule-id> or --rule=<rule-id>, followed by at most one credential (rule=<rule-id> is not a flag)"}
+		return usageError{parseErr, "missing flags: --rule; use --rule <rule-id> or --rule=<rule-id>, followed by at most one credential (rule=<rule-id> is not a flag)"}
 	}
 	if unexpected {
-		return credentialUsageError{parseErr, "unexpected argument: supply only one credential, or omit it to read from stdin; use --component rule-id=secret for multipart credentials"}
+		return usageError{parseErr, "unexpected argument: supply only one credential, or omit it to read from stdin; use --component rule-id=secret for multipart credentials"}
 	}
 	return err
 }

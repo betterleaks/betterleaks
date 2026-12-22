@@ -570,7 +570,7 @@ without a recognized confidence attribute remain included.
 
 Validation verifies whether a detected secret is live by evaluating the rule's
 `validate` Expr expression. CLI scans leave validation disabled by default.
-Enable it with `-v` / `--validate` or `BETTERLEAKS_VALIDATE=true`.
+Enable it with `--validate` (alias `--validation`) or `BETTERLEAKS_VALIDATE=true`.
 
 Credential analysis evaluates a rule's `analyze` expression after validation
 returns `valid`. Enable it with `-a` / `--analyze` or `BETTERLEAKS_ANALYZE=true`,
