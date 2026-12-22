@@ -206,7 +206,7 @@ skipReport = true
 [[rules]]
 id = "age-secret-key"
 description = "Discovered a potential Age encryption tool secret key, risking data decryption and unauthorized access to sensitive information."
-regex = '''\b(AGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
+regex = '''\bAGE-SECRET-KEY-(?:PQ-)?1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b'''
 confidence = "high"
 keywords = ["age-secret-key-"]
 
