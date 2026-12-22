@@ -343,7 +343,7 @@ func TestGitCommitListInputErrors(t *testing.T) {
 				require.NoError(t, root.Execute())
 				metadata, findings := decodeScanJSON(t, stdout.Bytes())
 				require.Equal(t, report.ScanStateIncomplete, metadata.State)
-				require.Equal(t, 1, exitCode)
+				require.Equal(t, 2, exitCode)
 				require.Empty(t, findings)
 				require.Contains(t, logs.String(), tc.err)
 			})

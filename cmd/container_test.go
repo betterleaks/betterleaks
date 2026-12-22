@@ -133,7 +133,7 @@ func TestContainerCLIReports(t *testing.T) {
 				require.Len(t, findings, 2)
 				if incomplete {
 					require.Equal(t, report.ScanStateIncomplete, metadata.State)
-					require.Equal(t, 1, exit)
+					require.Equal(t, 2, exit)
 				} else {
 					require.Equal(t, report.ScanStateComplete, metadata.State)
 					require.Equal(t, 7, exit)
@@ -192,7 +192,7 @@ func TestContainerCLINestedCompressionCoverage(t *testing.T) {
 				require.Len(t, findings, 2)
 				if corrupt {
 					require.Equal(t, report.ScanStateIncomplete, metadata.State)
-					require.Equal(t, 1, exit)
+					require.Equal(t, 2, exit)
 				} else {
 					require.Equal(t, report.ScanStateComplete, metadata.State)
 					require.Equal(t, 7, exit)

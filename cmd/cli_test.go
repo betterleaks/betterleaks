@@ -873,7 +873,7 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 				root.runtime.exit = func(code int) { exits = append(exits, code) }
 				root.SetArgs(args)
 				require.NoError(t, root.Execute())
-				assert.Equal(t, []int{1}, exits)
+				assert.Equal(t, []int{2}, exits)
 				var metadata report.ScanMetadata
 				var findings []report.Finding
 				if jsonl {
@@ -919,7 +919,7 @@ func TestStdinReadFailureFinalizesIncompleteReport(t *testing.T) {
 			require.NoError(t, root.Execute())
 			metadata, findings := decodeScanJSON(t, stdout.Bytes())
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-			assert.Equal(t, 1, exitCode)
+			assert.Equal(t, 2, exitCode)
 			assert.Empty(t, findings)
 			assert.Zero(t, metadata.BytesScanned)
 			assert.Contains(t, logs.String(), "input failed")
@@ -980,7 +980,7 @@ func TestStdinCancellationFinalizesIncompleteReport(t *testing.T) {
 			}
 			metadata, findings := decodeScanJSON(t, stdout.Bytes())
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-			assert.Equal(t, 1, exitCode)
+			assert.Equal(t, 2, exitCode)
 			assert.Empty(t, findings)
 			assert.Zero(t, metadata.BytesScanned)
 		})
@@ -1053,7 +1053,7 @@ func TestDirectoryMultiTargetCancellationStopsRemainingTargets(t *testing.T) {
 		metadata, findings := decodeScanJSON(t, stdout.Bytes())
 		assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 		assert.Equal(t, "context canceled", metadata.Error)
-		assert.Equal(t, 1, exitCode)
+		assert.Equal(t, 2, exitCode)
 		assert.Empty(t, findings)
 		assert.Zero(t, metadata.BytesScanned)
 	})
@@ -1079,7 +1079,7 @@ func TestDirectoryMultiTargetCancellationStopsRemainingTargets(t *testing.T) {
 		metadata, findings := decodeScanJSON(t, stdout.Bytes())
 		assert.Equal(t, report.ScanStateIncomplete, metadata.State)
 		assert.Equal(t, "context canceled", metadata.Error)
-		assert.Equal(t, 1, exitCode)
+		assert.Equal(t, 2, exitCode)
 		require.Len(t, findings, 1)
 		assert.Equal(t, "SECRET_A", findings[0].Match.Value)
 		assert.Equal(t, map[string]any{"fs.files_scanned": float64(1)}, metadata.Source.Metadata)
@@ -1181,7 +1181,7 @@ func TestSIGTERMFinalizesIncompleteReports(t *testing.T) {
 
 			var exitErr *exec.ExitError
 			require.ErrorAs(t, waitErr, &exitErr, "stderr:\n%s", readStderr())
-			assert.Equal(t, 1, exitErr.ExitCode(), "expected graceful incomplete exit code 1; stderr:\n%s", readStderr())
+			assert.Equal(t, 2, exitErr.ExitCode(), "expected graceful incomplete exit code 2; stderr:\n%s", readStderr())
 
 			data, err := os.ReadFile(reportPath)
 			require.NoError(t, err)

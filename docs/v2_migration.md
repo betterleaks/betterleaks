@@ -59,9 +59,11 @@ Use `betterleaks config path` with the same config flags and environment as your
 scan to see which config is selected. `config check` compiles regexes and
 expressions and runs embedded `[[rules.tests]]` without
 contacting providers. You can also pass a directory to check each `.toml` file
-directly inside it. Fix any errors before comparing findings with v1. Scans
-return exit code `1` for findings by default. To distinguish findings from an
-incomplete scan in CI, use [`--exit-code=10`](scanning.md#finding-output).
+directly inside it. Fix any errors before comparing findings with v1. Completed
+scans exit `0` when clean and `1` (or `--exit-code=N`) when findings are
+reported; incomplete scans and command errors exit `2`. If a v1 script passed
+`--exit-code=2` to separate findings from errors, omit `--exit-code` (or use a
+value other than `2`). See [exit codes](scanning.md#exit-codes).
 
 ## CLI changes
 
