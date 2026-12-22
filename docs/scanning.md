@@ -967,9 +967,12 @@ every ref is re-requested) or clone without `--filter`. Config files are limited
 to 16 MiB, individual refs to 1 MiB, and ref directory nesting to 128 levels.
 Reftable storage is limited to 1,024 tables per stack, 512 MiB per table,
 4 MiB uncompressed per log block, 256 MiB cumulative uncompressed log bytes per
-stack, and 2,000,000 references or stacked log keys. Alternate traversal allows
-at most 4,096 distinct object directories, including the primary store.
-Exceeding these bounds is an error.
+stack, 2,000,000 references or stacked log keys, and 128 MiB of retained
+reference names and symbolic targets (or stacked log ref names). Non-inline
+reftable stacks retain at most 16 open table files and reopen evicted tables as
+needed; reopening a replaced or modified table causes an incomplete scan.
+Alternate traversal allows at most 4,096 distinct object directories, including
+the primary store. Exceeding these bounds is an error.
 
 When memory mapping is unavailable, pack and index reads share a pool of at
 most 64 open files across the repository and its alternates. Files are reopened

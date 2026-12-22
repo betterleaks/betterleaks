@@ -39,13 +39,16 @@ const (
 	reftableMaxKeyBytes        = 64 << 10  // 64 KiB max ref or log key.
 	reftableMaxSymrefBytes     = 64 << 10  // 64 KiB max symbolic reference target.
 	reftableMaxOpenAttempts    = 3         // Reload attempts on ENOENT during Git auto-compaction.
+	reftableMaxOpenFiles       = 16        // Max simultaneously open non-inline table descriptors per stack.
 )
 
 // Cumulative reftable bounds; variables so tests can exercise them without large allocations.
 var (
 	reftableMaxTotalLogBytes  int64 = 256 << 20 // Cumulative uncompressed 'g' log bytes per stack walk.
 	reftableMaxLogSeenEntries       = 2_000_000 // Max distinct (ref, update_index) keys tracked across stacked log tables.
+	reftableMaxLogSeenBytes   int64 = 128 << 20 // Cumulative retained ref name bytes in WalkLogs seen set.
 	reftableMaxRefs                 = 2_000_000 // Max distinct ref keys merged in IterRefs.
+	reftableMaxRefBytes       int64 = 128 << 20 // Cumulative retained ref name and symref target bytes in IterRefs.
 )
 
 // diffTimeout bounds one edit search. A diff that exceeds it is scanned in full.

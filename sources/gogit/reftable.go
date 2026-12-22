@@ -55,17 +55,29 @@ const (
 // reftableStack is an immutable, read-only snapshot of a Git reftable stack
 // (tables.list plus its ordered oldest-to-newest .ref tables). Methods on an
 // open stack are safe for concurrent read access until Close is called.
+// Non-inline tables share a bounded LRU open-file pool pinned to root.
 type reftableStack struct {
 	format    gitobj.ObjectFormat
 	hashSize  int
 	tables    []*reftableTable
+	root      *os.Root
+	mu        sync.Mutex
+	cond      *sync.Cond
+	maxOpen   int
+	openFiles map[*reftableTable]struct{}
+	clock     uint64
+	closed    bool
 	closeOnce sync.Once
 }
 
 type reftableTable struct {
+	stack          *reftableStack
 	name           string
 	data           []byte
 	file           *os.File
+	info           os.FileInfo
+	readers        int
+	used           uint64
 	size           int64
 	version        uint8
 	hdrLen         int
@@ -125,7 +137,7 @@ func openReftableStack(ctx context.Context, root string, format gitobj.ObjectFor
 // openReftableStackAt opens a reftable stack at subpath inside parent,
 // rejecting symlinks and non-directories at every path segment.
 func openReftableStackAt(ctx context.Context, parent *os.Root, subpath string, format gitobj.ObjectFormat) (*reftableStack, error) {
-	return openReftableStackWith(ctx, parent, subpath, format, reftableInlineMaxBytes, nil)
+	return openReftableStackWith(ctx, parent, subpath, format, reftableInlineMaxBytes, reftableMaxOpenFiles, nil)
 }
 
 func openReftableStackWith(
@@ -134,10 +146,14 @@ func openReftableStackWith(
 	subpath string,
 	format gitobj.ObjectFormat,
 	inlineMaxBytes int64,
+	maxOpenFiles int,
 	beforeTableOpen func(attempt int, name string),
 ) (*reftableStack, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if maxOpenFiles < 1 {
+		maxOpenFiles = reftableMaxOpenFiles
 	}
 	hashSize, err := reftableHashSize(format)
 	if err != nil {
@@ -147,7 +163,12 @@ func openReftableStackWith(
 	if err != nil {
 		return nil, err
 	}
-	defer rtRoot.Close()
+	keepRoot := false
+	defer func() {
+		if !keepRoot {
+			_ = rtRoot.Close()
+		}
+	}()
 
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -162,52 +183,85 @@ func openReftableStackWith(
 				format:    format,
 				hashSize:  hashSize,
 				tables:    nil,
+				root:      nil,
+				mu:        sync.Mutex{},
+				cond:      nil,
+				maxOpen:   maxOpenFiles,
+				openFiles: nil,
+				clock:     0,
+				closed:    false,
 				closeOnce: sync.Once{},
 			}, nil
 		}
-		tables := make([]*reftableTable, 0, len(names))
+		st := &reftableStack{
+			format:    format,
+			hashSize:  hashSize,
+			tables:    make([]*reftableTable, 0, len(names)),
+			root:      rtRoot,
+			mu:        sync.Mutex{},
+			cond:      nil,
+			maxOpen:   maxOpenFiles,
+			openFiles: make(map[*reftableTable]struct{}),
+			clock:     0,
+			closed:    false,
+			closeOnce: sync.Once{},
+		}
+		st.cond = sync.NewCond(&st.mu)
 		var inlineUsed int64
 		retry := false
 		for _, name := range names {
 			if err := ctx.Err(); err != nil {
-				closeReftableTables(tables)
+				closeReftableTables(st.tables)
 				return nil, err
 			}
 			if beforeTableOpen != nil {
 				beforeTableOpen(attempt, name)
 			}
-			t, err := openReftableTable(ctx, rtRoot, name, format, hashSize, inlineMaxBytes, &inlineUsed)
+			t, err := openReftableTable(ctx, st, rtRoot, name, format, hashSize, inlineMaxBytes, &inlineUsed)
 			if err != nil {
-				closeReftableTables(tables)
+				closeReftableTables(st.tables)
 				if errors.Is(err, os.ErrNotExist) && attempt+1 < reftableMaxOpenAttempts {
 					retry = true
 					break
 				}
 				return nil, err
 			}
-			tables = append(tables, t)
+			st.tables = append(st.tables, t)
 		}
 		if retry {
 			continue
 		}
-		return &reftableStack{
-			format:    format,
-			hashSize:  hashSize,
-			tables:    tables,
-			closeOnce: sync.Once{},
-		}, nil
+		if len(st.openFiles) == 0 {
+			// All tables fit inline; release the directory root immediately.
+			st.root = nil
+			st.openFiles = nil
+		} else {
+			keepRoot = true
+		}
+		return st, nil
 	}
 }
 
-// Close releases any open file descriptors retained by the stack. It is
-// nil-safe and idempotent.
+// Close releases any open file descriptors and directory root retained by the
+// stack. It is nil-safe and idempotent.
 func (st *reftableStack) Close() {
 	if st == nil {
 		return
 	}
 	st.closeOnce.Do(func() {
+		st.mu.Lock()
+		st.closed = true
 		closeReftableTables(st.tables)
+		clear(st.openFiles)
 		st.tables = nil
+		if st.root != nil {
+			_ = st.root.Close()
+			st.root = nil
+		}
+		if st.cond != nil {
+			st.cond.Broadcast()
+		}
+		st.mu.Unlock()
 	})
 }
 
@@ -218,6 +272,108 @@ func closeReftableTables(tables []*reftableTable) {
 			t.file = nil
 		}
 	}
+}
+
+// evictIdleLocked closes the least-recently-used idle table descriptor.
+// Caller must hold st.mu. Returns true if an entry was evicted.
+func (st *reftableStack) evictIdleLocked() (bool, error) {
+	var oldest *reftableTable
+	for t := range st.openFiles {
+		if t.readers == 0 && (oldest == nil || t.used < oldest.used) {
+			oldest = t
+		}
+	}
+	if oldest == nil {
+		return false, nil
+	}
+	err := oldest.file.Close()
+	oldest.file = nil
+	delete(st.openFiles, oldest)
+	return true, err
+}
+
+func (t *reftableTable) acquireFile(ctx context.Context) (*os.File, error) {
+	st := t.stack
+	if st == nil {
+		if t.file == nil {
+			return nil, os.ErrClosed
+		}
+		return t.file, nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	var stop func() bool
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+
+	for {
+		if st.closed {
+			return nil, os.ErrClosed
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if t.file != nil {
+			t.readers++
+			st.clock++
+			t.used = st.clock
+			return t.file, nil
+		}
+		if len(st.openFiles) >= st.maxOpen {
+			evicted, err := st.evictIdleLocked()
+			if err != nil {
+				return nil, err
+			}
+			if !evicted {
+				if stop == nil {
+					stop = context.AfterFunc(ctx, func() {
+						st.mu.Lock()
+						st.cond.Broadcast()
+						st.mu.Unlock()
+					})
+				}
+				st.cond.Wait()
+				continue
+			}
+		}
+		// Reopen under st.mu so concurrent opens never exceed maxOpen.
+		if st.root == nil {
+			return nil, os.ErrClosed
+		}
+		f, info, err := openReftableRegular(st.root, t.name)
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(t.info, info) || t.info.Size() != info.Size() || !t.info.ModTime().Equal(info.ModTime()) {
+			_ = f.Close()
+			return nil, fmt.Errorf("reftable %s changed while scanning", t.name)
+		}
+		t.file = f
+		st.openFiles[t] = struct{}{}
+		t.readers++
+		st.clock++
+		t.used = st.clock
+		return f, nil
+	}
+}
+
+func (t *reftableTable) releaseFile() {
+	st := t.stack
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	t.readers--
+	st.clock++
+	t.used = st.clock
+	if t.readers == 0 {
+		st.cond.Broadcast()
+	}
+	st.mu.Unlock()
 }
 
 func reftableHashSize(format gitobj.ObjectFormat) (int, error) {
@@ -330,6 +486,7 @@ func readReftableList(ctx context.Context, rtRoot *os.Root) ([]string, error) {
 
 func openReftableTable(
 	ctx context.Context,
+	st *reftableStack,
 	rtRoot *os.Root,
 	name string,
 	format gitobj.ObjectFormat,
@@ -337,6 +494,13 @@ func openReftableTable(
 	inlineMaxBytes int64,
 	inlineUsed *int64,
 ) (*reftableTable, error) {
+	// Evict an idle table before opening a new file so the stack never exceeds
+	// maxOpen table descriptors, even transiently while loading a large stack.
+	if st != nil && len(st.openFiles) >= st.maxOpen {
+		if _, err := st.evictIdleLocked(); err != nil {
+			return nil, err
+		}
+	}
 	f, info, err := openReftableRegular(rtRoot, name)
 	if err != nil {
 		return nil, err
@@ -368,6 +532,13 @@ func openReftableTable(
 		_ = f.Close()
 		return nil, err
 	}
+	t.stack = st
+	t.info = info
+	if st != nil {
+		st.clock++
+		t.used = st.clock
+		st.openFiles[t] = struct{}{}
+	}
 	return t, nil
 }
 
@@ -398,9 +569,13 @@ func parseReftableTable(
 		return nil, fmt.Errorf("reftable %s exceeds %d bytes", name, reftableMaxTableBytes)
 	}
 	t := &reftableTable{
+		stack:          nil,
 		name:           name,
 		data:           data,
 		file:           file,
+		info:           nil,
+		readers:        0,
+		used:           0,
 		size:           size,
 		version:        0,
 		hdrLen:         0,
@@ -519,12 +694,17 @@ func (t *reftableTable) readAt(ctx context.Context, dst []byte, off int64) error
 		copy(dst, t.data[off:off+int64(len(dst))])
 		return nil
 	}
+	file, err := t.acquireFile(ctx)
+	if err != nil {
+		return err
+	}
+	defer t.releaseFile()
 	total := 0
 	for total < len(dst) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, err := t.file.ReadAt(dst[total:], off+int64(total))
+		n, err := file.ReadAt(dst[total:], off+int64(total))
 		total += n
 		if err != nil {
 			if errors.Is(err, io.EOF) && total == len(dst) {
@@ -534,6 +714,25 @@ func (t *reftableTable) readAt(ctx context.Context, dst []byte, off int64) error
 		}
 	}
 	return nil
+}
+
+func (t *reftableTable) readAtPartial(ctx context.Context, dst []byte, off int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if off < 0 || off >= t.size {
+		return 0, io.EOF
+	}
+	if t.data != nil {
+		n := copy(dst, t.data[off:])
+		return n, nil
+	}
+	file, err := t.acquireFile(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer t.releaseFile()
+	return file.ReadAt(dst, off)
 }
 
 // readBlock reads the block header at pos and, when the block is uncompressed
@@ -1044,6 +1243,7 @@ func (st *reftableStack) iterRefs(ctx context.Context, keep func(string) bool) (
 		return nil, nil
 	}
 	merged := make(map[gitobj.ReferenceName]*gitobj.Reference)
+	var retainedBytes int64
 	for i := len(st.tables) - 1; i >= 0; i-- {
 		t := st.tables[i]
 		if t.firstBlockType != reftableBlockRef {
@@ -1053,6 +1253,14 @@ func (st *reftableStack) iterRefs(ctx context.Context, keep func(string) bool) (
 			if len(merged) >= reftableMaxRefs {
 				return fmt.Errorf("reftable stack exceeds %d references", reftableMaxRefs)
 			}
+			entryBytes := int64(len(name))
+			if !deleted && ref != nil && ref.Type() == gitobj.SymbolicReference {
+				entryBytes += int64(len(ref.Target()))
+			}
+			if retainedBytes+entryBytes > reftableMaxRefBytes {
+				return fmt.Errorf("reftable stack references exceed %d bytes", reftableMaxRefBytes)
+			}
+			retainedBytes += entryBytes
 			if deleted {
 				merged[name] = nil
 				return nil
@@ -1195,6 +1403,7 @@ func (st *reftableStack) WalkLogs(
 		seen = make(map[reftableLogKey]struct{})
 	}
 	var totalUncomp int64
+	var seenBytes int64
 	for i := len(st.tables) - 1; i >= oldestLogTable; i-- {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1203,7 +1412,7 @@ func (st *reftableStack) WalkLogs(
 			continue
 		}
 		trackSeen := i > oldestLogTable
-		if err := st.tables[i].walkLogBlocks(ctx, seen, trackSeen, &totalUncomp, visit); err != nil {
+		if err := st.tables[i].walkLogBlocks(ctx, seen, trackSeen, &totalUncomp, &seenBytes, visit); err != nil {
 			return err
 		}
 	}
@@ -1215,6 +1424,7 @@ func (t *reftableTable) walkLogBlocks(
 	seen map[reftableLogKey]struct{},
 	trackSeen bool,
 	totalUncomp *int64,
+	seenBytes *int64,
 	visit func(table string, ref string, updateIndex uint64, entry reflogEntry) error,
 ) error {
 	var pos int64
@@ -1246,7 +1456,20 @@ func (t *reftableTable) walkLogBlocks(
 			return err
 		}
 		if bhdr[0] != reftableBlockLog {
-			if !first && bhdr[0] == reftableBlockIndex && (t.logIndexPos == 0 || pos == int64(t.logIndexPos)) {
+			// In a multi-level log index, child 'i' blocks precede the top-level
+			// index block at logIndexPos; accept the start of the log index section
+			// whenever logIndexPos > 0 and pos <= logIndexPos, verifying the root
+			// index block type when pos < logIndexPos.
+			if !first && bhdr[0] == reftableBlockIndex && t.logIndexPos > 0 && pos <= int64(t.logIndexPos) {
+				if pos < int64(t.logIndexPos) {
+					var rootType [1]byte
+					if err := t.readAt(ctx, rootType[:], int64(t.logIndexPos)); err != nil {
+						return err
+					}
+					if rootType[0] != reftableBlockIndex {
+						return fmt.Errorf("reftable %s expected log index block at offset %d, got 0x%02x", t.name, t.logIndexPos, rootType[0])
+					}
+				}
 				break
 			}
 			return fmt.Errorf("reftable %s expected log block at offset %d, got 0x%02x", t.name, pos, bhdr[0])
@@ -1274,7 +1497,7 @@ func (t *reftableTable) walkLogBlocks(
 		if nextPos <= compStart || nextPos > t.ftrOff {
 			return fmt.Errorf("reftable %s non-advancing log block at offset %d", t.name, pos)
 		}
-		if err := t.parseLogBlockRecords(ctx, decomp, seen, trackSeen, visit); err != nil {
+		if err := t.parseLogBlockRecords(ctx, decomp, seen, trackSeen, seenBytes, visit); err != nil {
 			return err
 		}
 		pos = nextPos
@@ -1324,6 +1547,7 @@ func (t *reftableTable) parseLogBlockRecords(
 	decomp []byte,
 	seen map[reftableLogKey]struct{},
 	trackSeen bool,
+	seenBytes *int64,
 	visit func(table string, ref string, updateIndex uint64, entry reflogEntry) error,
 ) error {
 	if len(decomp) < 2 {
@@ -1342,6 +1566,21 @@ func (t *reftableTable) parseLogBlockRecords(
 	var prevKey []byte
 	var prevRefBytes []byte
 	var prevRefName string
+	prevRefCharged := false
+	recordSeen := func(logKey reftableLogKey) error {
+		if len(seen) >= reftableMaxLogSeenEntries {
+			return fmt.Errorf("reftable %s log index exceeds %d entries", t.name, reftableMaxLogSeenEntries)
+		}
+		if !prevRefCharged {
+			if *seenBytes+int64(len(logKey.ref)) > reftableMaxLogSeenBytes {
+				return fmt.Errorf("reftable %s log index exceeds %d bytes", t.name, reftableMaxLogSeenBytes)
+			}
+			*seenBytes += int64(len(logKey.ref))
+			prevRefCharged = true
+		}
+		seen[logKey] = struct{}{}
+		return nil
+	}
 	for off, count := 0, 0; off < recEnd; count++ {
 		if count&0xff == 0 {
 			if err := ctx.Err(); err != nil {
@@ -1366,6 +1605,7 @@ func (t *reftableTable) parseLogBlockRecords(
 		} else {
 			refName = string(refBytes)
 			prevRefName = refName
+			prevRefCharged = false
 		}
 		prevRefBytes = refBytes
 		updateIndex := ^binary.BigEndian.Uint64(key[len(key)-8:])
@@ -1376,10 +1616,9 @@ func (t *reftableTable) parseLogBlockRecords(
 			off = valOff
 			if seen != nil && trackSeen {
 				if _, exists := seen[logKey]; !exists {
-					if len(seen) >= reftableMaxLogSeenEntries {
-						return fmt.Errorf("reftable %s log index exceeds %d entries", t.name, reftableMaxLogSeenEntries)
+					if err := recordSeen(logKey); err != nil {
+						return err
 					}
-					seen[logKey] = struct{}{}
 				}
 			}
 		case reftableLogUpdate:
@@ -1393,10 +1632,9 @@ func (t *reftableTable) parseLogBlockRecords(
 					break
 				}
 				if trackSeen {
-					if len(seen) >= reftableMaxLogSeenEntries {
-						return fmt.Errorf("reftable %s log index exceeds %d entries", t.name, reftableMaxLogSeenEntries)
+					if err := recordSeen(logKey); err != nil {
+						return err
 					}
-					seen[logKey] = struct{}{}
 				}
 			}
 			if isSentinel {
@@ -1677,7 +1915,7 @@ func (r *reftableByteReader) fill() error {
 		return io.EOF
 	}
 	toRead := min(int64(len(r.buf)), r.end-r.off)
-	n, err := r.table.file.ReadAt(r.buf[:toRead], r.off)
+	n, err := r.table.readAtPartial(r.ctx, r.buf[:toRead], r.off)
 	if n > 0 {
 		r.bufPos = 0
 		r.bufLen = n

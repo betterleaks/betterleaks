@@ -114,7 +114,7 @@ func openStackModes(t *testing.T, gitDir string, format gitobj.ObjectFormat, fn 
 				base, openErr := os.OpenRoot(gitDir)
 				require.NoError(t, openErr)
 				defer base.Close()
-				st, err = openReftableStackWith(t.Context(), base, "reftable", format, 0, nil)
+				st, err = openReftableStackWith(t.Context(), base, "reftable", format, 0, reftableMaxOpenFiles, nil)
 			}
 			require.NoError(t, err)
 			defer st.Close()
@@ -979,6 +979,215 @@ func TestReftableLogs(t *testing.T) {
 		}))
 		require.True(t, sawWTLog)
 	})
+
+	t.Run("multi-level-log-index", func(t *testing.T) {
+		repo := initReftableRepo(t, gitobj.SHA1)
+		gitReftable(t, repo, nil, "config", "reftable.blockSize", "256")
+		head := commitReftableFile(t, repo, "f.txt", "data\n", "initial", nil)
+
+		const branchCount = 150
+		var batch strings.Builder
+		for i := range branchCount {
+			fmt.Fprintf(&batch, "create refs/heads/log-branch-%04d %s\n", i, head)
+		}
+		logMsg := "multi-level-log-" + strings.Repeat("x", 80)
+		gitReftableInput(t, repo, batch.String(), nil, "update-ref", "--create-reflog", "-m", logMsg, "--stdin")
+		gitReftable(t, repo, nil, "pack-refs", "--all")
+
+		gitDir := filepath.Join(repo, ".git")
+		// Prove Git actually generated a compacted table with a multi-level log index
+		// where the first child 'i' block precedes footer.logIndexPos.
+		probe, err := openReftableStack(t.Context(), gitDir, gitobj.SHA1)
+		require.NoError(t, err)
+		defer probe.Close()
+		var sawMultiLevel bool
+		for _, tbl := range probe.tables {
+			if tbl.logIndexPos == 0 {
+				continue
+			}
+			pos := int64(tbl.logPos)
+			if pos == 0 && tbl.firstBlockType == reftableBlockLog {
+				pos = 0
+			}
+			for pos < tbl.ftrOff {
+				hdrOff := pos
+				hdrOverhead := int64(4)
+				if pos == 0 {
+					hdrOff = int64(tbl.hdrLen)
+					hdrOverhead = int64(tbl.hdrLen) + 4
+				}
+				var bhdr [4]byte
+				require.NoError(t, tbl.readAt(t.Context(), bhdr[:], hdrOff))
+				if bhdr[0] == reftableBlockIndex {
+					if pos < int64(tbl.logIndexPos) {
+						sawMultiLevel = true
+					}
+					break
+				}
+				require.Equal(t, byte(reftableBlockLog), bhdr[0])
+				wantUncomp := int64(readUint24(bhdr[1:4])) - hdrOverhead
+				_, nextPos, err := tbl.inflateLogBlock(t.Context(), hdrOff+4, wantUncomp)
+				require.NoError(t, err)
+				pos = nextPos
+			}
+		}
+		require.True(t, sawMultiLevel, "expected Git to generate a multi-level log index with child 'i' block before logIndexPos")
+
+		openStackModes(t, gitDir, gitobj.SHA1, func(t *testing.T, st *reftableStack) {
+			seenBranches := make(map[string]bool, branchCount)
+			var sawHead bool
+			require.NoError(t, st.WalkLogs(t.Context(), func(_, ref string, _ uint64, e reflogEntry) error {
+				if ref == "HEAD" && e.new.String() == head {
+					sawHead = true
+				}
+				if strings.HasPrefix(ref, "refs/heads/log-branch-") {
+					require.Equal(t, logMsg, e.message)
+					seenBranches[ref] = true
+				}
+				return nil
+			}))
+			require.True(t, sawHead)
+			require.Len(t, seenBranches, branchCount)
+		})
+	})
+}
+
+func TestReftableOpenFilePool(t *testing.T) {
+	zero20 := make([]byte, 20)
+	const (
+		tableCount = 32
+		maxOpen    = 2
+	)
+
+	tables := make(map[string][]byte, tableCount)
+	order := make([]string, 0, tableCount)
+	for i := range tableCount {
+		ui := uint64(i + 1)
+		id := bytes.Repeat([]byte{byte(i + 1)}, 20)
+		hdr := buildReftableHeader(1, 4096, ui, ui, "")
+		refName := fmt.Sprintf("refs/heads/t-%03d", i)
+		rblk := encodeRefBlock(true, len(hdr), []synthRecord{
+			{key: []byte(refName), valType: reftableValHash, payload: encodeHashPayload(0, id)},
+		}, 16)
+		logPos := uint64(len(hdr) + len(rblk))
+		gblk := encodeLogBlock(false, len(hdr), []synthRecord{
+			{key: encodeLogKey(refName, ui), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, id, "Pool", "pool@test", 1700000000+ui, 0, fmt.Sprintf("msg-%03d\n", i))},
+		}, 16)
+		raw := append(append(append(append([]byte(nil), hdr...), rblk...), gblk...), buildReftableFooter(hdr, 0, 0, 0, logPos, 0)...)
+		name := fmt.Sprintf("0x%012x-0x%012x-00000000.ref", ui, ui)
+		tables[name] = raw
+		order = append(order, name)
+	}
+	root := writeSyntheticStack(t, tables, order)
+
+	t.Run("inline-stack-releases-root", func(t *testing.T) {
+		st, err := openReftableStack(t.Context(), root, gitobj.SHA1)
+		require.NoError(t, err)
+		defer st.Close()
+		require.Nil(t, st.root)
+		require.Empty(t, st.openFiles)
+	})
+
+	t.Run("bounded-descriptors-across-reads-and-concurrency", func(t *testing.T) {
+		base, err := os.OpenRoot(root)
+		require.NoError(t, err)
+		defer base.Close()
+
+		st, err := openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, 0, maxOpen, nil)
+		require.NoError(t, err)
+		defer st.Close()
+		require.NotNil(t, st.root)
+		require.LessOrEqual(t, len(st.openFiles), maxOpen)
+
+		// Lookup across all tables (oldest evicted tables must reopen cleanly).
+		for i := range tableCount {
+			refName := gitobj.ReferenceName(fmt.Sprintf("refs/heads/t-%03d", i))
+			ref, err := st.Lookup(t.Context(), refName)
+			require.NoError(t, err)
+			require.Equal(t, strings.Repeat(fmt.Sprintf("%02x", i+1), 20), ref.Hash().String())
+			st.mu.Lock()
+			openCount := len(st.openFiles)
+			st.mu.Unlock()
+			require.LessOrEqual(t, openCount, maxOpen)
+		}
+
+		// IterRefs and WalkLogs across all evicted tables.
+		refs, err := st.IterRefs(t.Context())
+		require.NoError(t, err)
+		require.Len(t, refs, tableCount)
+		st.mu.Lock()
+		require.LessOrEqual(t, len(st.openFiles), maxOpen)
+		st.mu.Unlock()
+
+		logCount := 0
+		require.NoError(t, st.WalkLogs(t.Context(), func(_, _ string, _ uint64, _ reflogEntry) error {
+			logCount++
+			return nil
+		}))
+		require.Equal(t, tableCount, logCount)
+		st.mu.Lock()
+		require.LessOrEqual(t, len(st.openFiles), maxOpen)
+		st.mu.Unlock()
+
+		// Concurrent Lookup stress under -race with maxOpen = 2.
+		var wg sync.WaitGroup
+		errs := make(chan error, 16)
+		for g := range 16 {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				for step := range tableCount {
+					idx := (worker*7 + step) % tableCount
+					refName := gitobj.ReferenceName(fmt.Sprintf("refs/heads/t-%03d", idx))
+					ref, err := st.Lookup(t.Context(), refName)
+					if err != nil {
+						errs <- err
+						return
+					}
+					want := strings.Repeat(fmt.Sprintf("%02x", idx+1), 20)
+					if ref.Hash().String() != want {
+						errs <- fmt.Errorf("got %s, want %s", ref.Hash(), want)
+						return
+					}
+				}
+			}(g)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			require.NoError(t, err)
+		}
+		st.mu.Lock()
+		require.LessOrEqual(t, len(st.openFiles), maxOpen)
+		st.mu.Unlock()
+	})
+
+	t.Run("evicted-table-replaced-or-removed", func(t *testing.T) {
+		modRoot := writeSyntheticStack(t, tables, order[:4])
+		base, err := os.OpenRoot(modRoot)
+		require.NoError(t, err)
+		defer base.Close()
+
+		st, err := openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, 0, 1, nil)
+		require.NoError(t, err)
+		defer st.Close()
+		// With maxOpen=1, order[0]..order[2] were evicted and only order[3] is open.
+		require.Nil(t, st.tables[0].file)
+		require.Nil(t, st.tables[1].file)
+
+		// Replace evicted table[0] with a different file (different inode/contents).
+		replacedPath := filepath.Join(modRoot, "reftable", order[0])
+		tmpPath := replacedPath + ".new"
+		require.NoError(t, os.WriteFile(tmpPath, tables[order[0]], 0600))
+		require.NoError(t, os.Rename(tmpPath, replacedPath))
+		_, err = st.Lookup(t.Context(), "refs/heads/t-000")
+		require.ErrorContains(t, err, "changed while scanning")
+
+		// Remove evicted table[1].
+		require.NoError(t, os.Remove(filepath.Join(modRoot, "reftable", order[1])))
+		_, err = st.Lookup(t.Context(), "refs/heads/t-001")
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
 }
 
 func TestReftableCompactionReloadRetry(t *testing.T) {
@@ -1005,7 +1214,7 @@ func TestReftableCompactionReloadRetry(t *testing.T) {
 		defer base.Close()
 
 		attempts := 0
-		st, err := openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, reftableInlineMaxBytes, func(attempt int, name string) {
+		st, err := openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, reftableInlineMaxBytes, reftableMaxOpenFiles, func(attempt int, name string) {
 			attempts = attempt + 1
 			if attempt == 0 && name == "0x01-old.ref" {
 				// Simulate Git auto-compaction unlinking old table and updating tables.list.
@@ -1029,7 +1238,7 @@ func TestReftableCompactionReloadRetry(t *testing.T) {
 		defer base.Close()
 
 		attempts := 0
-		_, err = openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, reftableInlineMaxBytes, func(attempt int, _ string) {
+		_, err = openReftableStackWith(t.Context(), base, "reftable", gitobj.SHA1, reftableInlineMaxBytes, reftableMaxOpenFiles, func(attempt int, _ string) {
 			attempts = attempt + 1
 		})
 		require.ErrorIs(t, err, os.ErrNotExist)
@@ -1423,10 +1632,21 @@ func TestReftableAdversarial(t *testing.T) {
 		logIdxBlk := encodeIndexBlock(false, len(hdr), []synthRecord{
 			{key: encodeLogKey("HEAD", 1), valType: 0, payload: encodeReftableVarint(0)},
 		}, 16)
-		// Valid 'g' followed by 'i' at logIndexPos succeeds.
+		// Valid 'g' followed by 1-level 'i' at logIndexPos succeeds.
 		validLogIdxPos := uint64(len(hdr) + len(validG))
 		rawValidLogIdx := append(append(append(append([]byte(nil), hdr...), validG...), logIdxBlk...), buildReftableFooter(hdr, 0, 0, 0, 0, validLogIdxPos)...)
 		tbl, err = parseReftableBytes(t.Context(), "goodlogidx.ref", rawValidLogIdx, gitobj.SHA1)
+		require.NoError(t, err)
+		st = &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+		require.NoError(t, st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil }))
+
+		// Valid 'g' followed by 2-level 'i' (child 'i' before root 'i' at logIndexPos) succeeds.
+		rootLogIdxPos := validLogIdxPos + uint64(len(logIdxBlk))
+		rootLogIdxBlk := encodeIndexBlock(false, len(hdr), []synthRecord{
+			{key: encodeLogKey("HEAD", 1), valType: 0, payload: encodeReftableVarint(validLogIdxPos)},
+		}, 16)
+		rawTwoLevelLogIdx := append(append(append(append(append([]byte(nil), hdr...), validG...), logIdxBlk...), rootLogIdxBlk...), buildReftableFooter(hdr, 0, 0, 0, 0, rootLogIdxPos)...)
+		tbl, err = parseReftableBytes(t.Context(), "goodlogidx2.ref", rawTwoLevelLogIdx, gitobj.SHA1)
 		require.NoError(t, err)
 		st = &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
 		require.NoError(t, st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil }))
@@ -1440,7 +1660,9 @@ func TestReftableAdversarial(t *testing.T) {
 			{name: "truncated-trailing-bytes", trailing: []byte{reftableBlockLog, 0x00}, wantErr: "truncated log block header"},
 			{name: "corrupt-zero-block-type", trailing: []byte{0x00, 0x00, 0x00, 0x06, 0x00, 0x00}, wantErr: "expected log block"},
 			{name: "unexpected-ref-block-after-log", trailing: encodeRefBlock(false, len(hdr), []synthRecord{{key: []byte("HEAD"), valType: reftableValDelete, payload: encodeReftableVarint(0)}}, 16), wantErr: "expected log block"},
-			{name: "misplaced-index-before-logIndexPos", trailing: append(append([]byte(nil), logIdxBlk...), logIdxBlk...), logIdxPos: validLogIdxPos + uint64(len(logIdxBlk)), wantErr: "expected log block"},
+			{name: "index-without-logIndexPos", trailing: logIdxBlk, logIdxPos: 0, wantErr: "expected log block"},
+			{name: "index-after-logIndexPos", trailing: logIdxBlk, logIdxPos: uint64(len(hdr) + 4), wantErr: "expected log block"},
+			{name: "logIndexPos-not-index-block", trailing: append(append([]byte(nil), logIdxBlk...), encodeRefBlock(false, len(hdr), []synthRecord{{key: []byte("HEAD"), valType: reftableValDelete, payload: encodeReftableVarint(0)}}, 16)...), logIdxPos: rootLogIdxPos, wantErr: "expected log index block"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				raw := append(append(append(append([]byte(nil), hdr...), validG...), tc.trailing...), buildReftableFooter(hdr, 0, 0, 0, 0, tc.logIdxPos)...)
@@ -1696,8 +1918,41 @@ func TestReftableAdversarial(t *testing.T) {
 		_, err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblRefs}}).IterRefs(t.Context())
 		require.ErrorContains(t, err, "exceeds 5 references")
 
+		// 1b. IterRefs expanded byte bound stops prefix-compressed name and symref target amplification
+		// even well below reftableMaxRefs.
+		reftableMaxRefs = origMaxRefs
+		origMaxRefBytes := reftableMaxRefBytes
+		reftableMaxRefBytes = 1024
+		defer func() { reftableMaxRefBytes = origMaxRefBytes }()
+		longPrefix := "refs/heads/" + strings.Repeat("a", 500) + "/"
+		var wideRefRecs []synthRecord
+		for i := range 5 {
+			wideRefRecs = append(wideRefRecs, synthRecord{
+				key:     fmt.Appendf(nil, "%s%02d", longPrefix, i),
+				valType: reftableValDelete,
+				payload: encodeReftableVarint(0),
+			})
+		}
+		wideBlk := encodeRefBlock(true, len(hdr), wideRefRecs, 16)
+		tblWideRefs, err := parseReftableBytes(t.Context(), "widerefs.ref", append(append(append([]byte(nil), hdr...), wideBlk...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		_, err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblWideRefs}}).IterRefs(t.Context())
+		require.ErrorContains(t, err, "references exceed 1024 bytes")
+
+		// Symref targets count toward reftableMaxRefBytes too.
+		symTarget := "refs/heads/" + strings.Repeat("t", 600)
+		symWideBlk := encodeRefBlock(true, len(hdr), []synthRecord{
+			{key: []byte("HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, symTarget)},
+			{key: []byte("refs/remotes/origin/HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, symTarget)},
+		}, 16)
+		tblWideSym, err := parseReftableBytes(t.Context(), "widesym.ref", append(append(append([]byte(nil), hdr...), symWideBlk...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		_, err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblWideSym}}).IterRefs(t.Context())
+		require.ErrorContains(t, err, "references exceed 1024 bytes")
+		reftableMaxRefBytes = origMaxRefBytes
+
 		// 2. WalkLogs skips seen allocation when older tables have no logs, and
-		// enforces reftableMaxLogSeenEntries when older tables DO have logs.
+		// enforces reftableMaxLogSeenEntries and reftableMaxLogSeenBytes when older tables DO have logs.
 		origMaxSeen := reftableMaxLogSeenEntries
 		reftableMaxLogSeenEntries = 4
 		defer func() { reftableMaxLogSeenEntries = origMaxSeen }()
@@ -1735,6 +1990,36 @@ func TestReftableAdversarial(t *testing.T) {
 			return nil
 		})
 		require.ErrorContains(t, err, "log index exceeds 4 entries")
+
+		// 2b. WalkLogs seen byte bound stops prefix-compressed distinct ref names while
+		// charging repeated same-ref entries only once.
+		reftableMaxLogSeenEntries = origMaxSeen
+		origMaxSeenBytes := reftableMaxLogSeenBytes
+		reftableMaxLogSeenBytes = 1024
+		defer func() { reftableMaxLogSeenBytes = origMaxSeenBytes }()
+
+		sameLongRef := "refs/heads/" + strings.Repeat("r", 600)
+		var sameRefDels []synthRecord
+		for ui := uint64(5); ui >= 1; ui-- {
+			sameRefDels = append(sameRefDels, synthRecord{key: encodeLogKey(sameLongRef, ui), valType: reftableLogDelete})
+		}
+		tblSameRef, err := parseReftableBytes(t.Context(), "sameref.ref", append(append(append([]byte(nil), hdrNew...), encodeLogBlock(true, len(hdrNew), sameRefDels, 16)...), buildReftableFooter(hdrNew, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		require.NoError(t, (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblWithLogOld, tblSameRef}}).WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error {
+			return nil
+		}), "repeated log entries for the same interned ref name should only charge once")
+
+		var distinctRefDels []synthRecord
+		for i := range 3 {
+			distinctRefDels = append(distinctRefDels, synthRecord{key: encodeLogKey(fmt.Sprintf("%s-%02d", sameLongRef, i), 10), valType: reftableLogDelete})
+		}
+		tblDistinctRefs, err := parseReftableBytes(t.Context(), "distinctrefs.ref", append(append(append([]byte(nil), hdrNew...), encodeLogBlock(true, len(hdrNew), distinctRefDels, 16)...), buildReftableFooter(hdrNew, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblWithLogOld, tblDistinctRefs}}).WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error {
+			return nil
+		})
+		require.ErrorContains(t, err, "log index exceeds 1024 bytes")
+		reftableMaxLogSeenBytes = origMaxSeenBytes
 
 		// 3. Cumulative uncompressed log bytes bound stops multi-block zip amplification.
 		origMaxTotal := reftableMaxTotalLogBytes
