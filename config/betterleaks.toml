@@ -5606,8 +5606,8 @@ entropy(finding["secret"]) < 3.3 || tokenRatio(finding["secret"]) >= 2.5
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "github-app-client-id"
-description = "Github OAuth client ID, used as a component of the github-app-client-secret rule."
-regex = '''(?i)\b(Iv1\.[0-9a-f]{16}|Iv23[A-Za-z0-9]{16}|Ov23[A-Za-z0-9]{16})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
+description = "Detected a GitHub Client ID, used to identify New GitHub OAuth or New/Legacy GitHub App integrations."
+regex = '''(?i)\b((?:Iv1\.[0-9a-f]{16}|[IO]v23[A-Za-z0-9]{16}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "medium"
 keywords = [
     "iv1.",
@@ -5624,27 +5624,27 @@ entropy(finding["secret"]) <= 3.0
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "github-app-client-secret"
-description = "Github OAuth client secret, which may allow OAuth client authentication."
-regex = '''(?:(?i:(?:\b|_|(?:^|[\s"'\x60(])(?-i:-D))(?:github)(?:__|[ :_.-])?(?:(?:(?:oauth|oauth2|app|api|sdk|s2s|connect|sso|oidc|login|auth|web|sandbox|live|prod|production|dev|development|staging|stage|test)(?:__|[ :_.-])?){0,2}(?:client[ _.-]?secret|app[ _.-]?secret|application[ _.-]?secret|consumer[ _.-]?secret|api[ _.-]?secret|api[ _.-]?key[ _.-]?secret|secret[ _.-]?key|client[ _.-]?credential)|(?:(?:sandbox|live|prod|production|dev|development|staging|stage|test)(?:__|[ :_.-])?)?(?:secret))(?:(?:__|[:_.-])(?:sandbox|live|prod|production|dev|development|staging|stage|test))?[ \t]{0,20}[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}|(?i:(?:(?:(?:(?m:^)|[^=!\s"'\x60]|[^=!]=)[ \t]*["'\x60]?\b(?:new|create|make|init|configure|setup|async|add|use)?_?(?:github)[^\n(){}\[\];,]*(?:\r?\n[ \t]*(?:\.|::)[^\n(){}\[\];,]*)?[({\[]|(?m:^)[ \t]*\[\[?[^\]\n]*?\b(?:github)[\w-]*["']?(?:\.(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client))?[ \t]*\]\]?[ \t]*(?:#[^\n]*)?\r?\n)(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?\(?\r?\n){0,8}?(?:(?:[^\n()\]}"'\x60]|"[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|\([^()\n]*\)|\{[^{}\n]*\}|[^\n()\]}"'\x60]\[[^\[\]\n]*\])*?(?:[^\w\n"'\x60()\]}.-]|(?:options|config(?:uration)?|settings|credentials|auth|dict)\())??(?:(?:self|this|config|options|opts|o|opt|cfg)\.)?|(?m:^)[ \t]*["']?(?:github)[\w-]*["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n(?:[ \t]+["']?(?:(?:client[ _.-]?)?(?:options|config|settings|credentials|auth)|client)["']?[ \t]*:[ \t]*(?:#[^\n]*)?\r?\n)?(?:(?:[ \t]+["']?[\w.-]+["']?[ \t]*:[ \t]+[^\s#][^\n]*)?[ \t]*(?:#[^\n]*)?\r?\n){0,8}?[ \t]+)["'\x60]?(?:(?:(?:(?:oauth|oauth2|app|api|sdk|s2s|connect|sso|oidc|login|auth|web|sandbox|live|prod|production|dev|development|staging|stage|test)(?:__|[ :_.-])?){0,2}(?:client[ _.-]?secret|app[ _.-]?secret|application[ _.-]?secret|consumer[ _.-]?secret|api[ _.-]?secret|api[ _.-]?key[ _.-]?secret|secret[ _.-]?key|client[ _.-]?credential))(?:(?:__|[:_.-])(?:sandbox|live|prod|production|dev|development|staging|stage|test))?)["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?|\b(?:name|key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?:github)(?:__|[ :_.-])?(?:(?:(?:oauth|oauth2|app|api|sdk|s2s|connect|sso|oidc|login|auth|web|sandbox|live|prod|production|dev|development|staging|stage|test)(?:__|[ :_.-])?){0,2}(?:client[ _.-]?secret|app[ _.-]?secret|application[ _.-]?secret|consumer[ _.-]?secret|api[ _.-]?secret|api[ _.-]?key[ _.-]?secret|secret[ _.-]?key|client[ _.-]?credential)|(?:(?:sandbox|live|prod|production|dev|development|staging|stage|test)(?:__|[ :_.-])?)?(?:secret))(?:(?:__|[:_.-])(?:sandbox|live|prod|production|dev|development|staging|stage|test))?["']?(?:[ \t]*,[ \t]*|[ \t]*\r?\n[ \t]*|[ \t]+)["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?))([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+description = "Detected a GitHub Client Secret, which may compromise GitHub New OAuth or New/Legacy GitHub App integrations."
+regex = '''(?i:(?:(?:client)?[_.-]?(?:token|key|secret|password))(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "medium"
-keywords = ["github"]
+keywords = [
+    "iv1.",
+    "iv23",
+    "ov23",
+]
 validate = '''
-let client_id = components["github-app-client-id"]?.secret ?? "";
-let client_secret = finding["secret"];
-client_id == "" ? {"result": "needs_validation", "reason": "validation needs the github-app-client-id value set beside the secret"} :
-(
 let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
-let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + client_secret))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+let client_id = components["github-app-client-id"]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
 (r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
 (r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
 validate.unknown(r)
-)
 '''
 filter = '''
 entropy(finding["secret"]) <= 3.0
 '''
 components = [
-    { id = "github-app-client-id", optional = true, within = "5L" },
+    { id = "github-app-client-id", within = "5L" },
 ]
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -5788,20 +5788,15 @@ matchesAny(finding["match"], [`(?i)^[^\w]?client[_.-]*id["'\x60]?[ \t]*(?:\?=|:{
 id = "github-legacy-oauth-client-secret"
 description = "Detected a legacy GitHub OAuth app client secret paired with a nearby client ID."
 regex = '''(?im)(?:^|[^\w.\-\r\n])(?:(?:[a-z0-9]+[_.-]+)*(?:github|gh)[a-z0-9_.-]*(?:secret|token)[a-z0-9_.-]*|client[_.-]*(?:secret|token))["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])[ \t]*(?:"([0-9a-f]{40})"|'([0-9a-f]{40})'|\x60([0-9a-f]{40})\x60|([0-9a-f]{40})(?:[\s,;)}\]]|$))'''
-specificity = 1
 confidence = "medium"
 keywords = ["github"]
 validate = '''
-let client_id = components["github-legacy-oauth-client-id"]?.secret ?? "";
-let client_secret = finding["secret"];
-client_id == "" ? {"result": "needs_validation", "reason": "validation needs the github-legacy-oauth-client-id value set beside the secret"} :
-(
 let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
-let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + client_secret))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
+let client_id = components["github-legacy-oauth-client-id"]?.secret ?? "";
+let r = http.post(base_url + "/applications/" + client_id + "/token", {"Accept": "application/vnd.github+json", "Content-Type": "application/json", "Authorization": "Basic " + base64.encode(bytes(client_id + ":" + finding["secret"]))}, "{\"access_token\":\"gho_dummy000000000000000000000000000000\"}");
 (r.status == 404 && r.json?.message == "Not Found" && string(r.json?.documentation_url ?? "") contains "oauth-applications#check-a-token") ? {"result": "valid"} :
 (r.status == 401 && r.json?.message == "Bad credentials") ? {"result": "invalid"} :
 validate.unknown(r)
-)
 '''
 filter = '''
 matchesAny(finding["match"], [`(?i)^[^\w]?client[_.-]*(?:secret|token)["'\x60]?[ \t]*(?:\?=|:{1,3}=|=>|\|\||[=:>,])`]) && (

@@ -150,11 +150,10 @@ func checkTokenURL(raw string) error {
 	return nil
 }
 
-// OAuthValidateExpr makes expr the ValidateExpr of a client secret rule with
+// oauthValidateExpr makes expr the ValidateExpr of a client secret rule with
 // clientIDRule as a component. expr can use client_id, the ID beside the
 // secret, and client_secret. Without an ID the result is needs_validation.
-// OAuthApp uses it; call it directly only for a rule OAuthApp can't build.
-func OAuthValidateExpr(clientIDRule, expr string) string {
+func oauthValidateExpr(clientIDRule, expr string) string {
 	return `let client_id = components[` + strconv.Quote(clientIDRule) + `]?.secret ?? "";` + "\n" +
 		`let client_secret = finding["secret"];` + "\n" +
 		`client_id == "" ? ` + oauthNeedsValue(clientIDRule) + ` :` + "\n" +
@@ -167,7 +166,7 @@ func oauthNeedsValue(ruleID string) string {
 
 var (
 	// oauthBindingDeclaration finds a custom expression declaring a variable
-	// OAuthValidateExpr already declares.
+	// oauthValidateExpr already declares.
 	oauthBindingDeclaration = regexp.MustCompile(`\blet\s+(client_id|client_secret)\b`)
 	// oauthComponentRef finds the other rules a custom expression reads.
 	oauthComponentRef = regexp.MustCompile(`\bcomponents\[\s*"([^"]+)"\s*\]`)

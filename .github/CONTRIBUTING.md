@@ -249,6 +249,11 @@ builder already recognizes common SDK and framework spellings such as
 work is [validation](#validating-the-pair), because few providers answer
 exactly as the OAuth spec says.
 
+Don't use `OAuthApp` when the client ID alone identifies the provider and the
+secret often sits in a plain `client_secret` field. `OAuthApp` reports a secret
+only when something names the provider, so it would miss those pairs. Write two
+rules that require the ID instead, as `rules/github.go` does.
+
 #### How values are matched
 
 There are two ways a value can be found:
@@ -386,11 +391,6 @@ Aikido, Finicity, Lark, PayPal and Wiz are examples. If so:
   tests fail any validator that sends `grant_type=client_credentials`, in
   the body or the URL, without an entry. They can't see a grant inside a JSON
   body, as Finicity and Lark send, so reviewers check those by hand.
-
-A rule `OAuthApp` can't build, such as GitHub's legacy OAuth rules, can still
-use the same expression: wrap it with
-`rulebuilder.OAuthValidateExpr(clientIDRule, expr)` to set `client_id` and
-`client_secret`, and say in a comment why the rule isn't an `OAuthApp`.
 
 #### Testing the pair
 

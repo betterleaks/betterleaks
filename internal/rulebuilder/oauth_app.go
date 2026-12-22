@@ -247,7 +247,7 @@ func (a OAuthApp) Rules() []config.Rule {
 		if m := oauthBindingDeclaration.FindStringSubmatch(a.ValidateExpr); m != nil {
 			fail("ValidateExpr", "declares %s, which is already set; use it as is", m[1])
 		}
-		validate = OAuthValidateExpr(idRule, a.ValidateExpr)
+		validate = oauthValidateExpr(idRule, a.ValidateExpr)
 		for _, m := range oauthComponentRef.FindAllStringSubmatch(a.ValidateExpr, -1) {
 			if m[1] != idRule && m[1] != secretRule {
 				extraComponents = appendNew(extraComponents, m[1])

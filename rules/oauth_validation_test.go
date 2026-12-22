@@ -440,11 +440,6 @@ func TestOAuthValidation(t *testing.T) {
 		{"finicity-client-secret", "other 404", map[string]string{"finicity-app-key": finicityTestAppKey}, []oauthResponse{{404, "", ""}}, "unknown"},
 		{"finicity-client-secret", "server error", map[string]string{"finicity-app-key": finicityTestAppKey}, []oauthResponse{{503, "", ""}}, "unknown"},
 
-		{"github-app-client-secret", "accepted", nil, []oauthResponse{
-			{404, `{"message": "Not Found", "documentation_url": "https://docs.github.com/rest/apps/oauth-applications#check-a-token"}`, ""},
-		}, "valid"},
-		{"github-app-client-secret", "rejected", nil, []oauthResponse{{401, `{"message": "Bad credentials"}`, ""}}, "invalid"},
-
 		{"lark-app-secret", "token issued", nil, []oauthResponse{
 			{200, `{"code": 0, "msg": "ok", "tenant_access_token": "t-test", "expire": 7200}`, "https://open.larksuite.com/open-apis/auth/v3/tenant_access_token/internal"},
 		}, "valid"},

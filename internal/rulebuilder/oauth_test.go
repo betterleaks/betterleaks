@@ -218,7 +218,7 @@ func TestOAuthAppRules(t *testing.T) {
 	assert.NotContains(t, secret.Keywords, "ac_oauth2")
 	assert.NotContains(t, secret.Keywords, "acproduction")
 	assert.Equal(t, []config.Component{{RuleID: "acme-client-id.1", Optional: true, Within: "5L"}}, secret.Components)
-	assert.Equal(t, OAuthValidateExpr("acme-client-id.1", acmeApp().ValidateExpr), secret.ValidateExpr)
+	assert.Equal(t, oauthValidateExpr("acme-client-id.1", acmeApp().ValidateExpr), secret.ValidateExpr)
 
 	// A Pair goes to the secret rule with the ID attached, and to the ID rule.
 	assert.Equal(t, []map[string]string{{"acme-client-id.1": acmeID}}, secret.Tests[0].Expect[0].ComponentSets)
@@ -691,7 +691,7 @@ us.result == "invalid" ? ` + OAuthTokenCheck(ClientSecretBasic, euURL) + ` : us)
 			for name, value := range tc.env {
 				t.Setenv(name, value)
 			}
-			result := runOAuthProbe(t, OAuthValidateExpr("acme-client-id.1", tc.expr), tc.components, tc.allowEnv, tc.steps)
+			result := runOAuthProbe(t, oauthValidateExpr("acme-client-id.1", tc.expr), tc.components, tc.allowEnv, tc.steps)
 			assert.Equal(t, tc.want, string(result.Status), result.Reason)
 			if tc.reason != "" {
 				assert.Equal(t, tc.reason, result.Reason)
