@@ -134,11 +134,7 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 	}
 	// A manually configured commondir can live outside the standard worktrees
 	// layout. Include that caller-selected Git directory without reading it twice.
-	rel, err := filepath.Rel(fs.objectRoot, fs.Root())
-	if err != nil {
-		return err
-	}
-	if rel != "." && filepath.Dir(rel) != "worktrees" {
+	if isCustomWorktreeGitDir(fs.objectRoot, fs.Root()) {
 		local, err := os.OpenRoot(fs.Root())
 		if err != nil {
 			return err
@@ -246,11 +242,7 @@ func (s *Source) reftableReflogs(ctx context.Context, store *objectStorage, root
 		}
 	}
 
-	rel, err := filepath.Rel(store.commonDir, store.gitDir)
-	if err != nil {
-		return err
-	}
-	if rel != "." && filepath.Dir(rel) != "worktrees" {
+	if isCustomWorktreeGitDir(store.commonDir, store.gitDir) {
 		wt, err := store.worktreeReftableStack()
 		if err != nil {
 			return err
@@ -260,6 +252,30 @@ func (s *Source) reftableReflogs(ctx context.Context, store *objectStorage, root
 		}
 	}
 	return ctx.Err()
+}
+
+// isCustomWorktreeGitDir reports whether gitDir is distinct from commonDir and
+// not a standard registered worktree directly under <commonDir>/worktrees.
+// Canonicalizing symlinks prevents double-scanning when paths differ only by a
+// symlink prefix, and a cross-volume filepath.Rel error on Windows means gitDir
+// lies outside commonDir.
+func isCustomWorktreeGitDir(commonDir, gitDir string) bool {
+	if commonDir == gitDir {
+		return false
+	}
+	if c, errC := filepath.EvalSymlinks(commonDir); errC == nil {
+		if g, errG := filepath.EvalSymlinks(gitDir); errG == nil {
+			commonDir, gitDir = c, g
+		}
+	}
+	if commonDir == gitDir {
+		return false
+	}
+	rel, err := filepath.Rel(commonDir, gitDir)
+	if err != nil {
+		return true
+	}
+	return rel != "." && filepath.Dir(rel) != "worktrees"
 }
 
 // Confine reads to the Git directory. Never follow journal symlinks or open

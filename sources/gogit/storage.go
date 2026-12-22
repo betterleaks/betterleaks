@@ -408,7 +408,7 @@ func (s *objectStorage) commonReftableStack() (*reftableStack, error) {
 }
 
 func (s *objectStorage) worktreeReftableStack() (*reftableStack, error) {
-	if s.gitDir == s.commonDir {
+	if s.gitDir == s.commonDir || samePath(s.gitDir, s.commonDir) {
 		return s.commonReftableStack()
 	}
 	s.worktreeReftableOnce.Do(func() {
@@ -575,38 +575,39 @@ func (s *objectStorage) readReftableRefs() error {
 	if err != nil {
 		return err
 	}
-	commonRefs, err := common.IterRefs(s.ctx)
-	if err != nil {
-		return err
-	}
-	if s.gitDir == s.commonDir {
+	if s.gitDir == s.commonDir || samePath(s.gitDir, s.commonDir) {
+		commonRefs, err := common.iterRefs(s.ctx, func(name string) bool {
+			return name == "HEAD" || strings.HasPrefix(name, "refs/")
+		})
+		if err != nil {
+			return err
+		}
 		for _, ref := range commonRefs {
-			name := ref.Name().String()
-			if name == "HEAD" || strings.HasPrefix(name, "refs/") {
-				s.refs[ref.Name()] = ref
-			}
+			s.refs[ref.Name()] = ref
 		}
 		return nil
 	}
+	commonRefs, err := common.iterRefs(s.ctx, func(name string) bool {
+		return strings.HasPrefix(name, "refs/") && !isPerWorktreeRef(name)
+	})
+	if err != nil {
+		return err
+	}
 	for _, ref := range commonRefs {
-		name := ref.Name().String()
-		if strings.HasPrefix(name, "refs/") && !isPerWorktreeRef(name) {
-			s.refs[ref.Name()] = ref
-		}
+		s.refs[ref.Name()] = ref
 	}
 	wt, err := s.worktreeReftableStack()
 	if err != nil {
 		return err
 	}
-	wtRefs, err := wt.IterRefs(s.ctx)
+	wtRefs, err := wt.iterRefs(s.ctx, func(name string) bool {
+		return name == "HEAD" || (strings.HasPrefix(name, "refs/") && isPerWorktreeRef(name))
+	})
 	if err != nil {
 		return err
 	}
 	for _, ref := range wtRefs {
-		name := ref.Name().String()
-		if name == "HEAD" || (strings.HasPrefix(name, "refs/") && isPerWorktreeRef(name)) {
-			s.refs[ref.Name()] = ref
-		}
+		s.refs[ref.Name()] = ref
 	}
 	return nil
 }

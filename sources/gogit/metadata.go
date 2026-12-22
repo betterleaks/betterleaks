@@ -42,8 +42,10 @@ func (s *Source) notes(ctx context.Context, r *repository, yield sources.Fragmen
 			continue
 		}
 		name := ref.Name()
-		if ref, err = gitobj.ResolveReference(r.Storer, name); err != nil {
-			return fmt.Errorf("notes ref %s: %w", name, err)
+		if ref.Type() == gitobj.SymbolicReference {
+			if ref, err = gitobj.ResolveReference(r.Storer, name); err != nil {
+				return fmt.Errorf("notes ref %s: %w", name, err)
+			}
 		}
 		walk := newWalk(r)
 		if err := walk.tip(ctx, ref.Hash()); err != nil {
@@ -139,9 +141,11 @@ func (s *Source) tagMessages(ctx context.Context, r *repository, yield sources.F
 		if err != nil {
 			return err
 		}
-		ref, err = gitobj.ResolveReference(r.Storer, ref.Name())
-		if err != nil {
-			return err
+		if ref.Type() == gitobj.SymbolicReference {
+			ref, err = gitobj.ResolveReference(r.Storer, ref.Name())
+			if err != nil {
+				return err
+			}
 		}
 		id := ref.Hash()
 		for depth := 0; ; depth++ {

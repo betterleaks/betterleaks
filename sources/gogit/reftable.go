@@ -307,6 +307,7 @@ func readReftableList(ctx context.Context, rtRoot *os.Root) ([]string, error) {
 		return nil, fmt.Errorf("reftable tables.list exceeds %d bytes", reftableMaxTablesListBytes)
 	}
 	var names []string
+	seen := make(map[string]struct{})
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
@@ -315,6 +316,10 @@ func readReftableList(ctx context.Context, rtRoot *os.Root) ([]string, error) {
 		if !isValidReftableFileName(line) {
 			return nil, fmt.Errorf("invalid reftable filename %q in tables.list", line)
 		}
+		if _, dup := seen[line]; dup {
+			return nil, fmt.Errorf("duplicate reftable filename %q in tables.list", line)
+		}
+		seen[line] = struct{}{}
 		names = append(names, line)
 		if len(names) > reftableMaxTables {
 			return nil, fmt.Errorf("reftable stack exceeds %d tables", reftableMaxTables)
@@ -531,7 +536,11 @@ func (t *reftableTable) readAt(ctx context.Context, dst []byte, off int64) error
 	return nil
 }
 
-func (t *reftableTable) readBlock(ctx context.Context, pos int64) (*reftableBlock, error) {
+// readBlock reads the block header at pos and, when the block is uncompressed
+// and matches want (or want == 0 for either 'r' or 'i'), reads its body and
+// restart table. Otherwise it returns a header-only reftableBlock so callers
+// stop without reading compressed 'g' spans or unwanted section blocks.
+func (t *reftableTable) readBlock(ctx context.Context, pos int64, want byte) (*reftableBlock, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -551,6 +560,19 @@ func (t *reftableTable) readBlock(ctx context.Context, pos int64) (*reftableBloc
 	btype := bhdr[0]
 	switch btype {
 	case reftableBlockRef, reftableBlockIndex:
+		if want != 0 && btype != want {
+			return &reftableBlock{
+				table:        t,
+				typ:          btype,
+				pos:          pos,
+				end:          0,
+				recStartRel:  recStartRel,
+				body:         nil,
+				recEnd:       0,
+				restartTable: nil,
+				restartCount: 0,
+			}, nil
+		}
 	case reftableBlockObj, reftableBlockLog:
 		// 'g' blocks are zlib-compressed (their header length is the
 		// uncompressed length, not the on-disk span) and 'o' blocks are not
@@ -848,7 +870,7 @@ func (b *reftableBlock) searchRef(target string) (reftableLookupResult, error) {
 		prevKey = key
 		off = nextOff
 	}
-	return empty, nil
+	return reftableLookupResult{ref: nil, found: false, deleted: false, stopSearch: lo < b.restartCount}, nil
 }
 
 // Lookup resolves name across the stack from newest table to oldest, honoring
@@ -895,7 +917,7 @@ func (t *reftableTable) lookupRef(ctx context.Context, target string) (reftableL
 		if err := ctx.Err(); err != nil {
 			return empty, err
 		}
-		blk, err := t.readBlock(ctx, pos)
+		blk, err := t.readBlock(ctx, pos, reftableBlockRef)
 		if err != nil {
 			return empty, err
 		}
@@ -933,7 +955,7 @@ func (t *reftableTable) lookupRefIndexed(ctx context.Context, target string) (re
 		if pos >= t.ftrOff {
 			break
 		}
-		blk, err := t.readBlock(ctx, pos)
+		blk, err := t.readBlock(ctx, pos, reftableBlockIndex)
 		if err != nil {
 			return empty, err
 		}
@@ -982,7 +1004,7 @@ func (t *reftableTable) lookupRefIndexed(ctx context.Context, target string) (re
 		if err := ctx.Err(); err != nil {
 			return empty, err
 		}
-		blk, err := t.readBlock(ctx, curPos)
+		blk, err := t.readBlock(ctx, curPos, 0)
 		if err != nil {
 			return empty, err
 		}
@@ -1011,6 +1033,10 @@ func (t *reftableTable) lookupRefIndexed(ctx context.Context, target string) (re
 // IterRefs streams all 'r' blocks across the stack, merges newest-over-oldest
 // honoring 0x0 deletion tombstones, and returns the sorted slice of live refs.
 func (st *reftableStack) IterRefs(ctx context.Context) ([]*gitobj.Reference, error) {
+	return st.iterRefs(ctx, nil)
+}
+
+func (st *reftableStack) iterRefs(ctx context.Context, keep func(string) bool) ([]*gitobj.Reference, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1023,10 +1049,7 @@ func (st *reftableStack) IterRefs(ctx context.Context) ([]*gitobj.Reference, err
 		if t.firstBlockType != reftableBlockRef {
 			continue
 		}
-		if err := t.walkRefBlocks(ctx, func(name gitobj.ReferenceName, ref *gitobj.Reference, deleted bool) error {
-			if _, exists := merged[name]; exists {
-				return nil
-			}
+		if err := t.walkRefBlocks(ctx, keep, merged, func(name gitobj.ReferenceName, ref *gitobj.Reference, deleted bool) error {
 			if len(merged) >= reftableMaxRefs {
 				return fmt.Errorf("reftable stack exceeds %d references", reftableMaxRefs)
 			}
@@ -1054,6 +1077,8 @@ func (st *reftableStack) IterRefs(ctx context.Context) ([]*gitobj.Reference, err
 
 func (t *reftableTable) walkRefBlocks(
 	ctx context.Context,
+	keep func(string) bool,
+	merged map[gitobj.ReferenceName]*gitobj.Reference,
 	visit func(name gitobj.ReferenceName, ref *gitobj.Reference, deleted bool) error,
 ) error {
 	pos := int64(0)
@@ -1061,7 +1086,7 @@ func (t *reftableTable) walkRefBlocks(
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		blk, err := t.readBlock(ctx, pos)
+		blk, err := t.readBlock(ctx, pos, reftableBlockRef)
 		if err != nil {
 			return err
 		}
@@ -1082,6 +1107,7 @@ func (t *reftableTable) walkRefBlocks(
 			}
 			keyStr := string(key)
 			refName := gitobj.ReferenceName(keyStr)
+			skip := false
 			if !refName.IsSafe() {
 				if strings.HasPrefix(keyStr, "refs/") {
 					return fmt.Errorf("unsafe Git reference name %q", refName)
@@ -1090,6 +1116,13 @@ func (t *reftableTable) walkRefBlocks(
 				// in reftable that ReferenceName.IsSafe rejects for files-backend
 				// path safety. Skip them while keeping prevKey intact for prefix
 				// decompression.
+				skip = true
+			} else if keep != nil && !keep(keyStr) {
+				skip = true
+			} else if _, shadowed := merged[refName]; shadowed {
+				skip = true
+			}
+			if skip {
 				nextOff, err := skipRefValue(blk.body, valOff, blk.recEnd, valType, t.hashSize, t.name)
 				if err != nil {
 					return err
@@ -1206,20 +1239,17 @@ func (t *reftableTable) walkLogBlocks(
 			hdrOverhead = int64(t.hdrLen) + 4
 		}
 		if hdrOff+4 > t.ftrOff {
-			if first {
-				return fmt.Errorf("reftable %s truncated log block header at offset %d", t.name, pos)
-			}
-			break
+			return fmt.Errorf("reftable %s truncated log block header at offset %d", t.name, pos)
 		}
 		var bhdr [4]byte
 		if err := t.readAt(ctx, bhdr[:], hdrOff); err != nil {
 			return err
 		}
 		if bhdr[0] != reftableBlockLog {
-			if first {
-				return fmt.Errorf("reftable %s expected log block at offset %d, got 0x%02x", t.name, pos, bhdr[0])
+			if !first && bhdr[0] == reftableBlockIndex && (t.logIndexPos == 0 || pos == int64(t.logIndexPos)) {
+				break
 			}
-			break
+			return fmt.Errorf("reftable %s expected log block at offset %d, got 0x%02x", t.name, pos, bhdr[0])
 		}
 		first = false
 

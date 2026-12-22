@@ -178,6 +178,40 @@ func TestReflogsAndWorktrees(t *testing.T) {
 			}
 			require.Equal(t, 1, matches)
 		})
+		t.Run("reftable-symlinked-commondir-no-double-scan", func(t *testing.T) {
+			repo := initRepoWithRefFormat(t, "reftable")
+			commitFile(t, repo, "file", "TOKEN_MAIN\n", "main")
+			linked := filepath.Join(t.TempDir(), "linked")
+			gitFixture(t, repo, "worktree", "add", "--detach", linked)
+			commitFile(t, linked, "wt", "TOKEN_WT\n", "SYMLINK_WT_REFLOG_MARKER")
+
+			// Point commondir through a symlink to repo/.git so store.commonDir and
+			// store.gitDir have different string prefixes even though linked is a
+			// standard registered worktree under <common>/worktrees.
+			symCommon := filepath.Join(t.TempDir(), "common-link")
+			if err := os.Symlink(filepath.Join(repo, ".git"), symCommon); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			wtGitDir := filepath.Join(repo, ".git", "worktrees", "linked")
+			require.NoError(t, os.WriteFile(filepath.Join(wtGitDir, "commondir"), []byte(symCommon+"\n"), 0600))
+			require.False(t, isCustomWorktreeGitDir(symCommon, wtGitDir))
+			require.False(t, isCustomWorktreeGitDir(symCommon, filepath.Join(repo, ".git")))
+
+			t.Setenv("PATH", t.TempDir())
+			fs := collect(t, &Source{
+				RepoPath:             linked,
+				Include:              []string{"reflogs"},
+				Exclude:              []string{"history"},
+				AllowExternalObjects: true,
+			})
+			matches := 0
+			for _, f := range fs {
+				if strings.Contains(f.Raw, "SYMLINK_WT_REFLOG_MARKER") {
+					matches++
+				}
+			}
+			require.Equal(t, 1, matches, "symlinked commondir must not double-scan worktree reflogs")
+		})
 	}
 }
 

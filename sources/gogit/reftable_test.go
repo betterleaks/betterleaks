@@ -629,25 +629,25 @@ func TestReftableRefIndexLevels(t *testing.T) {
 
 				if tc.expectSiblings {
 					// Prove Git produced >=2 top-level sibling 'i' blocks.
-					b0, err := tbl.readBlock(t.Context(), int64(tbl.refIndexPos))
+					b0, err := tbl.readBlock(t.Context(), int64(tbl.refIndexPos), reftableBlockIndex)
 					require.NoError(t, err)
 					require.Equal(t, byte(reftableBlockIndex), b0.typ)
 					next, err := tbl.nextBlockPos(t.Context(), int64(tbl.refIndexPos), b0.end)
 					require.NoError(t, err)
 					require.Less(t, next, tbl.ftrOff)
-					b1, err := tbl.readBlock(t.Context(), next)
+					b1, err := tbl.readBlock(t.Context(), next, reftableBlockIndex)
 					require.NoError(t, err)
 					require.Equal(t, byte(reftableBlockIndex), b1.typ, "expected >=2 top-level sibling 'i' blocks")
 				}
 				if tc.expectTwoLevel {
 					// Prove root 'i' block descends into another 'i' block.
-					rootBlk, err := tbl.readBlock(t.Context(), int64(tbl.refIndexPos))
+					rootBlk, err := tbl.readBlock(t.Context(), int64(tbl.refIndexPos), reftableBlockIndex)
 					require.NoError(t, err)
 					require.Equal(t, byte(reftableBlockIndex), rootBlk.typ)
 					childPos, ok, err := rootBlk.searchIndex("refs/heads/group-00/branch-name-padding-00000")
 					require.NoError(t, err)
 					require.True(t, ok)
-					childBlk, err := tbl.readBlock(t.Context(), childPos)
+					childBlk, err := tbl.readBlock(t.Context(), childPos, reftableBlockIndex)
 					require.NoError(t, err)
 					require.Equal(t, byte(reftableBlockIndex), childBlk.typ, "expected 2-level 'i' -> 'i' -> 'r' index")
 				}
@@ -910,6 +910,42 @@ func TestReftableLogs(t *testing.T) {
 			var nextType [1]byte
 			require.NoError(t, tbl.readAt(t.Context(), nextType[:], nextPos))
 			require.Equal(t, byte(reftableBlockLog), nextType[0], "expected >=2 consecutive 'g' blocks")
+		})
+	})
+
+	t.Run("file-backed-multi-fill-log-block", func(t *testing.T) {
+		// Build a compressed 'g' block whose zlib stream exceeds 4 KiB (the
+		// reftableByteReader buffer size) followed by a second 'g' block so
+		// file-backed mode exercises multiple fill() calls and exact stream end.
+		var state uint32 = 0x12345678
+		incomp := make([]byte, 12<<10)
+		for i := range incomp {
+			state ^= state << 13
+			state ^= state >> 17
+			state ^= state << 5
+			incomp[i] = byte('!' + (state % 90))
+		}
+		bigMsg := string(incomp)
+		zero20 := make([]byte, 20)
+		one20 := bytes.Repeat([]byte{0x42}, 20)
+		hdr := buildReftableHeader(1, 0, 1, 2, "")
+		g1 := encodeLogBlock(true, len(hdr), []synthRecord{
+			{key: encodeLogKey("HEAD", 2), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "Actor", "a@b", 1700000000, 0, bigMsg+"\n")},
+		}, 16)
+		require.Greater(t, len(g1), 8<<10, "expected compressed 'g' block > 8 KiB to span multiple 4 KiB buffer fills")
+		g2 := encodeLogBlock(false, len(hdr), []synthRecord{
+			{key: encodeLogKey("HEAD", 1), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "Actor", "a@b", 1700000001, 0, "after-big\n")},
+		}, 16)
+		raw := append(append(append(append([]byte(nil), hdr...), g1...), g2...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...)
+		root := writeSyntheticStack(t, map[string][]byte{"biglog.ref": raw}, []string{"biglog.ref"})
+
+		openStackModes(t, root, gitobj.SHA1, func(t *testing.T, st *reftableStack) {
+			var msgs []string
+			require.NoError(t, st.WalkLogs(t.Context(), func(_, _ string, _ uint64, e reflogEntry) error {
+				msgs = append(msgs, e.message)
+				return nil
+			}))
+			require.Equal(t, []string{bigMsg, "after-big"}, msgs)
 		})
 	})
 
@@ -1210,6 +1246,24 @@ func TestReftableAdversarial(t *testing.T) {
 		_, err = st.Lookup(t.Context(), "refs/heads/a")
 		require.ErrorContains(t, err, "index depth exceeds")
 
+		// Top-level sibling 'i' blocks > reftableMaxIndexSiblings.
+		var sibRaw []byte
+		sibRaw = append(sibRaw, hdr...)
+		sibRaw = append(sibRaw, rblk...)
+		firstSibPos := uint64(len(sibRaw))
+		for i := range reftableMaxIndexSiblings + 1 {
+			ib := encodeIndexBlock(false, len(hdr), []synthRecord{
+				{key: fmt.Appendf(nil, "refs/heads/a-%03d", i), valType: 0, payload: encodeReftableVarint(0)},
+			}, 16)
+			sibRaw = append(sibRaw, ib...)
+		}
+		sibRaw = append(sibRaw, buildReftableFooter(hdr, firstSibPos, 0, 0, 0, 0)...)
+		tbl, err = parseReftableBytes(t.Context(), "manysib.ref", sibRaw, gitobj.SHA1)
+		require.NoError(t, err)
+		st = &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+		_, err = st.Lookup(t.Context(), "refs/heads/zzz")
+		require.ErrorContains(t, err, "top-level index siblings exceed")
+
 		// Invalid non-zero padding byte between blocks when block_size > 0.
 		hdrPad := buildReftableHeader(1, 256, 1, 1, "")
 		rblkPad0 := encodeRefBlock(true, len(hdrPad), []synthRecord{
@@ -1360,6 +1414,43 @@ func TestReftableAdversarial(t *testing.T) {
 		err = st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil })
 		require.ErrorContains(t, err, "zlib")
 		require.NotContains(t, err.Error(), secret)
+
+		// 6. Corrupt trailing bytes / unexpected block type / misplaced 'i' after first 'g' block
+		// must fail loudly rather than silently truncating remaining log entries.
+		validG := encodeLogBlock(true, len(hdr), []synthRecord{
+			{key: encodeLogKey("HEAD", 1), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "A", "a@b", 1700000000, 0, "ok\n")},
+		}, 16)
+		logIdxBlk := encodeIndexBlock(false, len(hdr), []synthRecord{
+			{key: encodeLogKey("HEAD", 1), valType: 0, payload: encodeReftableVarint(0)},
+		}, 16)
+		// Valid 'g' followed by 'i' at logIndexPos succeeds.
+		validLogIdxPos := uint64(len(hdr) + len(validG))
+		rawValidLogIdx := append(append(append(append([]byte(nil), hdr...), validG...), logIdxBlk...), buildReftableFooter(hdr, 0, 0, 0, 0, validLogIdxPos)...)
+		tbl, err = parseReftableBytes(t.Context(), "goodlogidx.ref", rawValidLogIdx, gitobj.SHA1)
+		require.NoError(t, err)
+		st = &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+		require.NoError(t, st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil }))
+
+		for _, tc := range []struct {
+			name      string
+			trailing  []byte
+			logIdxPos uint64
+			wantErr   string
+		}{
+			{name: "truncated-trailing-bytes", trailing: []byte{reftableBlockLog, 0x00}, wantErr: "truncated log block header"},
+			{name: "corrupt-zero-block-type", trailing: []byte{0x00, 0x00, 0x00, 0x06, 0x00, 0x00}, wantErr: "expected log block"},
+			{name: "unexpected-ref-block-after-log", trailing: encodeRefBlock(false, len(hdr), []synthRecord{{key: []byte("HEAD"), valType: reftableValDelete, payload: encodeReftableVarint(0)}}, 16), wantErr: "expected log block"},
+			{name: "misplaced-index-before-logIndexPos", trailing: append(append([]byte(nil), logIdxBlk...), logIdxBlk...), logIdxPos: validLogIdxPos + uint64(len(logIdxBlk)), wantErr: "expected log block"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := append(append(append(append([]byte(nil), hdr...), validG...), tc.trailing...), buildReftableFooter(hdr, 0, 0, 0, 0, tc.logIdxPos)...)
+				tbl, err := parseReftableBytes(t.Context(), tc.name+".ref", raw, gitobj.SHA1)
+				require.NoError(t, err)
+				st := &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+				err = st.WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error { return nil })
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
 	})
 
 	t.Run("filesystem-confinement-and-tables-list", func(t *testing.T) {
@@ -1379,12 +1470,17 @@ func TestReftableAdversarial(t *testing.T) {
 			require.ErrorContains(t, err, "invalid reftable filename", badName)
 		}
 
+		// Duplicate table name in tables.list must be rejected.
+		dupRoot := writeSyntheticStack(t, map[string][]byte{"dup.ref": validV1()}, []string{"dup.ref", "dup.ref"})
+		_, err := openReftableStack(t.Context(), dupRoot, gitobj.SHA1)
+		require.ErrorContains(t, err, "duplicate reftable filename")
+
 		// Oversized tables.list (> reftableMaxTablesListBytes).
 		root := t.TempDir()
 		rtDir := filepath.Join(root, "reftable")
 		require.NoError(t, os.MkdirAll(rtDir, 0700))
 		require.NoError(t, os.WriteFile(filepath.Join(rtDir, "tables.list"), bytes.Repeat([]byte("a"), reftableMaxTablesListBytes+1), 0600))
-		_, err := openReftableStack(t.Context(), root, gitobj.SHA1)
+		_, err = openReftableStack(t.Context(), root, gitobj.SHA1)
 		require.ErrorContains(t, err, "exceeds")
 
 		// Too many tables (> reftableMaxTables).
@@ -1529,17 +1625,53 @@ func TestReftableAdversarial(t *testing.T) {
 		}
 		require.Equal(t, []string{"HEAD", "ORIG_HEAD", "refs/heads/main"}, names)
 
-		// Live Git repo with custom root refs MY-HEAD and FOO_1 must scan cleanly.
-		if len(refFormats(t)) > 1 {
+		// Shadowed historical symref in an older table (pointing to a non-IsSafe
+		// custom root ref) must not break IterRefs once updated or deleted in a newer table.
+		hdrOld := buildReftableHeader(1, 0, 1, 1, "")
+		oldBlk := encodeRefBlock(true, len(hdrOld), []synthRecord{
+			{key: []byte("HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, "MY-HEAD")},
+			{key: []byte("MY-HEAD"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+			{key: []byte("ORIG_HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, "MY-HEAD")},
+			{key: []byte("refs/heads/main"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+		}, 16)
+		tblOld, err := parseReftableBytes(t.Context(), "old.ref", append(append(append([]byte(nil), hdrOld...), oldBlk...), buildReftableFooter(hdrOld, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		hdrNew := buildReftableHeader(1, 0, 2, 2, "")
+		newBlk := encodeRefBlock(true, len(hdrNew), []synthRecord{
+			{key: []byte("HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, "refs/heads/main")},
+			{key: []byte("ORIG_HEAD"), valType: reftableValDelete, payload: encodeReftableVarint(0)},
+		}, 16)
+		tblNew, err := parseReftableBytes(t.Context(), "new.ref", append(append(append([]byte(nil), hdrNew...), newBlk...), buildReftableFooter(hdrNew, 0, 0, 0, 0, 0)...), gitobj.SHA1)
+		require.NoError(t, err)
+		shadowedStack := &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblOld, tblNew}}
+		shadowedRefs, err := shadowedStack.IterRefs(t.Context())
+		require.NoError(t, err)
+		require.Len(t, shadowedRefs, 2)
+		require.Equal(t, gitobj.HEAD, shadowedRefs[0].Name())
+		require.Equal(t, gitobj.ReferenceName("refs/heads/main"), shadowedRefs[0].Target())
+		require.Equal(t, gitobj.ReferenceName("refs/heads/main"), shadowedRefs[1].Name())
+
+		// Live Git repo with custom root refs MY-HEAD, FOO_1, and a non-HEAD root
+		// symref (ORIG_HEAD -> MY-HEAD) both live and after deletion must scan cleanly.
+		if probeReftableGit() {
 			repo := t.TempDir()
 			gitFixture(t, repo, "init", "-q", "-b", "main", "--ref-format=reftable")
+			gitFixture(t, repo, "config", "reftable.geometricFactor", "0")
 			gitFixture(t, repo, "config", "user.name", "Test")
 			gitFixture(t, repo, "config", "user.email", "test@example.test")
 			commitFile(t, repo, "file", "TOKEN_CUSTOM_ROOT\n", "initial")
 			gitFixture(t, repo, "update-ref", "MY-HEAD", "HEAD")
 			gitFixture(t, repo, "update-ref", "FOO_1", "HEAD")
-			t.Setenv("PATH", t.TempDir())
-			require.Equal(t, map[string]string{"TOKEN_CUSTOM_ROOT\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+			gitFixture(t, repo, "symbolic-ref", "ORIG_HEAD", "MY-HEAD")
+			t.Run("live-root-symref", func(t *testing.T) {
+				t.Setenv("PATH", t.TempDir())
+				require.Equal(t, map[string]string{"TOKEN_CUSTOM_ROOT\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+			})
+			gitFixture(t, repo, "update-ref", "-d", "ORIG_HEAD")
+			t.Run("deleted-root-symref", func(t *testing.T) {
+				t.Setenv("PATH", t.TempDir())
+				require.Equal(t, map[string]string{"TOKEN_CUSTOM_ROOT\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+			})
 		}
 	})
 
