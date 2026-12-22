@@ -39,6 +39,13 @@ var _ = rulebuilder.Add(config.Rule{
 		},
 		rulebuilder.NoMatch("false positive 1", "AIK_CLIENT_SECRET=AIK_SECRET_a1B2c3D4e5F6g7H8i9J0k1L2"),
 	},
+	ValidateExpr: `(components["aikido-client-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the aikido-client-id value set beside the key"} : (
+let r = http.post("https://app.aikido.dev/api/oauth/token", {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json", "Authorization": "Basic " + base64.encode(bytes((components["aikido-client-id"]?.secret ?? "") + ":" + finding["secret"]))}, "grant_type=client_credentials");
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401] && (r.json?.error_description == "Your app is public, only meant for 3-legged oauth flow")) ? {"result": "valid"} :
+((r.json?.error_description == "The provided credentials are invalid")) ? {"result": "invalid"} :
+validate.unknown(r)
+)`,
 })
 
 var _ = rulebuilder.Add(config.Rule{
