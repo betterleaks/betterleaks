@@ -149,7 +149,7 @@ func openReftableStackWith(
 	}
 	defer rtRoot.Close()
 
-	for attempt := range reftableMaxOpenAttempts {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -197,7 +197,6 @@ func openReftableStackWith(
 			closeOnce: sync.Once{},
 		}, nil
 	}
-	return nil, errors.New("reftable stack reload attempts exhausted")
 }
 
 // Close releases any open file descriptors retained by the stack. It is
@@ -448,9 +447,6 @@ func parseReftableTable(
 	}
 
 	t.blockSize = readUint24(hdrBuf[5:8])
-	if t.blockSize > reftableMaxBlockBytes {
-		return nil, fmt.Errorf("reftable %s block size %d exceeds %d", name, t.blockSize, reftableMaxBlockBytes)
-	}
 	t.minUpdateIndex = binary.BigEndian.Uint64(hdrBuf[8:16])
 	t.maxUpdateIndex = binary.BigEndian.Uint64(hdrBuf[16:24])
 	if t.minUpdateIndex > t.maxUpdateIndex {
@@ -574,7 +570,7 @@ func (t *reftableTable) readBlock(ctx context.Context, pos int64) (*reftableBloc
 		return nil, fmt.Errorf("reftable %s unknown block type 0x%02x at offset %d", t.name, btype, pos)
 	}
 	blen := int64(readUint24(bhdr[1:4]))
-	if blen < recStartRel+2 || blen > reftableMaxBlockBytes {
+	if blen < recStartRel+2 {
 		return nil, fmt.Errorf("reftable %s invalid block length %d at offset %d", t.name, blen, pos)
 	}
 	bend := pos + blen
@@ -619,7 +615,11 @@ func (t *reftableTable) nextBlockPos(ctx context.Context, pos, bend int64) (int6
 	if bend >= t.ftrOff {
 		return t.ftrOff, nil
 	}
-	if t.blockSize == 0 || bend-pos >= int64(t.blockSize) {
+	if t.blockSize == 0 {
+		return bend, nil
+	}
+	bs := int64(t.blockSize)
+	if (bend-pos)%bs == 0 {
 		return bend, nil
 	}
 	var peek [1]byte
@@ -632,7 +632,7 @@ func (t *reftableTable) nextBlockPos(ctx context.Context, pos, bend int64) (int6
 	if peek[0] != 0 {
 		return 0, fmt.Errorf("reftable %s invalid padding byte 0x%02x at offset %d", t.name, peek[0], bend)
 	}
-	next := pos + int64(t.blockSize)
+	next := pos + ((bend-pos+bs-1)/bs)*bs
 	if next > t.ftrOff {
 		return 0, fmt.Errorf("reftable %s truncated block padding at offset %d", t.name, pos)
 	}
@@ -965,7 +965,10 @@ func (t *reftableTable) lookupRefIndexed(ctx context.Context, target string) (re
 		pos = next
 		if sibling == reftableMaxIndexSiblings-1 && pos < t.ftrOff {
 			var peek [1]byte
-			if err := t.readAt(ctx, peek[:], pos); err == nil && peek[0] == reftableBlockIndex {
+			if err := t.readAt(ctx, peek[:], pos); err != nil {
+				return empty, err
+			}
+			if peek[0] == reftableBlockIndex {
 				return empty, fmt.Errorf("reftable %s top-level index siblings exceed %d", t.name, reftableMaxIndexSiblings)
 			}
 		}
@@ -1024,6 +1027,9 @@ func (st *reftableStack) IterRefs(ctx context.Context) ([]*gitobj.Reference, err
 			if _, exists := merged[name]; exists {
 				return nil
 			}
+			if len(merged) >= reftableMaxRefs {
+				return fmt.Errorf("reftable stack exceeds %d references", reftableMaxRefs)
+			}
 			if deleted {
 				merged[name] = nil
 				return nil
@@ -1074,11 +1080,28 @@ func (t *reftableTable) walkRefBlocks(
 			if err != nil {
 				return err
 			}
-			refName := gitobj.ReferenceName(string(key))
+			keyStr := string(key)
+			refName := gitobj.ReferenceName(keyStr)
 			if !refName.IsSafe() {
-				return fmt.Errorf("unsafe Git reference name %q", refName)
+				if strings.HasPrefix(keyStr, "refs/") {
+					return fmt.Errorf("unsafe Git reference name %q", refName)
+				}
+				// Git permits arbitrary non-refs/ root refs (e.g. MY-HEAD, FOO_1)
+				// in reftable that ReferenceName.IsSafe rejects for files-backend
+				// path safety. Skip them while keeping prevKey intact for prefix
+				// decompression.
+				nextOff, err := skipRefValue(blk.body, valOff, blk.recEnd, valType, t.hashSize, t.name)
+				if err != nil {
+					return err
+				}
+				if nextOff <= recStart {
+					return fmt.Errorf("reftable %s non-advancing ref record", t.name)
+				}
+				prevKey = key
+				off = nextOff
+				continue
 			}
-			ref, deleted, nextOff, err := decodeRefValue(blk.body, valOff, blk.recEnd, string(key), valType, t.hashSize, t.name)
+			ref, deleted, nextOff, err := decodeRefValue(blk.body, valOff, blk.recEnd, keyStr, valType, t.hashSize, t.name)
 			if err != nil {
 				return err
 			}
@@ -1103,6 +1126,10 @@ func (t *reftableTable) walkRefBlocks(
 	return ctx.Err()
 }
 
+func (t *reftableTable) hasLogs() bool {
+	return t.logPos > 0 || t.firstBlockType == reftableBlockLog
+}
+
 // WalkLogs streams all 'g' (zlib-compressed) log blocks across the stack from
 // newest table to oldest, suppressing older entries shadowed by a newer table's
 // record or 0x0 deletion tombstone for the same (ref, updateIndex), and
@@ -1117,16 +1144,33 @@ func (st *reftableStack) WalkLogs(
 	if st == nil || len(st.tables) == 0 {
 		return nil
 	}
+	oldestLogTable := -1
+	logTables := 0
+	for i, t := range st.tables {
+		if t.hasLogs() {
+			if oldestLogTable < 0 {
+				oldestLogTable = i
+			}
+			logTables++
+		}
+	}
+	if logTables == 0 {
+		return nil
+	}
 	var seen map[reftableLogKey]struct{}
-	if len(st.tables) > 1 {
+	if logTables > 1 {
 		seen = make(map[reftableLogKey]struct{})
 	}
-	for i := len(st.tables) - 1; i >= 0; i-- {
+	var totalUncomp int64
+	for i := len(st.tables) - 1; i >= oldestLogTable; i-- {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		trackSeen := len(st.tables) > 1 && i > 0
-		if err := st.tables[i].walkLogBlocks(ctx, seen, trackSeen, visit); err != nil {
+		if !st.tables[i].hasLogs() {
+			continue
+		}
+		trackSeen := i > oldestLogTable
+		if err := st.tables[i].walkLogBlocks(ctx, seen, trackSeen, &totalUncomp, visit); err != nil {
 			return err
 		}
 	}
@@ -1137,6 +1181,7 @@ func (t *reftableTable) walkLogBlocks(
 	ctx context.Context,
 	seen map[reftableLogKey]struct{},
 	trackSeen bool,
+	totalUncomp *int64,
 	visit func(table string, ref string, updateIndex uint64, entry reflogEntry) error,
 ) error {
 	var pos int64
@@ -1186,6 +1231,10 @@ func (t *reftableTable) walkLogBlocks(
 		if wantUncomp > reftableMaxLogBlockBytes {
 			return fmt.Errorf("reftable %s log block uncompressed size %d exceeds %d", t.name, wantUncomp, reftableMaxLogBlockBytes)
 		}
+		if *totalUncomp+wantUncomp > reftableMaxTotalLogBytes {
+			return fmt.Errorf("reftable %s cumulative log size exceeds %d bytes", t.name, reftableMaxTotalLogBytes)
+		}
+		*totalUncomp += wantUncomp
 
 		compStart := hdrOff + 4
 		decomp, nextPos, err := t.inflateLogBlock(ctx, compStart, wantUncomp)
@@ -1261,6 +1310,8 @@ func (t *reftableTable) parseLogBlockRecords(
 	}
 
 	var prevKey []byte
+	var prevRefBytes []byte
+	var prevRefName string
 	for off, count := 0, 0; off < recEnd; count++ {
 		if count&0xff == 0 {
 			if err := ctx.Err(); err != nil {
@@ -1279,7 +1330,14 @@ func (t *reftableTable) parseLogBlockRecords(
 		if len(refBytes) == 0 || bytes.IndexByte(refBytes, 0) >= 0 {
 			return fmt.Errorf("reftable %s malformed log record key", t.name)
 		}
-		refName := string(refBytes)
+		var refName string
+		if len(prevRefBytes) > 0 && bytes.Equal(refBytes, prevRefBytes) {
+			refName = prevRefName
+		} else {
+			refName = string(refBytes)
+			prevRefName = refName
+		}
+		prevRefBytes = refBytes
 		updateIndex := ^binary.BigEndian.Uint64(key[len(key)-8:])
 		logKey := reftableLogKey{ref: refName, updateIndex: updateIndex}
 
@@ -1287,7 +1345,12 @@ func (t *reftableTable) parseLogBlockRecords(
 		case reftableLogDelete:
 			off = valOff
 			if seen != nil && trackSeen {
-				seen[logKey] = struct{}{}
+				if _, exists := seen[logKey]; !exists {
+					if len(seen) >= reftableMaxLogSeenEntries {
+						return fmt.Errorf("reftable %s log index exceeds %d entries", t.name, reftableMaxLogSeenEntries)
+					}
+					seen[logKey] = struct{}{}
+				}
 			}
 		case reftableLogUpdate:
 			entry, isSentinel, nextOff, err := decodeLogValue(decomp, valOff, recEnd, len(refName), t.hashSize, t.name)
@@ -1300,6 +1363,9 @@ func (t *reftableTable) parseLogBlockRecords(
 					break
 				}
 				if trackSeen {
+					if len(seen) >= reftableMaxLogSeenEntries {
+						return fmt.Errorf("reftable %s log index exceeds %d entries", t.name, reftableMaxLogSeenEntries)
+					}
 					seen[logKey] = struct{}{}
 				}
 			}

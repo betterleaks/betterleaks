@@ -1503,6 +1503,125 @@ func TestReftableAdversarial(t *testing.T) {
 		})
 		require.ErrorIs(t, err, context.Canceled)
 	})
+
+	t.Run("custom-root-refs-skipped-safely", func(t *testing.T) {
+		// Synthetic table: non-refs/ root refs that ReferenceName.IsSafe rejects
+		// (e.g. MY-HEAD, MY-HEAD2, FOO_1) must be skipped while preserving prefix
+		// compression for subsequent records, whereas unsafe refs/ names still fail.
+		hdr := buildReftableHeader(1, 0, 1, 1, "")
+		rblk := encodeRefBlock(true, len(hdr), []synthRecord{
+			{key: []byte("FOO_1"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+			{key: []byte("HEAD"), valType: reftableValSymref, payload: encodeSymrefPayload(0, "refs/heads/main")},
+			{key: []byte("MY-HEAD"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+			{key: []byte("MY-HEAD-2"), valType: reftableValSymref, payload: encodeSymrefPayload(0, "refs/heads/main")},
+			{key: []byte("ORIG_HEAD"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+			{key: []byte("refs/heads/main"), valType: reftableValHash, payload: encodeHashPayload(0, one20)},
+		}, 16)
+		raw := append(append(append([]byte(nil), hdr...), rblk...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...)
+		tbl, err := parseReftableBytes(t.Context(), "rootrefs.ref", raw, gitobj.SHA1)
+		require.NoError(t, err)
+		st := &reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tbl}}
+		refs, err := st.IterRefs(t.Context())
+		require.NoError(t, err)
+		var names []string
+		for _, r := range refs {
+			names = append(names, r.Name().String())
+		}
+		require.Equal(t, []string{"HEAD", "ORIG_HEAD", "refs/heads/main"}, names)
+
+		// Live Git repo with custom root refs MY-HEAD and FOO_1 must scan cleanly.
+		if len(refFormats(t)) > 1 {
+			repo := t.TempDir()
+			gitFixture(t, repo, "init", "-q", "-b", "main", "--ref-format=reftable")
+			gitFixture(t, repo, "config", "user.name", "Test")
+			gitFixture(t, repo, "config", "user.email", "test@example.test")
+			commitFile(t, repo, "file", "TOKEN_CUSTOM_ROOT\n", "initial")
+			gitFixture(t, repo, "update-ref", "MY-HEAD", "HEAD")
+			gitFixture(t, repo, "update-ref", "FOO_1", "HEAD")
+			t.Setenv("PATH", t.TempDir())
+			require.Equal(t, map[string]string{"TOKEN_CUSTOM_ROOT\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+		}
+	})
+
+	t.Run("cumulative-bounds", func(t *testing.T) {
+		// 1. IterRefs ref count bound prevents OOM from crafted prefix-compressed tables.
+		origMaxRefs := reftableMaxRefs
+		reftableMaxRefs = 5
+		defer func() { reftableMaxRefs = origMaxRefs }()
+		hdr := buildReftableHeader(1, 0, 1, 1, "")
+		var refRecs []synthRecord
+		for i := range 8 {
+			refRecs = append(refRecs, synthRecord{
+				key:     fmt.Appendf(nil, "refs/heads/b%02d", i),
+				valType: reftableValDelete,
+				payload: encodeReftableVarint(0),
+			})
+		}
+		rblk := encodeRefBlock(true, len(hdr), refRecs, 16)
+		rawRefs := append(append(append([]byte(nil), hdr...), rblk...), buildReftableFooter(hdr, 0, 0, 0, 0, 0)...)
+		tblRefs, err := parseReftableBytes(t.Context(), "manyrefs.ref", rawRefs, gitobj.SHA1)
+		require.NoError(t, err)
+		_, err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblRefs}}).IterRefs(t.Context())
+		require.ErrorContains(t, err, "exceeds 5 references")
+
+		// 2. WalkLogs skips seen allocation when older tables have no logs, and
+		// enforces reftableMaxLogSeenEntries when older tables DO have logs.
+		origMaxSeen := reftableMaxLogSeenEntries
+		reftableMaxLogSeenEntries = 4
+		defer func() { reftableMaxLogSeenEntries = origMaxSeen }()
+
+		hdrOld := buildReftableHeader(1, 0, 1, 1, "")
+		noLogOld := append(append([]byte(nil), hdrOld...), buildReftableFooter(hdrOld, 0, 0, 0, 0, 0)...)
+		tblNoLogOld, err := parseReftableBytes(t.Context(), "nolog.ref", noLogOld, gitobj.SHA1)
+		require.NoError(t, err)
+
+		gOld := encodeLogBlock(true, len(hdrOld), []synthRecord{
+			{key: encodeLogKey("HEAD", 1), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "A", "a@b", 1700000000, 0, "old\n")},
+		}, 16)
+		withLogOld := append(append(append([]byte(nil), hdrOld...), gOld...), buildReftableFooter(hdrOld, 0, 0, 0, 0, 0)...)
+		tblWithLogOld, err := parseReftableBytes(t.Context(), "withlog.ref", withLogOld, gitobj.SHA1)
+		require.NoError(t, err)
+
+		hdrNew := buildReftableHeader(1, 0, 2, 10, "")
+		var delRecs []synthRecord
+		for ui := uint64(10); ui >= 5; ui-- {
+			delRecs = append(delRecs, synthRecord{key: encodeLogKey("HEAD", ui), valType: reftableLogDelete})
+		}
+		gNew := encodeLogBlock(true, len(hdrNew), delRecs, 16)
+		rawNew := append(append(append([]byte(nil), hdrNew...), gNew...), buildReftableFooter(hdrNew, 0, 0, 0, 0, 0)...)
+		tblNew, err := parseReftableBytes(t.Context(), "tombstones.ref", rawNew, gitobj.SHA1)
+		require.NoError(t, err)
+
+		// Older table has no logs -> seen map not populated -> succeeds even with 6 > 4 tombstones.
+		err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblNoLogOld, tblNew}}).WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error {
+			return nil
+		})
+		require.NoError(t, err)
+
+		// Older table has logs -> seen map hits bound cleanly.
+		err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblWithLogOld, tblNew}}).WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error {
+			return nil
+		})
+		require.ErrorContains(t, err, "log index exceeds 4 entries")
+
+		// 3. Cumulative uncompressed log bytes bound stops multi-block zip amplification.
+		origMaxTotal := reftableMaxTotalLogBytes
+		reftableMaxTotalLogBytes = 128
+		defer func() { reftableMaxTotalLogBytes = origMaxTotal }()
+		g1 := encodeLogBlock(true, len(hdrNew), []synthRecord{
+			{key: encodeLogKey("HEAD", 3), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "A", "a@b", 1700000000, 0, strings.Repeat("x", 40)+"\n")},
+		}, 16)
+		g2 := encodeLogBlock(false, len(hdrNew), []synthRecord{
+			{key: encodeLogKey("HEAD", 2), valType: reftableLogUpdate, payload: encodeLogPayload(zero20, one20, "A", "a@b", 1700000000, 0, strings.Repeat("y", 40)+"\n")},
+		}, 16)
+		rawMultiG := append(append(append(append([]byte(nil), hdrNew...), g1...), g2...), buildReftableFooter(hdrNew, 0, 0, 0, 0, 0)...)
+		tblMultiG, err := parseReftableBytes(t.Context(), "multig.ref", rawMultiG, gitobj.SHA1)
+		require.NoError(t, err)
+		err = (&reftableStack{format: gitobj.SHA1, hashSize: 20, tables: []*reftableTable{tblMultiG}}).WalkLogs(t.Context(), func(string, string, uint64, reflogEntry) error {
+			return nil
+		})
+		require.ErrorContains(t, err, "cumulative log size exceeds 128 bytes")
+	})
 }
 
 func FuzzParseReftable(f *testing.F) {

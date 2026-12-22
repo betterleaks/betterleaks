@@ -434,18 +434,27 @@ func isPerWorktreeRef(name string) bool {
 
 // readPseudoref reads flat-file pseudorefs (FETCH_HEAD and MERGE_HEAD), which
 // Git keeps in the worktree's gitDir in both files and reftable formats.
+// Only the leading OID and its delimiter are read so multi-megabyte FETCH_HEAD
+// files from large fetches remain readable.
 func (s *objectStorage) readPseudoref(name gitobj.ReferenceName) (*gitobj.Reference, error) {
-	raw, err := readLimited(s.fs, name.String(), 1<<20)
+	f, err := s.fs.Open(name.String())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, gitobj.ErrReferenceNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) == 0 {
+	defer f.Close()
+	hashLen := gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size() * 2
+	buf := make([]byte, hashLen+1)
+	n, err := io.ReadFull(contextReader{ctx: s.ctx, r: f}, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	if n == 0 {
 		return nil, gitobj.ErrReferenceNotFound
 	}
-	hashLen := gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size() * 2
+	raw := string(buf[:n])
 	if len(raw) < hashLen || !gitobj.IsHash(raw[:hashLen]) {
 		return nil, fmt.Errorf("invalid Git ref %s", name)
 	}

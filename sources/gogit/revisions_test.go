@@ -260,7 +260,8 @@ func TestPseudoRefsAndShortObjectIDs(t *testing.T) {
 					})
 				}
 
-				// 0-byte FETCH_HEAD is treated as not found; malformed contents fail.
+				// 0-byte FETCH_HEAD is treated as not found; oversized (>1 MiB) valid
+				// FETCH_HEAD resolves line 1 cleanly; malformed contents fail.
 				t.Run("pseudoref-edge-cases", func(t *testing.T) {
 					t.Setenv("PATH", t.TempDir())
 					fetchPath := filepath.Join(repo, ".git", "FETCH_HEAD")
@@ -270,6 +271,15 @@ func TestPseudoRefsAndShortObjectIDs(t *testing.T) {
 					defer cleanup()
 					_, err = r.Storer.Reference("FETCH_HEAD")
 					require.ErrorIs(t, err, gitobj.ErrReferenceNotFound)
+
+					// >1 MiB FETCH_HEAD (e.g. git fetch --all on a repo with >10k refs).
+					line := id + "\tnot-for-merge\tbranch 'main' of https://example.test/repo\n"
+					bigFetch := strings.Repeat(line, (1<<20)/len(line)+16)
+					require.Greater(t, len(bigFetch), 1<<20)
+					require.NoError(t, os.WriteFile(fetchPath, []byte(bigFetch), 0600))
+					gotBig, err := r.Storer.Reference("FETCH_HEAD")
+					require.NoError(t, err)
+					require.Equal(t, id, gotBig.Hash().String())
 
 					for _, bad := range []string{
 						"not-a-hash\n",
