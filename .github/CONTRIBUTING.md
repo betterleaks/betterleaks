@@ -136,6 +136,10 @@ from them.
        does not contain the provider's name. It does not open a provider scope.
        Add the alias to the rule's `Keywords` so it matches on its own.
 
+   > **Tip:** Adding an OAuth client ID and client secret? Use
+   > `rulebuilder.OAuthApp`, which builds both rules and pairs them for you. See
+   > [OAuth client pairs](#oauth-client-pairs).
+
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.
    Write a raw `Regex` only when no helper fits.
