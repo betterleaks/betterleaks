@@ -34,6 +34,37 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 		return err
 	}
 	defer root.Close()
+	emit := func(log, ref string, line int, e reflogEntry) error {
+		attrs := map[string]string{
+			sources.AttrResource:            sources.ResourceGitReflogMessage,
+			sources.AttrGitReflogRef:        ref,
+			sources.AttrGitReflogActorName:  e.name,
+			sources.AttrGitReflogActorEmail: e.email,
+			sources.AttrGitReflogDate:       e.when.UTC().Format(time.RFC3339),
+			sources.AttrGitReflogOldSHA:     e.old.String(),
+			sources.AttrGitReflogNewSHA:     e.new.String(),
+			sources.AttrGitReflogLog:        log,
+		}
+		if line > 0 { // Reftables have no lines.
+			attrs[sources.AttrGitReflogLine] = strconv.Itoa(line)
+		}
+		if s.Prefilter == nil || !s.Prefilter(attrs) {
+			if err := yield(sources.Fragment{Raw: e.message, StartLine: 1, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
+				return err
+			}
+		}
+		if roots != nil {
+			for _, id := range []gitobj.Hash{e.old, e.new} {
+				if id.IsZero() {
+					continue
+				}
+				if err := roots.tip(ctx, id); err != nil {
+					return fmt.Errorf("reflog %s ref %s: %w", log, ref, err)
+				}
+			}
+		}
+		return nil
+	}
 	visit := func(root *os.Root, name, ref string) error {
 		f, err := root.Open(name)
 		if err != nil {
@@ -59,31 +90,8 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 			if err != nil {
 				return fmt.Errorf("reflog %s line %d: %w", name, line, err)
 			}
-			attrs := map[string]string{
-				sources.AttrResource:            sources.ResourceGitReflogMessage,
-				sources.AttrGitReflogRef:        ref,
-				sources.AttrGitReflogActorName:  e.name,
-				sources.AttrGitReflogActorEmail: e.email,
-				sources.AttrGitReflogDate:       e.when.UTC().Format(time.RFC3339),
-				sources.AttrGitReflogOldSHA:     e.old.String(),
-				sources.AttrGitReflogNewSHA:     e.new.String(),
-				sources.AttrGitReflogLog:        name,
-				sources.AttrGitReflogLine:       strconv.Itoa(line),
-			}
-			if s.Prefilter == nil || !s.Prefilter(attrs) {
-				if err := yield(sources.Fragment{Raw: e.message, StartLine: 1, Attributes: attrs}, nil); err != nil {
-					return err
-				}
-			}
-			if roots != nil {
-				for _, id := range []gitobj.Hash{e.old, e.new} {
-					if id.IsZero() {
-						continue
-					}
-					if err := roots.tip(ctx, id); err != nil {
-						return fmt.Errorf("reflog %s line %d: %w", name, line, err)
-					}
-				}
+			if err := emit(name, ref, line, e); err != nil {
+				return err
 			}
 		}
 		if err := scanner.Err(); err != nil {
@@ -91,7 +99,20 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 		}
 		return ctx.Err()
 	}
-	if err := walkReflogs(ctx, root, "logs", "", 0, visit); err != nil {
+	walk := func(root *os.Root, dir string) error {
+		if store.reftable {
+			dir = filepath.Join(dir, "reftable")
+			stack, err := openReftables(ctx, storageFS(root.Name()), dir, hashLength/2)
+			if err != nil {
+				return err
+			}
+			return stack.walkLogs(ctx, func(table, ref string, e reflogEntry) error {
+				return emit(filepath.Join(dir, table), ref, 0, e)
+			})
+		}
+		return walkReflogs(ctx, root, filepath.Join(dir, "logs"), "", 0, visit)
+	}
+	if err := walk(root, ""); err != nil {
 		return err
 	}
 	// Each linked worktree has a separate HEAD journal and may have refs in
@@ -119,8 +140,7 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 				if !entry.IsDir() {
 					return errors.New("non-directory entry in Git worktrees directory")
 				}
-				name := filepath.Join("worktrees", entry.Name(), "logs")
-				if err := walkReflogs(ctx, root, name, "", 0, visit); err != nil {
+				if err := walk(root, filepath.Join("worktrees", entry.Name())); err != nil {
 					return err
 				}
 			}
@@ -141,7 +161,7 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 			return err
 		}
 		defer local.Close()
-		return walkReflogs(ctx, local, "logs", "", 0, visit)
+		return walk(local, "")
 	}
 	return ctx.Err()
 }

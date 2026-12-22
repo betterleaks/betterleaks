@@ -38,6 +38,7 @@ type objectStorage struct {
 	cfg          *config.Config
 	alternates   []readOnlyFS
 	partialClone bool
+	reftable     bool // Refs and reflogs are in reftables. HEAD and refs/ are stubs.
 	refsOnce     sync.Once
 	refs         map[gitobj.ReferenceName]*gitobj.Reference
 	refsErr      error

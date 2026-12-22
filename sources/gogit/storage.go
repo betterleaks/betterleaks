@@ -33,12 +33,7 @@ func (f repositoryFS) target(name string) billy.Filesystem {
 		return f.Filesystem
 	}
 	name = filepath.ToSlash(filepath.Clean(name))
-	for _, p := range []string{"refs/bisect", "refs/rewritten", "refs/worktree"} {
-		if name == p || strings.HasPrefix(name, p+"/") {
-			return f.Filesystem
-		}
-	}
-	if name == "logs/HEAD" {
+	if name == "logs/HEAD" || strings.HasPrefix(name, "refs/") && worktreeRef(name) {
 		return f.Filesystem
 	}
 	first, _, _ := strings.Cut(name, "/")
@@ -47,6 +42,14 @@ func (f repositoryFS) target(name string) billy.Filesystem {
 		return f.common
 	}
 	return f.Filesystem
+}
+
+// worktreeRef reports whether every linked worktree has its own version of a
+// ref: root refs such as HEAD, and three namespaces.
+func worktreeRef(name string) bool {
+	rest, ok := strings.CutPrefix(name, "refs/")
+	namespace, _, _ := strings.Cut(rest, "/")
+	return !ok || namespace == "bisect" || namespace == "rewritten" || namespace == "worktree"
 }
 func (f repositoryFS) Open(n string) (billy.File, error) { return f.target(n).Open(n) }
 func (f repositoryFS) OpenFile(n string, flags int, mode os.FileMode) (billy.File, error) {
@@ -62,7 +65,7 @@ func (f repositoryFS) ReadDir(n string) ([]os.FileInfo, error) {
 	// Listing common refs alone cannot discover namespaces that exist only in
 	// the selected worktree. Replace the common private namespaces with this
 	// worktree's entries, just as target routes subsequent reads.
-	private := func(name string) bool { return name == "bisect" || name == "rewritten" || name == "worktree" }
+	private := func(name string) bool { return worktreeRef("refs/" + name) }
 	entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return private(e.Name()) })
 	local, err := f.Filesystem.ReadDir(n)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -152,6 +155,7 @@ func (s *objectStorage) loadConfig() error {
 	}
 	s.cfg = c
 	s.partialClone = hasPartialCloneConfig(c)
+	s.reftable = strings.EqualFold(c.Raw.Section("extensions").Option("refstorage"), "reftable")
 	return nil
 }
 
@@ -195,11 +199,11 @@ func checkExtensions(c *config.Config) error {
 			if _, err := parseConfigBool(value); err == nil {
 				continue
 			}
-		case "noop-v1", "objectformat", "relativeworktrees":
+		case "noop-v1", "objectformat", "relativeworktrees", "refstorage":
 			if number != 1 {
 				return fmt.Errorf("core.repositoryformatversion does not support extension: %s", name)
 			}
-			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") {
+			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") || name == "refstorage" && (value == "files" || value == "reftable") {
 				continue
 			}
 		}
@@ -392,6 +396,9 @@ func (s *objectStorage) loadPackedRefs() error {
 	return s.packedErr
 }
 func (s *objectStorage) readPackedRefs() error {
+	if s.reftable {
+		return s.readReftableRefs()
+	}
 	s.packedRefs = make(map[gitobj.ReferenceName]*gitobj.Reference)
 	if f, err := s.fs.Open("packed-refs"); err == nil {
 		defer f.Close()
@@ -423,11 +430,44 @@ func (s *objectStorage) readPackedRefs() error {
 	}
 	return nil
 }
+
+// readReftableRefs fills in for packed-refs, with no loose refs to override it.
+// A linked worktree has a stack of its own beside the shared one.
+func (s *objectStorage) readReftableRefs() error {
+	read := func(root string) (map[gitobj.ReferenceName]*gitobj.Reference, error) {
+		stack, err := openReftables(s.ctx, storageFS(root), "reftable", gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size())
+		if err != nil {
+			return nil, err
+		}
+		return stack.readRefs(s.ctx)
+	}
+	refs, err := read(s.fs.objectRoot)
+	if err != nil {
+		return err
+	}
+	if s.fs.Root() != s.fs.objectRoot {
+		local, err := read(s.fs.Root())
+		if err != nil {
+			return err
+		}
+		maps.DeleteFunc(refs, func(name gitobj.ReferenceName, _ *gitobj.Reference) bool { return worktreeRef(name.String()) })
+		maps.Copy(refs, local)
+	}
+	s.packedRefs = refs
+	return nil
+}
 func (s *objectStorage) readRefs() error {
 	if err := s.loadPackedRefs(); err != nil {
 		return err
 	}
 	s.refs = maps.Clone(s.packedRefs)
+	if s.reftable {
+		// Root refs such as ORIG_HEAD resolve by name but are not history roots.
+		maps.DeleteFunc(s.refs, func(name gitobj.ReferenceName, _ *gitobj.Reference) bool {
+			return name != gitobj.HEAD && !strings.HasPrefix(name.String(), "refs/")
+		})
+		return nil
+	}
 	var walk func(string, int) error
 	walk = func(path string, depth int) error {
 		if err := s.ctx.Err(); err != nil {
@@ -494,6 +534,10 @@ func (s *objectStorage) parseRef(name, value string) (*gitobj.Reference, error) 
 		}
 		return gitobj.NewSymbolicReference(n, t), nil
 	}
+	// Git ignores what follows the ID, such as FETCH_HEAD's description.
+	if end := strings.IndexAny(value, " \t\r\n"); end > 0 {
+		value = value[:end]
+	}
 	if !gitobj.IsHash(value) || len(value) != gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size()*2 {
 		return nil, fmt.Errorf("invalid Git ref %s", name)
 	}
@@ -505,6 +549,9 @@ func (s *objectStorage) Reference(name gitobj.ReferenceName) (*gitobj.Reference,
 	}
 	if !name.IsSafe() {
 		return nil, gitobj.ErrReferenceNotFound
+	}
+	if s.reftable && name != "FETCH_HEAD" && name != "MERGE_HEAD" {
+		return s.packedRef(name) // Git keeps only those two as files.
 	}
 	// Resolve only the requested ref. An unrelated broken ref or an in-flight
 	// lock file must not prevent an explicitly selected history scan. This also
@@ -521,6 +568,9 @@ func (s *objectStorage) Reference(name gitobj.ReferenceName) (*gitobj.Reference,
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	return s.packedRef(name)
+}
+func (s *objectStorage) packedRef(name gitobj.ReferenceName) (*gitobj.Reference, error) {
 	if err := s.loadPackedRefs(); err != nil {
 		return nil, err
 	}

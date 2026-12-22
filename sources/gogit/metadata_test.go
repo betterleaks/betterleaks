@@ -66,11 +66,9 @@ func TestReflogsAndWorktrees(t *testing.T) {
 	gitFixture(t, worktree, "reset", "--hard", base)
 	// Retain only the reset record: the discarded commit occurs solely in its
 	// old-ID field. It is reachable from no ref, and gc packs it via its reflog.
-	logPath := filepath.Join(repo, ".git", "worktrees", "linked", "logs", "HEAD")
-	data, err := os.ReadFile(logPath)
-	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-	require.NoError(t, os.WriteFile(logPath, []byte(lines[len(lines)-1]+"\n"), 0600))
+	for strings.Contains(gitFixture(t, worktree, "reflog"), "\n") {
+		gitFixture(t, worktree, "reflog", "delete", "HEAD@{1}")
+	}
 	gitFixture(t, repo, "gc")
 	t.Setenv("PATH", t.TempDir())
 	for _, path := range []string{repo, worktree} {
@@ -93,7 +91,7 @@ func TestReflogsAndWorktrees(t *testing.T) {
 			if f.Attr("git.reflog_old_sha") == abandoned {
 				resets++
 				require.Equal(t, "HEAD", f.Attr(sources.AttrGitReflogRef))
-				require.Equal(t, "worktrees/linked/logs/HEAD", filepath.ToSlash(f.Attr("git.reflog_log")))
+				require.Regexp(t, `^worktrees/linked/(logs/HEAD|reftable/[^/]+\.ref)$`, filepath.ToSlash(f.Attr("git.reflog_log")))
 				require.Empty(t, f.Attr(sources.AttrGitSHA))
 				require.NotEmpty(t, f.Attr(sources.AttrGitReflogActorEmail))
 			}

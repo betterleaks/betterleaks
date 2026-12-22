@@ -914,8 +914,9 @@ betterleaks git . --revision=origin/main..pr-123
   tagger, and `git.tag_source_ref`. Only the outermost annotation of a nested tag
   has `git.tag_ref` and a tag link.
 - Reflog messages: `resource=git.reflog_message`, `git.reflog_ref`, actor,
-  `git.reflog_date`, old and new IDs, and the log file and line. A reflog actor
-  is who moved the ref, not who wrote the commit.
+  `git.reflog_date`, old and new IDs, and the log file and line. Reftable entries
+  name their table and have no line. A reflog actor is who moved the ref, not who
+  wrote the commit.
 
 Links are built from the repository's fetch remote. `--platform` accepts
 `github`, `gitlab`, `azuredevops`, `gitea` (also for Forgejo), and `bitbucket`;
@@ -956,14 +957,16 @@ Rename detection can choose different pairings when files have equal similarity
 scores. This inherited go-git behavior can change which added lines are scanned
 and occasionally change findings between runs.
 
-Local SHA-1 and SHA-256 repositories work in the same binary, without build
-tags. Reftable repositories and partial clones missing required objects are
-not supported; these produce incomplete scans rather than fetching missing
-objects. To scan a partial clone's full history, fetch the missing objects
+Local SHA-1 and SHA-256 repositories, with refs stored as files or reftables,
+work in the same binary, without build tags. Partial clones missing required
+objects are not supported; these produce incomplete scans rather than fetching
+missing objects. To scan a partial clone's full history, fetch the missing objects
 first (`git backfill --all` on Git 2.54+, or
 `git fetch && git fetch --refetch --no-filter`; the plain fetch first ensures
 every ref is re-requested) or clone without `--filter`. Config files are limited
 to 16 MiB, individual refs to 1 MiB, and ref directory nesting to 128 levels.
+The reftables of one Git directory are limited to 512 MiB, or 256 MiB of
+uncompressed ref names.
 Alternate traversal allows at most 4,096 distinct object directories, including
 the primary store. Exceeding these bounds is an error.
 
