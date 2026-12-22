@@ -763,6 +763,15 @@ func TestTreeDiffChargesExpandedPaths(t *testing.T) {
 
 	d = treeDiff{store: repo.Storer, pathBytes: maxTreePathBytes - wantBytes + 1}
 	require.True(t, isLimit(d.walk(t.Context(), &old, &current, "")))
+
+	// A merge that adds every file stops at the same number of changes, even
+	// when the last ones share a directory.
+	neither := make([]gitobj.Hash, 2)
+	d = treeDiff{store: repo.Storer, changes: make(gitobj.Changes, maxTreeChanges-len(paths))}
+	require.NoError(t, d.walkMerge(t.Context(), neither, current, ""))
+	require.Len(t, d.changes, maxTreeChanges)
+	d = treeDiff{store: repo.Storer, changes: make(gitobj.Changes, maxTreeChanges-len(paths)+1)}
+	require.True(t, isLimit(d.walkMerge(t.Context(), neither, current, "")))
 }
 
 // trackedTrees serves a different one-file tree for every ID and counts how many

@@ -154,6 +154,10 @@ type treeDiff struct {
 func (d *treeDiff) charge(nameBytes int) error {
 	d.entries++
 	d.pathBytes += nameBytes
+	return d.checkBudget()
+}
+
+func (d *treeDiff) checkBudget() error {
 	if d.entries > maxTreeEntries || len(d.changes) >= maxTreeChanges || d.pathBytes > maxTreePathBytes {
 		return limitf("tree comparison exceeds %d entries, %d changes, or %d path bytes", maxTreeEntries, maxTreeChanges, maxTreePathBytes)
 	}
@@ -259,6 +263,10 @@ func (d *treeDiff) walkMerge(ctx context.Context, parents []gitobj.Hash, toID gi
 	}
 	for _, e := range entries {
 		if e.to.TreeEntry.Mode != filemode.Dir {
+			// The entries were charged before any of them became a change.
+			if err := d.checkBudget(); err != nil {
+				return err
+			}
 			d.changes = append(d.changes, &gitobj.Change{From: gitobj.ChangeEntry{}, To: e.to}) //nolint:exhaustruct // from holds the parents' entries.
 			d.from = append(d.from, e.from)
 			continue
