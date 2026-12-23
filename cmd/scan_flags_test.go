@@ -136,6 +136,7 @@ func TestRootHelpKeepsScanFlagsCommandLocal(t *testing.T) {
 	})
 
 	require.Contains(t, output.String(), "Scanning Options:")
+	require.Contains(t, output.String(), "Exit codes: 0 = clean/ok, 1 = findings (or --exit-code), 2 = error/incomplete.")
 	require.Contains(t, output.String(), "-v, --validate")
 	require.Contains(t, output.String(), "-a, --analyze")
 	require.Contains(t, output.String(), "-V, --version")
@@ -528,6 +529,7 @@ func TestGitMergeOptionValidation(t *testing.T) {
 	for _, args := range [][]string{
 		{"git", "--include=merges", "--exclude=merges"},
 		{"git", "--include=merges", "--exclude=history"},
+		{"git", "--include=merge-edits", "--exclude=history"},
 	} {
 		_, err := parseCLIForTest(t, args...)
 		require.Error(t, err, "%v", args)

@@ -436,12 +436,15 @@ func TestFindingSummaryCancellation(t *testing.T) {
 	diagnosticsManager = &DiagnosticsManager{}
 	t.Cleanup(func() { diagnosticsManager = previousDiagnostics })
 	for _, tc := range []struct {
-		name     string
-		scanErr  error
-		canceled bool
+		name      string
+		scanErr   error
+		canceled  bool
+		wantError string
 	}{
-		{"cancellation error", context.Canceled, false},
-		{"canceled context", nil, true},
+		{"cancellation error", context.Canceled, false, "context canceled"},
+		{"canceled context", nil, true, "context canceled"},
+		{"scan error and canceled context", errors.New("disk full"), true, "disk full; context canceled"},
+		{"cancellation error and canceled context", context.Canceled, true, "context canceled"},
 	} {
 		for _, jsonl := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/jsonl=%t", tc.name, jsonl), func(t *testing.T) {
@@ -467,7 +470,8 @@ func TestFindingSummaryCancellation(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, output.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-				assert.Equal(t, 1, exitCode)
+				assert.Equal(t, tc.wantError, metadata.Error)
+				assert.Equal(t, 2, exitCode)
 				assert.Equal(t, summary.BytesInspected, metadata.BytesScanned)
 				assert.Equal(t, collector.Count(), len(findings), "incomplete scans retain emitted findings")
 			})
@@ -540,6 +544,82 @@ func TestFindingCollectorPrettyRedactsCompanionsAndAnalysis(t *testing.T) {
 	require.Equal(t, 1, strings.Count(output, "analysis:"))
 	require.NotContains(t, output, "validation:")
 	require.Equal(t, companion, finding.ComponentSets[0].Components[0].Match.Value)
+}
+
+func TestFindingCollectorRedactedShortCapturesPreserveSchemaAndCounts(t *testing.T) {
+	finding := report.Finding{
+		RuleID:      "generic-credential-uri",
+		Description: "Detected a password embedded in a service connection URI, which may expose direct access to the referenced service.",
+		Confidence:  "medium",
+		Tags:        []string{"uri", "auth"},
+		Match: report.Match{
+			Full:  "postgres://u:pw@h:5432/db",
+			Value: "pw",
+			Line:  `conn = "postgres://u:pw@h:5432/db"`,
+			Captures: map[string]string{
+				"host":     "h",
+				"password": "pw",
+				"scheme":   "postgres",
+				"uri":      "postgres://u:pw@h:5432/db",
+				"username": "u",
+			},
+		},
+		Attributes: map[string]string{
+			sources.AttrResource:       sources.ResourceFileContent,
+			sources.AttrGitSHA:         "0123456789abcdef",
+			sources.AttrGitAuthorEmail: "dev@example.com",
+		},
+		Location: report.Location{Path: "app.py", StartLine: 1, EndLine: 1, StartColumn: 9, EndColumn: 34},
+	}
+
+	for _, jsonl := range []bool{false, true} {
+		t.Run(fmt.Sprintf("jsonl=%t", jsonl), func(t *testing.T) {
+			flags, output := newFindingOutputCommand(jsonl, stdoutReportPath, false, 100)
+			collector, err := newFindingCollector(flags, true, output)
+			require.NoError(t, err)
+			require.NoError(t, collector.Add(finding))
+			require.NoError(t, collector.Close())
+
+			var metadata report.ScanMetadata
+			var findings []report.Finding
+			if jsonl {
+				metadata, findings = decodeScanJSONL(t, output.Bytes())
+			} else {
+				metadata, findings = decodeScanJSON(t, output.Bytes())
+			}
+			require.Len(t, findings, 1)
+			assert.Equal(t, report.ConfidenceCounts{Medium: 1}, metadata.ConfidenceCounts)
+			assert.Equal(t, finding.RuleID, findings[0].RuleID)
+			assert.Equal(t, finding.Description, findings[0].Description)
+			assert.Equal(t, finding.Confidence, findings[0].Confidence)
+			assert.Equal(t, finding.Tags, findings[0].Tags)
+			assert.Equal(t, map[string]string{
+				"host":     "REDACTED",
+				"password": "REDACTED",
+				"scheme":   "REDACTED",
+				"uri":      "REDACTED",
+				"username": "REDACTED",
+			}, findings[0].Match.Captures)
+			assert.Contains(t, findings[0].Attributes, sources.AttrResource)
+			assert.Contains(t, findings[0].Attributes, sources.AttrGitSHA)
+			assert.Contains(t, findings[0].Attributes, sources.AttrGitAuthorEmail)
+		})
+	}
+
+	t.Run("pretty", func(t *testing.T) {
+		flags, sink := newFindingOutputCommand(false, "", false, 100)
+		collector, err := newFindingCollector(flags, true, sink)
+		require.NoError(t, err)
+		require.NoError(t, collector.Add(finding))
+		require.NoError(t, collector.Close())
+
+		out := sink.String()
+		assert.Contains(t, out, "┌─generic-credential-uri──○")
+		assert.Contains(t, out, "confidence ...... MEDIUM")
+		assert.Contains(t, out, "resource ")
+		assert.Contains(t, out, "git.sha ")
+		assert.Contains(t, out, "git.author_email ")
+	})
 }
 
 func TestRuleTimingDiagnostics(t *testing.T) {

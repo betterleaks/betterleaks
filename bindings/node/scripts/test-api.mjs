@@ -188,10 +188,11 @@ if (process.platform === "win32") {
   await assert.rejects(redactText("x".repeat((8 << 20) + 1)), { name: "RangeError", status: 4 });
   const shared = await createScanner({ configToml: inlineConfig, redact: true });
   const multiple = await shared.scanText("INLINE_ABCDEF INLINE_QWERTY", {
-    path: "INLINE_QWERTY", INLINE_ABCDEF: "INLINE_QWERTY",
+    path: "INLINE_QWERTY", note: "INLINE_ABCDEF INLINE_QWERTY",
   });
   assert.equal(multiple.summary.findings, 2);
   assert.doesNotMatch(JSON.stringify(multiple), /INLINE_ABCDEF|INLINE_QWERTY/);
+  assert.ok(multiple.findings.every(f => f.attributes.note === "REDACTED REDACTED"));
   shared.close();
   await assert.rejects(createScanner({ workers: 1.5 }), TypeError);
   await assert.rejects(createRedactor({ configToml: "[" }), { status: 2 });

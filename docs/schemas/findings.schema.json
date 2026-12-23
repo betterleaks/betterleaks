@@ -49,6 +49,11 @@
           ],
           "description": "Complete when scanning finishes normally, including findings and recoverable warned skips. Incomplete when cancellation or a fatal scan error prevents normal completion."
         },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Failure message when state is incomplete (truncated to 4 KiB). Omitted for complete scans. URLs omit credentials, queries, and fragments; other text is not covered by --redact."
+        },
         "started": {
           "type": "string",
           "format": "date-time",
@@ -211,6 +216,10 @@
               "items": {
                 "type": "string"
               }
+            },
+            "metadata": {
+              "type": "object",
+              "description": "Optional source-namespaced summary counts and flags (for example, git.commits_scanned, git.partial_clone, fs.files_scanned, github.repos_scanned)."
             }
           },
           "description": "Resolved source type and selected targets, including targets not reached by an incomplete scan. Targets are omitted for stdin. Local paths retain their spelling; remote URLs omit credentials, queries, and fragments."

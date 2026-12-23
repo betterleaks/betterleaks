@@ -389,6 +389,8 @@ type ScanSummary struct {
 	BytesInspected uint64
 	// Findings is the number of findings that passed local detection filters.
 	Findings int
+	// Metadata holds optional source-reported summary information for this scan.
+	Metadata map[string]any
 }
 
 // Handler consumes one finding. Scan invokes handlers synchronously and never
@@ -461,6 +463,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 	state.ruleTimings = ruletiming.FromContext(ctx)
 
 	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, collectMeta := sources.WithMetadata(runCtx)
 	resultsCh := make(chan fragmentResult, s.workers)
 	// Reserve output capacity before acquiring a worker slot. Every worker can
 	// then publish its entire fragment without blocking on a handler, including
@@ -473,6 +476,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			resultSlots.Release()
 		}
 		state.summary.BytesInspected = state.bytes.Load()
+		state.summary.Metadata = collectMeta()
 		summary = state.summary
 	}()
 

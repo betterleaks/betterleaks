@@ -46,6 +46,7 @@ func ProviderAssignment(names []string, pattern string, options ...ProviderAssig
 type providerAssignmentOptions struct {
 	fields  []string
 	aliases []string
+	oauth   *oauthScope // set only by the OAuth helpers
 }
 
 // ProviderAssignmentOption customizes which names a provider assignment accepts.
@@ -137,6 +138,11 @@ const (
 	// the end of the text.
 	secretTerminator = `\\?['"\x60]|[\s;)]|\\[nr]|$`
 	secretSuffix     = `)(?:` + secretTerminator + `)`
+	// A distinctive token also ends at a query or user-info delimiter, a
+	// comment, a list or flow-map separator, a pipe, a closing bracket, or the
+	// start of a closing tag. ">" is left out so <placeholder> values do not
+	// match; "/", ".", "%", ":", and "=" can occur inside tokens.
+	tokenSecretSuffix = `)(?:` + secretTerminator + `|[&@#,|\]}<])`
 	// A query value also ends at "&", "#", "%" (a percent-encoded delimiter),
 	// trailing punctuation, or a closing bracket.
 	// Assume that secrets in query values contain no "\", "&", ";", or "%",
@@ -189,7 +195,7 @@ func uniqueTokenRegex(secretRegex string, isCaseInsensitive bool) string {
 	}
 	sb.WriteString(secretPrefixUnique)
 	sb.WriteString(secretRegex)
-	sb.WriteString(secretSuffix)
+	sb.WriteString(tokenSecretSuffix)
 	return sb.String()
 }
 

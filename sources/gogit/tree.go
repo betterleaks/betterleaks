@@ -2,6 +2,7 @@ package gogit
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -23,6 +24,82 @@ func treeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parent gi
 		return changes, nil
 	}
 	return paired, err
+}
+
+// mergeChanges returns the paths whose content in a merge differs from every
+// parent's, along with each path's entry in each parent. An entry without a name
+// means that parent has no such file, under this name or a detected old one.
+func mergeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parents []gitobj.Hash) (gitobj.Changes, [][]gitobj.ChangeEntry, error) {
+	trees := make([]gitobj.Hash, len(parents))
+	for i, id := range parents {
+		p, err := r.CommitObject(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		trees[i] = p.TreeHash
+	}
+	d := treeDiff{store: r.Storer, changes: nil, from: nil, entries: 0, pathBytes: 0}
+	if err := d.walkMerge(ctx, trees, c.TreeHash, ""); err != nil {
+		return nil, nil, err
+	}
+	for i, parent := range parents {
+		// Clean merges and edits to files this parent has need no second comparison.
+		missing := make(map[string]*gitobj.ChangeEntry)
+		for j, change := range d.changes {
+			if from := &d.from[j][i]; from.Name == "" {
+				missing[change.To.Name] = from
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		// As in treeChanges, files left unpaired by a limit can only add findings.
+		if err := findMoved(ctx, r, c, parent, missing); err != nil && !isLimit(err) {
+			return nil, nil, err
+		}
+	}
+	return d.changes, d.from, nil
+}
+
+// findMoved fills in the entries of a merge's files that parent has under
+// another name. missing is keyed by the files' names in the merge.
+func findMoved(ctx context.Context, r *repository, c *gitobj.Commit, parent gitobj.Hash, missing map[string]*gitobj.ChangeEntry) error {
+	changes, err := rawTreeChanges(ctx, r, c, parent)
+	if err != nil {
+		return err
+	}
+	old := make(map[gitobj.Hash]gitobj.ChangeEntry)
+	for _, change := range changes {
+		if change.From.Name != "" {
+			old[change.From.TreeEntry.Hash] = change.From
+		}
+	}
+	// Keep the files the merge removed and the missing ones as rename candidates.
+	// A subtree merge adds its whole host repository to this parent, which would
+	// exceed the rename limit.
+	candidates := changes[:0]
+	for _, change := range changes {
+		entry := missing[change.To.Name]
+		switch from, ok := old[change.To.TreeEntry.Hash]; {
+		case change.To.Name == "":
+			candidates = append(candidates, change)
+		case entry == nil:
+		case ok && sameContent(from.TreeEntry, change.To.TreeEntry):
+			*entry = from // Rename detection requires equal modes; the content isn't new either way.
+		default:
+			candidates = append(candidates, change)
+		}
+	}
+	paired, err := detectRenames(candidates)
+	if err != nil {
+		return err
+	}
+	for _, change := range paired {
+		if change.From.Name != "" && change.To.Name != "" {
+			*missing[change.To.Name] = change.From
+		}
+	}
+	return nil
 }
 
 // detectRenames keeps v5's similarity scoring. gitobj adapts its hash model
@@ -58,7 +135,7 @@ func rawTreeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parent
 		}
 		from = &p.TreeHash
 	}
-	d := treeDiff{store: r.Storer, changes: nil, entries: 0, pathBytes: 0}
+	d := treeDiff{store: r.Storer, changes: nil, from: nil, entries: 0, pathBytes: 0}
 	if err := d.walk(ctx, from, &c.TreeHash, ""); err != nil {
 		return nil, err
 	}
@@ -68,6 +145,7 @@ func rawTreeChanges(ctx context.Context, r *repository, c *gitobj.Commit, parent
 type treeDiff struct {
 	store              gitobj.ObjectReader
 	changes            gitobj.Changes
+	from               [][]gitobj.ChangeEntry // walkMerge: each change's entry in each parent.
 	entries, pathBytes int
 }
 
@@ -76,6 +154,10 @@ type treeDiff struct {
 func (d *treeDiff) charge(nameBytes int) error {
 	d.entries++
 	d.pathBytes += nameBytes
+	return d.checkBudget()
+}
+
+func (d *treeDiff) checkBudget() error {
 	if d.entries > maxTreeEntries || len(d.changes) >= maxTreeChanges || d.pathBytes > maxTreePathBytes {
 		return limitf("tree comparison exceeds %d entries, %d changes, or %d path bytes", maxTreeEntries, maxTreeChanges, maxTreePathBytes)
 	}
@@ -162,6 +244,141 @@ func (d *treeDiff) walk(ctx context.Context, fromID, toID *gitobj.Hash, prefix s
 		}
 	}
 	return nil
+}
+
+// walkMerge collects the files of a merge that differ from every parent's file
+// at the same path. A zero hash stands for a parent without this directory. A
+// tree that any parent has unchanged holds no such file, so a clean merge reads
+// only the directories that several parents changed.
+func (d *treeDiff) walkMerge(ctx context.Context, parents []gitobj.Hash, toID gitobj.Hash, prefix string) error {
+	if strings.Count(prefix, "/") > maxTreeDepth {
+		return limitf("tree nesting exceeds %d levels", maxTreeDepth)
+	}
+	if slices.Contains(parents, toID) {
+		return nil
+	}
+	entries, err := d.mergeEntries(ctx, parents, toID, prefix)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.to.TreeEntry.Mode != filemode.Dir {
+			// The entries were charged before any of them became a change.
+			if err := d.checkBudget(); err != nil {
+				return err
+			}
+			d.changes = append(d.changes, &gitobj.Change{From: gitobj.ChangeEntry{}, To: e.to}) //nolint:exhaustruct // from holds the parents' entries.
+			d.from = append(d.from, e.from)
+			continue
+		}
+		trees := make([]gitobj.Hash, len(e.from))
+		for i, from := range e.from {
+			trees[i] = from.TreeEntry.Hash
+		}
+		if err := d.walkMerge(ctx, trees, e.to.TreeEntry.Hash, e.to.Name+"/"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mergeEntry is an entry of a merge's tree and its counterpart in each parent,
+// which is zero if the parent has no such file or directory.
+type mergeEntry struct {
+	to   gitobj.ChangeEntry
+	from []gitobj.ChangeEntry
+}
+
+func (e *mergeEntry) addParent(tree *gitobj.Tree, entry gitobj.TreeEntry) {
+	var from gitobj.ChangeEntry
+	if entry.Name != "" {
+		entry.Name = e.to.TreeEntry.Name // The parent's name would keep its encoded tree alive.
+		from = gitobj.ChangeEntry{Name: e.to.Name, Tree: tree, TreeEntry: entry}
+	}
+	e.from = append(e.from, from)
+}
+
+// mergeEntries returns the entries of one directory that no parent has
+// unchanged. A commit can name any number of parents with large trees, so it
+// reads them one at a time, and the entries it returns don't keep them alive.
+func (d *treeDiff) mergeEntries(ctx context.Context, parents []gitobj.Hash, toID gitobj.Hash, prefix string) ([]mergeEntry, error) {
+	open := func(id gitobj.Hash) (treeCursor, error) {
+		if id.IsZero() {
+			return d.open(nil)
+		}
+		return d.open(&id)
+	}
+	to, err := d.open(&toID)
+	if err != nil {
+		return nil, err
+	}
+	first, err := open(parents[0])
+	if err != nil {
+		return nil, err
+	}
+	var entries []mergeEntry
+	for to.entry.Name != "" {
+		from, err := d.counterpart(ctx, &first, to.entry, prefix)
+		if err != nil {
+			return nil, err
+		}
+		if !sameContent(from, to.entry) {
+			name := changedPath(prefix, to.entry.Name)
+			e := mergeEntry{to: gitobj.ChangeEntry{Name: name, Tree: to.tree, TreeEntry: to.entry}, from: nil}
+			e.to.TreeEntry.Name = name[len(prefix):]
+			e.addParent(first.tree, from)
+			entries = append(entries, e)
+		}
+		if err := to.next(); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range parents[1:] {
+		if len(entries) == 0 {
+			break
+		}
+		parent, err := open(id)
+		if err != nil {
+			return nil, err
+		}
+		kept := entries[:0]
+		for _, e := range entries {
+			from, err := d.counterpart(ctx, &parent, e.to.TreeEntry, prefix)
+			if err != nil {
+				return nil, err
+			}
+			if !sameContent(from, e.to.TreeEntry) {
+				e.addParent(parent.tree, from)
+				kept = append(kept, e)
+			}
+		}
+		entries = kept
+	}
+	return entries, nil
+}
+
+// counterpart advances a parent's cursor to entry and returns the parent's file
+// or directory of that name. It is zero if there is none of the same sort.
+func (d *treeDiff) counterpart(ctx context.Context, parent *treeCursor, entry gitobj.TreeEntry, prefix string) (gitobj.TreeEntry, error) {
+	var none gitobj.TreeEntry
+	if err := ctx.Err(); err != nil {
+		return none, err
+	}
+	if err := d.charge(len(prefix) + len(entry.Name)); err != nil {
+		return none, err
+	}
+	for compareTreeEntries(parent.entry, entry) < 0 {
+		if err := d.charge(len(prefix) + len(parent.entry.Name)); err != nil {
+			return none, err
+		}
+		if err := parent.next(); err != nil {
+			return none, err
+		}
+	}
+	if parent.entry.Name != entry.Name || (parent.entry.Mode == filemode.Dir) != (entry.Mode == filemode.Dir) {
+		return none, nil
+	}
+	return parent.entry, nil
 }
 
 // Match identical basenames, including file-to-directory changes. Among

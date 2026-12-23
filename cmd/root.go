@@ -19,6 +19,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
+	"github.com/betterleaks/betterleaks/v2/internal/urlredact"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	regexpre2 "github.com/betterleaks/betterleaks/v2/regexp/re2"
@@ -131,12 +132,18 @@ func (r *commandRuntime) logContext() context.Context {
 	return r.Context
 }
 
+const (
+	exitCodeOK       = 0
+	exitCodeFindings = 1
+	exitCodeError    = 2
+)
+
 func (r *commandRuntime) fatal(msg string, args ...any) {
 	r.Logger().Log(r.logContext(), logging.LevelFatal, msg, args...)
 	if r == nil || r.exit == nil {
 		panic("command runtime exit function is not configured")
 	}
-	r.exit(1)
+	r.exit(exitCodeError)
 }
 
 // diagnostics manager is global to ensure it can be started before a scan
@@ -209,6 +216,9 @@ func initConfig(runtime *commandRuntime, globals *GlobalFlags, flags *ScanFlags)
 	if !flags.NoBanner && !flags.Silent && !bannerPrinted {
 		printBanner(runtime.stderr, globals.NoColor)
 		bannerPrinted = true
+	}
+	if flags.ExitCode == exitCodeError {
+		runtime.Logger().Warn("--exit-code=2 matches the exit code for errors and incomplete scans; omit --exit-code (default 1) or choose another value to keep them distinct")
 	}
 	runtime.Logger().Debug("using regex engine", "version", runtime.regexEngine().Version())
 	resolved, err := resolveConfig(runtime, globals.Config, "")
@@ -291,18 +301,14 @@ func runCLIWithErrorHandling(args []string, runtime *commandRuntime) error {
 	}
 	if isRedact {
 		fmt.Fprintln(runtime.stderr, "redact:", err)
-		runtime.exit(2)
+		runtime.exit(exitCodeError)
 		return nil
 	}
 
 	if parseErr == nil {
 		return err
 	}
-	if strings.Contains(err.Error(), "unknown flag") {
-		// Preserve the exit code used before the Kong migration.
-		err = cliExitError{error: err, code: 126}
-	}
-	parser.FatalIfErrorf(err)
+	parser.FatalIfErrorf(cliExitError{error: err, code: exitCodeError})
 	return nil
 }
 
@@ -334,9 +340,10 @@ func newCLIParser(cli *CLI, runtime *commandRuntime) (*cliParser, error) {
 		kong.Name("betterleaks"),
 		kong.Description("Betterleaks scans code, past or present, for secrets"),
 		kong.Vars{
-			"max_decode_depth": strconv.Itoa(limits.DefaultDecodeDepth),
-			"config_help":      configDescription,
-			"analyze_workers":  strconv.Itoa(defaultAnalyzeWorkers),
+			"max_decode_depth":  strconv.Itoa(limits.DefaultDecodeDepth),
+			"config_help":       configDescription,
+			"analyze_workers":   strconv.Itoa(defaultAnalyzeWorkers),
+			"default_exit_code": strconv.Itoa(exitCodeFindings),
 		},
 		kong.Writers(runtime.stdout, runtime.stderr),
 		kong.Exit(runtime.exit),
@@ -371,7 +378,7 @@ func (*versionFlag) IsBool() bool { return true }
 
 func (versionFlag) BeforeApply(app *kong.Kong) error {
 	_, _ = fmt.Fprintln(app.Stdout, version.Version)
-	app.Exit(0)
+	app.Exit(exitCodeOK)
 	return nil
 }
 
@@ -613,17 +620,60 @@ func addScanSummary(total *pipeline.ScanSummary, next pipeline.ScanSummary) {
 	for status, count := range next.ValidationCounts {
 		total.ValidationCounts[status] += count
 	}
+	sources.MergeMetadata(&total.Metadata, next.Metadata)
+}
+
+// maxScanErrorBytes bounds scan.error so large multi-error strings cannot
+// bloat JSON reports or break line-buffered JSONL readers.
+const maxScanErrorBytes = 4096
+
+func formatScanError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var parts []string
+	collectScanErrorParts(err, &parts)
+	var message string
+	if len(parts) > 0 {
+		message = strings.Join(parts, "; ")
+	} else {
+		message = urlredact.Error(err).Error()
+	}
+	if len(message) > maxScanErrorBytes {
+		const marker = "... (truncated)"
+		message = strings.ToValidUTF8(message[:maxScanErrorBytes-len(marker)], "") + marker
+	}
+	return message
+}
+
+func collectScanErrorParts(err error, parts *[]string) {
+	if err == nil {
+		return
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, sub := range multi.Unwrap() {
+			collectScanErrorParts(sub, parts)
+		}
+		return
+	}
+	*parts = append(*parts, urlredact.Error(err).Error())
 }
 
 func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary, validationEnabled bool, findings *findingCollector, exitCode int, start time.Time, err error) {
+	runtimeErr := runtime.Err()
 	if err == nil {
-		err = runtime.Err()
+		err = runtimeErr
+	} else if runtimeErr != nil && !errors.Is(err, runtimeErr) {
+		err = errors.Join(err, runtimeErr)
 	}
 	findings.scan.State = report.ScanStateIncomplete
 	if err == nil {
 		findings.scan.State = report.ScanStateComplete
+	} else {
+		findings.scan.Error = formatScanError(err)
 	}
 	findings.scan.BytesScanned = summary.BytesInspected
+	findings.scan.Source.Metadata = summary.Metadata
 	// Resolve cancellation before finalization so interrupted reports cannot be
 	// marked complete. Close still writes their metadata and JSON delimiters.
 	if outputErr := findings.Close(); outputErr != nil {
@@ -667,7 +717,7 @@ func findingSummaryAndExit(runtime *commandRuntime, summary pipeline.ScanSummary
 	}
 
 	if err != nil {
-		runtime.exit(1)
+		runtime.exit(exitCodeError)
 		return
 	}
 

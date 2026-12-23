@@ -35,8 +35,8 @@ type GitCmd struct {
 	MaxCommits      int      `group:"source" name:"max-commits" help:"Limit selected commits in the history walk; zero is unlimited."`
 	GitMaxBlobMiB   int      `group:"source" name:"git-max-blob-mib" default:"64" help:"Skip blobs larger than this many MiB, with a warning for each."`
 	AllowExternal   bool     `group:"source" name:"allow-external-objects" help:"Read Git storage outside the repository (a .git file, commondir, or object alternate pointing elsewhere, including GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES)."`
-	Exclude         []string `group:"source" help:"Remove Git resources: history, merges, objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs."`
-	Include         []string `group:"source" help:"Add Git resources: history, merges, objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs (default: history, without merge patches)."`
+	Exclude         []string `group:"source" help:"Remove Git resources: history, merges, merge-edits, objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs."`
+	Include         []string `group:"source" help:"Add Git resources: history, merges (full merge patches), merge-edits (only lines added by the merge itself), objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs (default: history, without merge patches)."`
 	Repo            string   `arg:"" optional:"" help:"Local repository or HTTP(S) repository URL to scan."`
 }
 
@@ -105,6 +105,8 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 	}
 	if errors.Is(err, gogit.ErrExternalStore) {
 		runtime.Logger().Error("failed to scan Git repository; pass --allow-external-objects to read storage outside it", "error", err)
+	} else if errors.Is(err, gogit.ErrPartialClone) {
+		runtime.Logger().Error("failed to scan Git repository; fetch missing objects (for example, git backfill --all on Git 2.54+, or git fetch && git fetch --refetch --no-filter) or clone without --filter", "error", err)
 	} else if err != nil {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}

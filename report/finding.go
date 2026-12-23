@@ -175,23 +175,16 @@ func (f *Finding) Redact(percent uint) {
 		oldValue := match.Value
 		match.Full = replacer.Replace(match.Full)
 		match.Value = replacer.Replace(match.Value)
-		match.Captures = redactStrings(match.Captures, replacer.Replace)
+		match.Captures = redactMapValues(match.Captures, replacer.Replace)
 		match.Line, match.ValueOffset = replaceMatchLine(match.Line, oldValue, match.Value, match.ValueOffset, replacer)
 		match.Context = replacer.Replace(match.Context)
 	}
-	f.RuleID = replacer.Replace(f.RuleID)
-	f.Description = replacer.Replace(f.Description)
-	f.Confidence = replacer.Replace(f.Confidence)
 	f.Location.Path = replacer.Replace(f.Location.Path)
-	f.Attributes = redactStrings(f.Attributes, replacer.Replace)
-	for i := range f.Tags {
-		f.Tags[i] = replacer.Replace(f.Tags[i])
-	}
+	f.Attributes = redactMapValues(f.Attributes, replacer.Replace)
 	redactMatch(&f.Match)
 	for _, set := range f.ComponentSets {
 		for i := range set.Components {
 			component := &set.Components[i]
-			component.RuleID = replacer.Replace(component.RuleID)
 			component.Location.Path = replacer.Replace(component.Location.Path)
 			redactMatch(&component.Match)
 		}
@@ -226,7 +219,7 @@ func RedactSourceMetadata(findings []Finding, percent uint, extraSecrets ...stri
 	replacer := secretReplacer(credentialSecretsForRedaction(secrets), percent)
 	for i := range findings {
 		f := &findings[i]
-		f.Attributes = redactStrings(f.Attributes, replacer.Replace)
+		f.Attributes = redactMapValues(f.Attributes, replacer.Replace)
 		f.Location.Path = replacer.Replace(f.Location.Path)
 		for _, set := range f.ComponentSets {
 			for j := range set.Components {
@@ -469,13 +462,13 @@ func matchValues(values []string, match Match) []string {
 	return values
 }
 
-func redactStrings(input map[string]string, replace func(string) string) map[string]string {
+func redactMapValues(input map[string]string, replace func(string) string) map[string]string {
 	if input == nil {
 		return nil
 	}
 	out := make(map[string]string, len(input))
 	for k, v := range input {
-		out[replace(k)] = replace(v)
+		out[k] = replace(v)
 	}
 	return out
 }

@@ -282,7 +282,7 @@ func TestNativeRedactor(t *testing.T) {
 func TestReportMasksSharedMetadataAcrossFragments(t *testing.T) {
 	other := "example_abcdef0123456789abcdef0123456789"
 	input := []byte(testToken + "\n" + strings.Repeat("abc\n", 65536) + other + "\n")
-	attrs, err := json.Marshal(map[string]string{"path": other, testToken: "value=" + other})
+	attrs, err := json.Marshal(map[string]string{"path": other, "note": testToken + " value=" + other})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +297,11 @@ func TestReportMasksSharedMetadataAcrossFragments(t *testing.T) {
 	}
 	if len(response.Findings) != 2 || strings.Contains(string(data), testToken) || strings.Contains(string(data), other) {
 		t.Fatal("expected both findings with secrets masked throughout the report")
+	}
+	for _, f := range response.Findings {
+		if f.Attributes["note"] != "REDACTED value=REDACTED" {
+			t.Fatalf("expected preserved attribute key with masked values, got %#v", f.Attributes)
+		}
 	}
 }
 

@@ -59,9 +59,11 @@ Use `betterleaks config path` with the same config flags and environment as your
 scan to see which config is selected. `config check` compiles regexes and
 expressions and runs embedded `[[rules.tests]]` without
 contacting providers. You can also pass a directory to check each `.toml` file
-directly inside it. Fix any errors before comparing findings with v1. Scans
-return exit code `1` for findings by default. To distinguish findings from an
-incomplete scan in CI, use [`--exit-code=10`](scanning.md#finding-output).
+directly inside it. Fix any errors before comparing findings with v1. Completed
+scans exit `0` when clean and `1` (or `--exit-code=N`) when findings are
+reported; incomplete scans and command errors exit `2`. If a v1 script passed
+`--exit-code=2` to separate findings from errors, omit `--exit-code` (or use a
+value other than `2`). See [exit codes](scanning.md#exit-codes).
 
 ## CLI changes
 
@@ -171,6 +173,7 @@ removes them: `--include=commit-messages,notes` adds messages and notes,
 By default, v2 skips merge patches. Add `--include=merges` to compare each merge
 against its first parent. This catches conflict resolutions and edits made
 during a merge and can repeat changes already found on the merged branch.
+`--include=merge-edits` scans only the lines the merge itself added.
 
 ### Automatic source selection
 
@@ -411,11 +414,14 @@ replaces invalid UTF-8 bytes with U+FFFD, so reports are not a lossless binary f
 `fingerprint.Hash` is now an opaque comparable value carrying both digest and
 mode; use `Sum`, `SumWithKey`, or `Parse` to construct it, and `Format` to serialize it.
 
-`scan` records state (`complete` or `incomplete`), source targets, start/finish
-times, Betterleaks version, config hash, inspected bytes, finding count, and
+`scan` records state (`complete` or `incomplete`), source targets (plus optional
+source-prefixed `source.metadata` counts and flags), start/finish times,
+Betterleaks version, config hash, inspected bytes, finding count, and
 confidence/severity/status counts. A completed scan can still have findings or
 warnings about skipped inputs. Provider status `error` alone does not make the
-scan incomplete. An incomplete report retains findings emitted before failure.
+scan incomplete. An incomplete report retains findings emitted before failure
+and records why in `scan.error` (up to 4 KiB; URLs omit credentials, queries,
+and fragments, while other text is not covered by `--redact`).
 
 See [finding output](scanning.md#finding-output) and the linked JSON Schemas for
 the full contract. Direct `validate`, `analyze`, and `revoke` output uses the

@@ -5,55 +5,48 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "wiz-client-id.1",
-	Confidence:  "medium",
-	Description: "Wiz OAuth client ID, used as a component of the Wiz client-secret composite rule.",
-	Regex:       rulebuilder.Assignment([]string{"wiz"}, `[A-Za-z0-9]{53,56}`),
-	Keywords:    []string{"wiz"},
-	SkipReport:  true,
-	FilterExpr:  rulebuilder.MinEntropy(4.0),
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "WIZ_CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv", "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
-		rulebuilder.NoMatchComponent("false positive 1", "CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"),
-		rulebuilder.NoMatchComponent("false positive 2", "WIZ_CLIENT_ID=short"),
-		rulebuilder.NoMatchComponent("false positive 3", "WIZ_CLIENT_ID=00000000000000000000000000000000000000000000000000000000"),
-	},
-})
+const (
+	wizTestClientID     = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"
+	wizTestClientSecret = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmntzYlk"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "wiz-client-secret.1",
-	Confidence:  "high",
-	Description: "Wiz OAuth client secret, which may allow access to the Wiz API when paired with its client ID.",
-	Regex:       rulebuilder.Assignment([]string{"wiz"}, `[A-Za-z0-9]{64}`),
-	Keywords:    []string{"wiz"},
-	Components: []config.Component{
-		{RuleID: "wiz-client-id.1", Within: "5L"},
-	},
-	ValidateExpr: `let r = http.post("https://auth.app.wiz.io/oauth/token", {
+// wizClientSecretValidateExpr requests a Wiz API token with a
+// client_credentials grant. It is the validator from before OAuthApp, kept
+// unchanged because no credentials were available to find a request that
+// can't issue a token; a 200 mints one, which is never returned.
+// Valid: 200 with an access_token
+// Invalid: 401
+const wizClientSecretValidateExpr = `let r = http.post("https://auth.app.wiz.io/oauth/token", {
     "Accept": "application/json",
     "Content-Type": "application/x-www-form-urlencoded"
   }, "grant_type=client_credentials" +
     "&audience=wiz-api" +
-    "&client_id=" + strings.urlQueryEscape((components["wiz-client-id.1"]?.secret ?? "")) +
-    "&client_secret=" + strings.urlQueryEscape(finding["secret"]));
-  r.status == 200 && (r.json?.access_token ?? "") != "" ? {
+    "&client_id=" + strings.urlQueryEscape(client_id) +
+    "&client_secret=" + strings.urlQueryEscape(client_secret));
+  r.status == 200 && type(r.json) == "map" && (r.json?.access_token ?? "") != "" ? {
     "result": "valid"
   } : r.status == 401 ? {
     "result": "invalid",
     "reason": "Unauthorized"
-  } : validate.unknown(r)`,
-	FilterExpr: rulebuilder.MinEntropy(4.0),
-	Tests: []config.RuleTest{
-		{
-			Name:  "true positive 1",
-			Input: "WIZ_CLIENT_SECRET=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmntzYlk\nWIZ_CLIENT_ID=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv",
-			Expect: []config.ExpectedFinding{
-				{Secret: "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmntzYlk", ComponentSets: []map[string]string{{"wiz-client-id.1": "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSv"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "CLIENT_SECRET=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmntzYlk"),
-		rulebuilder.NoMatch("false positive 2", "WIZ_CLIENT_SECRET=short"),
-		rulebuilder.NoMatch("false positive 3", "WIZ_CLIENT_SECRET=0000000000000000000000000000000000000000000000000000000000000000"),
+  } : validate.unknown(r)`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords: []string{"wiz"},
+	ClientID: rulebuilder.OAuthValue{ID: "wiz-client-id.1", Pattern: `[A-Za-z0-9]{53,56}`},
+	ClientSecret: rulebuilder.OAuthValue{
+		ID:         "wiz-client-secret.1",
+		Pattern:    `[A-Za-z0-9]{64}`,
+		FilterExpr: rulebuilder.MinEntropy(4.0),
 	},
-})
+	ValidateExpr: wizClientSecretValidateExpr,
+	Tests: []config.RuleTest{
+		rulebuilder.Pair("env file", "WIZ_CLIENT_SECRET="+wizTestClientSecret+"\nWIZ_CLIENT_ID="+wizTestClientID, wizTestClientID, wizTestClientSecret),
+		rulebuilder.Match("secret alone", "WIZ_CLIENT_SECRET="+wizTestClientSecret, wizTestClientSecret),
+		rulebuilder.NoMatch("no provider", "CLIENT_SECRET="+wizTestClientSecret),
+		rulebuilder.NoMatch("too short", "WIZ_CLIENT_SECRET=short"),
+		rulebuilder.NoMatch("low entropy", "WIZ_CLIENT_SECRET=0000000000000000000000000000000000000000000000000000000000000000"),
+		rulebuilder.NoMatchComponent("no provider", "CLIENT_ID="+wizTestClientID),
+		rulebuilder.NoMatchComponent("too short", "WIZ_CLIENT_ID=short"),
+		rulebuilder.NoMatchComponent("low entropy", "WIZ_CLIENT_ID=00000000000000000000000000000000000000000000000000000000"),
+	},
+}.Rules()...)

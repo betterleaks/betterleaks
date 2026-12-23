@@ -53,7 +53,7 @@ func NewCredentialReport(finding Finding, secrets []string) CredentialReport {
 	secrets = credentialSecretsForRedaction(secrets)
 	result := CredentialReport{
 		SchemaVersion: SchemaVersion,
-		RuleID:        sanitizeCredentialString(finding.RuleID, secrets),
+		RuleID:        finding.RuleID,
 		Attributes:    sanitizeCredentialAttributes(finding.Attributes, secrets),
 		Analysis:      SanitizeAnalysis(finding.Analysis, secrets),
 	}
@@ -63,7 +63,7 @@ func NewCredentialReport(finding Finding, secrets []string) CredentialReport {
 		}
 		for _, component := range set.Components {
 			setResult.Components = append(setResult.Components, CredentialComponentReport{
-				RuleID:   sanitizeCredentialString(component.RuleID, secrets),
+				RuleID:   component.RuleID,
 				Optional: component.Optional,
 			})
 		}
@@ -84,7 +84,7 @@ func sanitizeCredentialAttributes(attributes map[string]string, secrets []string
 		if key == sources.AttrFSFirstFragment || key == sources.AttrPath {
 			continue
 		}
-		out[sanitizeCredentialString(key, secrets)] = sanitizeCredentialString(value, secrets)
+		out[key] = sanitizeCredentialString(value, secrets)
 	}
 	if len(out) == 0 {
 		return nil

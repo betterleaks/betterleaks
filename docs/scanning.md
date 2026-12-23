@@ -279,8 +279,8 @@ Use [`--status`](#provider-modes-and-v1-flag-migration) to filter by the
 outcome of a credential check.
 
 A completed scan exits `0` when no findings remain after filtering and `1`
-when it reports findings. In CI, use a distinct code such as `--exit-code=10`
-for findings. An incomplete scan still exits `1`, even if it reported findings.
+(or `--exit-code=N`) when it reports findings. Errors and incomplete scans
+exit `2`, even if findings were emitted before failure. See [Exit codes](#exit-codes).
 
 Use `--jsonl` to emit one versioned finding envelope per line, followed by a final scan
 metadata record. The final record is also emitted when no findings are found.
@@ -395,16 +395,21 @@ targets reflect removal of nested paths and default to `["."]` when no path
 is supplied. Local paths retain their spelling. Remote URLs omit credentials,
 query strings, and fragments. On incomplete scans the list can include targets
 that were not reached. It identifies the inputs, without recording source settings
-such as Git revisions or symlink handling.
+such as Git revisions or symlink handling. When a source reports summary counters
+or flags, `source.metadata` records them under source-prefixed keys (for example,
+`git.commits_scanned`, `git.partial_clone`, `fs.files_scanned`, or
+`github.repos_scanned`) rolled up across nested sources and multiple targets.
 
 Findings are streamed immediately; `scan` is appended during finalization, so
 metadata does not require retaining findings in memory. JSONL emits the same
 metadata as its last line, `{"schema_version":"1","scan":{...}}`. Consumers should
 distinguish this record from findings by the `scan` field. `finished` is recorded
 for both states; it does not by itself indicate successful completion. On errors
-or cancellation, the byte count reflects work completed so far and already
-emitted findings remain in the report. Raw command
-arguments are not included.
+or cancellation, `scan.error` records the failure message (up to 4 KiB), the
+byte count reflects work completed so far, and already emitted findings remain
+in the report. URLs in `scan.error` omit credentials, query strings, and
+fragments; other text is not covered by `--redact`. `scan.error` is omitted when
+`state` is `complete`. Raw command arguments are not included.
 
 JSON Schema definitions are available for [one finding](schemas/finding.schema.json)
 and [a JSON scan report](schemas/findings.schema.json), using
@@ -429,6 +434,37 @@ finalization; JSONL findings already written remain independently readable.
 
 `-s` / `--silent` hides terminal findings and the banner. The scan summary and
 explicit reports are still written. Use `--no-banner` to hide just the banner.
+
+---
+
+## Exit codes
+
+Betterleaks uses the same exit-code contract across every command:
+
+| Exit code | Meaning |
+| :---: | :--- |
+| `0` | Success: completed scan with no findings after filtering, or non-scan command completed (`redact`, `validate`, `analyze`, `revoke`, `config`, `fingerprint`, `version`, `--help`). |
+| `1` | Completed scan reported findings. Override with `--exit-code=N` (for example, `--exit-code=0` to treat findings as non-fatal). |
+| `2` | Error or incomplete scan: invalid flags or arguments, config or ignore-file error, missing target, incomplete scan (even if findings were emitted before failure or `--exit-code` was set), or command failure. |
+
+Because findings (`1`) and errors or incomplete scans (`2`) are distinct by
+default, CI scripts can handle them directly without parsing reports:
+
+```sh
+betterleaks git . --redact -o results.json
+case $? in
+  0) echo "clean" ;;
+  1) echo "leaks found"; exit 1 ;;
+  *) echo "scan failed or incomplete"; exit 2 ;;
+esac
+```
+
+If you override `--exit-code`, pick a value other than `2` so findings remain
+distinct from errors and incomplete scans (Betterleaks logs a warning if
+`--exit-code=2` is set). Non-scan commands such as `redact`
+(even when secrets were masked) and `validate` / `analyze` / `revoke` (even for
+`invalid`, `revoked`, `unknown`, or provider `error` outcomes) exit `0` when
+they complete and `2` on CLI, config, I/O, or cancellation errors.
 
 ---
 
@@ -689,8 +725,9 @@ With no target, `betterleaks git` scans the repository containing the current
 directory. By default it scans the history reachable from HEAD and every ref
 except `refs/notes/*`, which has a separate `notes` resource. Each commit is
 compared with its first parent and added lines are scanned. Merge commits are
-walked through all parents but not diffed; `--include=merges` adds their
-patches. Temporary ref files and directories ending in `.lock` are ignored.
+walked through all parents but not diffed; `--include=merge-edits` adds the lines
+a merge itself changed, and `--include=merges` its whole patch. Temporary ref
+files and directories ending in `.lock` are ignored.
 To scan added lines in staged or uncommitted working-tree changes, use the
 [patch workflow](#caller-supplied-patches).
 
@@ -782,7 +819,8 @@ selection that leaves nothing to scan are errors.
 | Resource | Scans | Default |
 |---|---|---|
 | `history` | Added lines in each commit's patch | On |
-| `merges` | Merge commits' patches against their first parent | Off |
+| `merge-edits` | Lines in merge commits that none of their parents has | Off |
+| `merges` | Merge commits' patches against their first parent, which include `merge-edits` | Off |
 | `commit-messages` | Each commit's full message | Off |
 | `notes` | Every version of every note under `refs/notes/*`, including removed notes | Off |
 | `tag-messages` | Annotated tag messages | Off |
@@ -790,14 +828,20 @@ selection that leaves nothing to scan are errors.
 | `objects` | Every stored blob, whole, once per object | Off |
 | `unreachable-objects` | Stored blobs not reachable from HEAD or any ref | Off |
 
-`merges` controls which history patches are scanned and requires `history`.
+`merge-edits` and `merges` control which history patches are scanned and require
+`history`.
 `reflogs` adds the commits it remembers to `history` and `commit-messages`,
 whichever are on, and always scans the entry text. Entries record each commit's
 subject line and URLs passed to `git pull`, credentials included.
-Without `merges`, merge commits are still walked through all parents, and their
-messages are scanned when `commit-messages` is on. A merge patch repeats the
-changes its branch's commits already added; only conflict resolutions and edits
-made in the merge itself are new.
+Without either, merge commits are still walked through all parents, and their
+messages are scanned when `commit-messages` is on.
+
+`merge-edits` finds secrets added by a conflict resolution or slipped into a merge,
+like the `++` lines of `git show --cc`, without repeating what the merged branch's
+commits already added. `merges` repeats those changes, but shows them as one patch.
+That can reveal a secret no single commit adds whole, such as a key built up or
+replaced in place over several commits. It also covers merged commits that a
+commit list or filter leaves out. Selecting both is the same as `merges`.
 
 `objects` and `unreachable-objects` scan whole blobs, archives included, with
 `resource=git.blob` and `git.blob_sha`. A blob has no intrinsic repository path
@@ -807,7 +851,8 @@ the index or a reflog counts as unreachable. `objects` includes these blobs.
 
 | Goal | Flags |
 |---|---|
-| History with merge patches | `--include=merges` |
+| History with secrets added in merges | `--include=merge-edits` |
+| History with full merge patches | `--include=merges` |
 | Only commit messages | `--include=commit-messages --exclude=history` |
 | Abandoned local history | `--include=reflogs` |
 | All Git resources | `--include=merges,commit-messages,notes,tag-messages,reflogs,objects` |
@@ -828,9 +873,9 @@ the index or a reflog counts as unreachable. `objects` includes these blobs.
   with its first parent. Annotated tags select the commits they point to; an ID
   naming a blob, tree, or missing object fails the scan. Empty input scans no
   commits. It cannot be combined with `--revision` or `--include=reflogs`.
-  Date and identity filters and `--max-commits` still apply. Merge patches still
-  require `--include=merges`. Files and stdin are read once during execution,
-  with a 256 MiB input limit, including whitespace and duplicate IDs. Oversized
+  Date and identity filters and `--max-commits` still apply. Merge commits still
+  require `--include=merge-edits` or `--include=merges`. Files and stdin are read
+  once during execution, with a 256 MiB input limit, including whitespace and duplicate IDs. Oversized
   input fails the scan rather than scanning a partial list. `--max-commits` does
   not reduce how much of the input list is read or validated.
 - `--since` and `--until` filter by committer time, in RFC3339 or `YYYY-MM-DD`
@@ -909,8 +954,9 @@ betterleaks git . --revision=origin/main..pr-123
   tagger, and `git.tag_source_ref`. Only the outermost annotation of a nested tag
   has `git.tag_ref` and a tag link.
 - Reflog messages: `resource=git.reflog_message`, `git.reflog_ref`, actor,
-  `git.reflog_date`, old and new IDs, and the log file and line. A reflog actor
-  is who moved the ref, not who wrote the commit.
+  `git.reflog_date`, old and new IDs, and the log file and line. Reftable entries
+  name their table and have no line. A reflog actor is who moved the ref, not who
+  wrote the commit.
 
 Links are built from the repository's fetch remote. `--platform` accepts
 `github`, `gitlab`, `azuredevops`, `gitea` (also for Forgejo), and `bitbucket`;
@@ -951,13 +997,18 @@ Rename detection can choose different pairings when files have equal similarity
 scores. This inherited go-git behavior can change which added lines are scanned
 and occasionally change findings between runs.
 
-Local SHA-1 and SHA-256 repositories work in the same binary, without build
-tags. Reftable repositories and partial clones missing required objects are
-not supported; these produce incomplete scans rather than fetching missing
-objects. Config files are limited to 16 MiB, individual refs to 1 MiB, and
-ref directory nesting to 128 levels. Alternate traversal allows at most 4,096
-distinct object directories, including the primary store. Exceeding these
-bounds is an error.
+Local SHA-1 and SHA-256 repositories, with refs stored as files or reftables,
+work in the same binary, without build tags. Partial clones missing required
+objects are not supported; these produce incomplete scans rather than fetching
+missing objects. To scan a partial clone's full history, fetch the missing objects
+first (`git backfill --all` on Git 2.54+, or
+`git fetch && git fetch --refetch --no-filter`; the plain fetch first ensures
+every ref is re-requested) or clone without `--filter`. Config files are limited
+to 16 MiB, individual refs to 1 MiB, and ref directory nesting to 128 levels.
+The reftables of one Git directory are limited to 256 MiB, and to about 2.5
+million refs or reflog entries.
+Alternate traversal allows at most 4,096 distinct object directories, including
+the primary store. Exceeding these bounds is an error.
 
 When memory mapping is unavailable, pack and index reads share a pool of at
 most 64 open files across the repository and its alternates. Files are reopened
@@ -1129,8 +1180,8 @@ The SDK can instead read the quarantine in-process, without invoking Git: within
 the hook, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` name the
 quarantine objects, and a `gogit.Source` with `AllowExternalObjects` reads them.
 `Revision` takes a single revision or an `old..new` range, so scan a ref update
-as `old..new`; add `Include: []string{"merges"}` to scan conflict-resolution
-patches, matching `--diff-merges=first-parent`:
+as `old..new`; add `Include: []string{"merges"}` to scan merge patches, matching
+`--diff-merges=first-parent`, or `"merge-edits"` for conflict resolutions alone:
 
 ```go
 // old, new, ref come from a line of the pre-receive stdin.
@@ -2218,7 +2269,7 @@ file paths, line numbers, and available commit metadata.
 
 With terminal input, the command displays a waiting message and reads until
 end-of-file. Ctrl-C cancels both plain and `--git-diff` stdin scans, including
-when no input has arrived; canceled scans exit nonzero and reports are marked
+when no input has arrived; canceled scans exit `2` and reports are marked
 incomplete.
 
 ```sh
