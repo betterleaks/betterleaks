@@ -26,7 +26,13 @@ type history struct {
 	sequence    uint64
 	excluded    *gitobj.Commit
 	skipParents bool
+	// stashes holds the commits git stash created. They have several parents but
+	// hold uncommitted changes that no other commit has.
+	stashes map[gitobj.Hash]struct{}
 }
+
+// stashRef names the latest stash. Its reflog records the older ones.
+const stashRef = "refs/stash"
 
 type commitPosition struct {
 	id       gitobj.Hash
@@ -53,7 +59,7 @@ func (h *commitHeap) Pop() any {
 
 //nolint:exhaustruct // An empty frontier and sequence start at zero.
 func newWalk(r *repository) *history {
-	return &history{r: r, store: r.Storer.(*objectStorage), seen: make(map[gitobj.Hash]struct{})}
+	return &history{r: r, store: r.Storer.(*objectStorage), seen: make(map[gitobj.Hash]struct{}), stashes: make(map[gitobj.Hash]struct{})}
 }
 
 // history starts at Revision when set, otherwise at HEAD and every ref except
@@ -61,6 +67,12 @@ func newWalk(r *repository) *history {
 // Commits, when set, are the only commits visited.
 func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 	h := newWalk(r)
+	stash, err := gitobj.ResolveReference(r.Storer, stashRef)
+	if err == nil {
+		h.stashes[stash.Hash()] = struct{}{}
+	} else if !errors.Is(err, gitobj.ErrReferenceNotFound) {
+		return nil, fmt.Errorf("resolve ref %s: %w", stashRef, err)
+	}
 	if s.Commits != nil {
 		h.skipParents = true
 		for _, id := range s.Commits {
