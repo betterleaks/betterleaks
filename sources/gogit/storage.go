@@ -199,12 +199,17 @@ func checkExtensions(c *config.Config) error {
 			if _, err := parseConfigBool(value); err == nil {
 				continue
 			}
-		case "noop-v1", "objectformat", "relativeworktrees", "refstorage":
+		case "noop-v1", "objectformat", "preciousobjects", "relativeworktrees", "refstorage":
 			if number != 1 {
 				return fmt.Errorf("core.repositoryformatversion does not support extension: %s", name)
 			}
 			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") || name == "refstorage" && (value == "files" || value == "reftable") {
 				continue
+			}
+			if name == "preciousobjects" {
+				if _, err := parseConfigBool(value); err == nil {
+					continue
+				}
 			}
 		}
 		return fmt.Errorf("unknown extension: %s", name)
