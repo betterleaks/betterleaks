@@ -29,10 +29,11 @@ import (
 
 // Source scans the history reachable from HEAD and every non-note ref, comparing
 // each commit with its first parent and scanning added lines. Merge commits are
-// walked but not diffed unless merges is included. Include adds resources to that
-// default and Exclude removes them; conflicts and empty selections are rejected.
-// Object scans read whole blobs without path or commit attribution. Diff
-// boundaries and rename choices can differ from Git's.
+// walked but not diffed by default: merges compares them with their first parent
+// too, and merge-edits scans only the lines that none of their parents has.
+// Include adds resources to that default and Exclude removes them; conflicts and
+// empty selections are rejected. Object scans read whole blobs without path or
+// commit attribution. Diff boundaries and rename choices can differ from Git's.
 //
 // Content that exceeds a limit (MaxBlobBytes, a commit's tree comparison
 // budget) is skipped with a warning on Logger, as damaged archives are, and the
@@ -80,9 +81,11 @@ type Source struct {
 	// MaxBlobBytes defaults to 64 MiB. Larger blobs are skipped with a warning. It
 	// applies to diffs, standalone objects and notes. Reconstruction has a separate limit.
 	MaxBlobBytes int64
-	// Include and Exclude accept history, merges, objects, unreachable-objects,
-	// commit-messages, notes, tag-messages, and reflogs. Reflogs scans each entry's
-	// message and adds the commits it records to history and commit-messages.
+	// Include and Exclude accept history, merges, merge-edits, objects,
+	// unreachable-objects, commit-messages, notes, tag-messages, and reflogs.
+	// Merges covers everything merge-edits does, so it wins when both are included.
+	// Reflogs scans each entry's message and adds the commits it records to history
+	// and commit-messages.
 	Include, Exclude []string
 	// AllowExternalObjects permits Git storage outside the repository: a .git
 	// file, commondir, or object alternate that points elsewhere, including the
@@ -155,9 +158,10 @@ func (s *Source) Validate() error {
 
 // selection is the resolved Include/Exclude choice.
 type selection struct {
-	history, merges, messages, reflogs bool
-	notes, tags                        bool
-	objects, unreachable               bool
+	history, messages, reflogs bool
+	merges, mergeEdits         bool
+	notes, tags                bool
+	objects, unreachable       bool
 }
 
 //nolint:exhaustruct // Resources not on by default start false.
@@ -166,6 +170,7 @@ func (s *Source) selection() (selection, error) {
 	flags := map[string]*bool{
 		sources.GitResourceTypeHistory:            &sel.history,
 		sources.GitResourceTypeMerges:             &sel.merges,
+		sources.GitResourceTypeMergeEdits:         &sel.mergeEdits,
 		sources.GitResourceTypeCommitMessages:     &sel.messages,
 		sources.GitResourceTypeReflogs:            &sel.reflogs,
 		sources.GitResourceTypeNotes:              &sel.notes,
@@ -176,7 +181,7 @@ func (s *Source) selection() (selection, error) {
 	for _, list := range [][]string{s.Include, s.Exclude} {
 		for _, name := range list {
 			if flags[name] == nil {
-				return selection{}, fmt.Errorf("unsupported Git resource %q; supported: history, merges, objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs", name)
+				return selection{}, fmt.Errorf("unsupported Git resource %q; supported: history, merges, merge-edits, objects, unreachable-objects, commit-messages, notes, tag-messages, reflogs", name)
 			}
 		}
 	}
@@ -189,9 +194,14 @@ func (s *Source) selection() (selection, error) {
 	for _, name := range s.Exclude {
 		*flags[name] = false
 	}
-	// Merge patches are part of history.
-	if sel.merges && !sel.history {
-		return selection{}, errors.New("including merges requires history")
+	// Merge patches are part of history, so excluding it leaves them out too.
+	if !sel.history {
+		for _, name := range []string{sources.GitResourceTypeMerges, sources.GitResourceTypeMergeEdits} {
+			if slices.Contains(s.Include, name) {
+				return selection{}, fmt.Errorf("including %s requires history", name)
+			}
+		}
+		sel.merges, sel.mergeEdits = false, false
 	}
 	if sel == (selection{}) {
 		return selection{}, errors.New("git resource selection leaves nothing to scan")
@@ -309,7 +319,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if workers == 0 {
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
-	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, mergeEdits: sel.mergeEdits, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
 	var scanned atomic.Int64
 	defer func() {
 		sources.AddMetadataCount(ctx, "git.commits_scanned", scanned.Load())
@@ -350,7 +360,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 				continue
 			}
 			selected++
-			if !sel.merges && !sel.messages && len(walk.store.parents(commit)) > 1 {
+			if !sel.merges && !sel.mergeEdits && !sel.messages && len(walk.store.parents(commit)) > 1 {
 				continue // Still counts toward MaxCount and its parents have already been enqueued.
 			}
 			select {
@@ -389,13 +399,13 @@ func commitAttributes(c *gitobj.Commit) map[string]string {
 }
 
 type worker struct {
-	source  *Source
-	repo    *repository
-	store   *objectStorage
-	differ  lineDiffer
-	patches *patchCache
-	scope   commitResources
-	merges  bool
+	source             *Source
+	repo               *repository
+	store              *objectStorage
+	differ             lineDiffer
+	patches            *patchCache
+	scope              commitResources
+	merges, mergeEdits bool
 }
 
 // The storage reconstruction limit also covers commits, trees and delta bases.
@@ -435,7 +445,7 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		return attrs
 	}
 	parents := w.store.parents(c)
-	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges)
+	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges || w.mergeEdits)
 	if w.scope&scanMessages != 0 {
 		messageAttrs := ensureAttrs()
 		if scanPatch {
@@ -454,11 +464,18 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 	if !scanPatch {
 		return nil
 	}
-	var parent gitobj.Hash
-	if len(parents) > 0 {
-		parent = parents[0]
+	var changes gitobj.Changes
+	var mergeParents [][]gitobj.ChangeEntry // Set when scanning only a merge's own edits.
+	var err error
+	if len(parents) > 1 && !w.merges {
+		changes, mergeParents, err = mergeChanges(ctx, w.repo, c, parents)
+	} else {
+		var parent gitobj.Hash
+		if len(parents) > 0 {
+			parent = parents[0]
+		}
+		changes, err = treeChanges(ctx, w.repo, c, parent)
 	}
-	changes, err := treeChanges(ctx, w.repo, c, parent)
 	if isLimit(err) {
 		w.source.skip(ctx, err, "commit %s", c.Hash)
 		return nil
@@ -485,7 +502,12 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		if w.source.Prefilter != nil && w.source.Prefilter(baseAttrs) {
 			continue
 		}
-		err := w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
+		var err error
+		if mergeParents != nil {
+			err = w.mergeEdit(ctx, change.To, mergeParents[i], baseAttrs, i+1 < len(changes), yield)
+		} else {
+			err = w.change(ctx, change, baseAttrs, i+1 < len(changes), yield)
+		}
 		if isLimit(err) {
 			w.source.skip(ctx, err, "commit %s path %q", c.Hash, change.To.Name)
 			continue

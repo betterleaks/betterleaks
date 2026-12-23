@@ -725,8 +725,9 @@ With no target, `betterleaks git` scans the repository containing the current
 directory. By default it scans the history reachable from HEAD and every ref
 except `refs/notes/*`, which has a separate `notes` resource. Each commit is
 compared with its first parent and added lines are scanned. Merge commits are
-walked through all parents but not diffed; `--include=merges` adds their
-patches. Temporary ref files and directories ending in `.lock` are ignored.
+walked through all parents but not diffed; `--include=merge-edits` adds the lines
+a merge itself changed, and `--include=merges` its whole patch. Temporary ref
+files and directories ending in `.lock` are ignored.
 To scan added lines in staged or uncommitted working-tree changes, use the
 [patch workflow](#caller-supplied-patches).
 
@@ -818,7 +819,8 @@ selection that leaves nothing to scan are errors.
 | Resource | Scans | Default |
 |---|---|---|
 | `history` | Added lines in each commit's patch | On |
-| `merges` | Merge commits' patches against their first parent | Off |
+| `merge-edits` | Lines in merge commits that none of their parents has | Off |
+| `merges` | Merge commits' patches against their first parent, which include `merge-edits` | Off |
 | `commit-messages` | Each commit's full message | Off |
 | `notes` | Every version of every note under `refs/notes/*`, including removed notes | Off |
 | `tag-messages` | Annotated tag messages | Off |
@@ -826,14 +828,20 @@ selection that leaves nothing to scan are errors.
 | `objects` | Every stored blob, whole, once per object | Off |
 | `unreachable-objects` | Stored blobs not reachable from HEAD or any ref | Off |
 
-`merges` controls which history patches are scanned and requires `history`.
+`merge-edits` and `merges` control which history patches are scanned and require
+`history`.
 `reflogs` adds the commits it remembers to `history` and `commit-messages`,
 whichever are on, and always scans the entry text. Entries record each commit's
 subject line and URLs passed to `git pull`, credentials included.
-Without `merges`, merge commits are still walked through all parents, and their
-messages are scanned when `commit-messages` is on. A merge patch repeats the
-changes its branch's commits already added; only conflict resolutions and edits
-made in the merge itself are new.
+Without either, merge commits are still walked through all parents, and their
+messages are scanned when `commit-messages` is on.
+
+`merge-edits` finds secrets added by a conflict resolution or slipped into a merge,
+like the `++` lines of `git show --cc`, without repeating what the merged branch's
+commits already added. `merges` repeats those changes, but shows them as one patch.
+That can reveal a secret no single commit adds whole, such as a key built up or
+replaced in place over several commits. It also covers merged commits that a
+commit list or filter leaves out. Selecting both is the same as `merges`.
 
 `objects` and `unreachable-objects` scan whole blobs, archives included, with
 `resource=git.blob` and `git.blob_sha`. A blob has no intrinsic repository path
@@ -843,7 +851,8 @@ the index or a reflog counts as unreachable. `objects` includes these blobs.
 
 | Goal | Flags |
 |---|---|
-| History with merge patches | `--include=merges` |
+| History with secrets added in merges | `--include=merge-edits` |
+| History with full merge patches | `--include=merges` |
 | Only commit messages | `--include=commit-messages --exclude=history` |
 | Abandoned local history | `--include=reflogs` |
 | All Git resources | `--include=merges,commit-messages,notes,tag-messages,reflogs,objects` |
@@ -864,9 +873,9 @@ the index or a reflog counts as unreachable. `objects` includes these blobs.
   with its first parent. Annotated tags select the commits they point to; an ID
   naming a blob, tree, or missing object fails the scan. Empty input scans no
   commits. It cannot be combined with `--revision` or `--include=reflogs`.
-  Date and identity filters and `--max-commits` still apply. Merge patches still
-  require `--include=merges`. Files and stdin are read once during execution,
-  with a 256 MiB input limit, including whitespace and duplicate IDs. Oversized
+  Date and identity filters and `--max-commits` still apply. Merge commits still
+  require `--include=merge-edits` or `--include=merges`. Files and stdin are read
+  once during execution, with a 256 MiB input limit, including whitespace and duplicate IDs. Oversized
   input fails the scan rather than scanning a partial list. `--max-commits` does
   not reduce how much of the input list is read or validated.
 - `--since` and `--until` filter by committer time, in RFC3339 or `YYYY-MM-DD`
@@ -1171,8 +1180,8 @@ The SDK can instead read the quarantine in-process, without invoking Git: within
 the hook, `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES` name the
 quarantine objects, and a `gogit.Source` with `AllowExternalObjects` reads them.
 `Revision` takes a single revision or an `old..new` range, so scan a ref update
-as `old..new`; add `Include: []string{"merges"}` to scan conflict-resolution
-patches, matching `--diff-merges=first-parent`:
+as `old..new`; add `Include: []string{"merges"}` to scan merge patches, matching
+`--diff-merges=first-parent`, or `"merge-edits"` for conflict resolutions alone:
 
 ```go
 // old, new, ref come from a line of the pre-receive stdin.

@@ -173,6 +173,7 @@ removes them: `--include=commit-messages,notes` adds messages and notes,
 By default, v2 skips merge patches. Add `--include=merges` to compare each merge
 against its first parent. This catches conflict resolutions and edits made
 during a merge and can repeat changes already found on the merged branch.
+`--include=merge-edits` scans only the lines the merge itself added.
 
 ### Automatic source selection
 

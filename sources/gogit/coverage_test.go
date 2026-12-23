@@ -2,6 +2,7 @@
 package gogit
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"fmt"
@@ -182,6 +183,8 @@ func TestRevisionRange(t *testing.T) {
 	onMain := map[string]string{"TOKEN_CHANGED\n": "file.txt:2"}
 	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main"})))
 	require.Equal(t, map[string]string{"TOKEN_CHANGED\n": "file.txt:2", "TOKEN_SIDE\n": "side.txt:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main", Include: []string{"merges"}})))
+	// The merge itself changed nothing, so side's commits stay out of the range.
+	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main", Include: []string{"merge-edits"}})))
 	// An omitted end means HEAD, like Git.
 	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side.."})))
 	require.Empty(t, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "main..side"})))
@@ -217,6 +220,10 @@ func TestCommitList(t *testing.T) {
 		{"empty list", Source{Commits: []string{}}, map[string]string{}},
 		{"merge excluded", Source{Commits: []string{merge}}, map[string]string{}},
 		{"merge included", Source{Commits: []string{merge}, Include: []string{"merges"}}, map[string]string{
+			"TOKEN_SIDE\n": "side.txt:1",
+		}},
+		{"merge edits included", Source{Commits: []string{merge}, Include: []string{"merge-edits"}}, map[string]string{}},
+		{"merges cover merge edits", Source{Commits: []string{merge}, Include: []string{"merge-edits", "merges"}}, map[string]string{
 			"TOKEN_SIDE\n": "side.txt:1",
 		}},
 		{"filtered list", Source{Commits: []string{side, modify}, Author: "modify <", MaxCount: 1}, changed},
@@ -357,6 +364,90 @@ func TestMatchesGitLog(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	require.Equal(t, withoutMerges, lines(collect(t, &Source{RepoPath: repo})))
 	require.Equal(t, withMerges, lines(collect(t, &Source{RepoPath: repo, Include: []string{"merges"}})))
+}
+
+// merge-edits must report the lines of a merge that no parent has, and only
+// those: anything a parent already has is scanned in that parent's history.
+func TestMergeEdits(t *testing.T) {
+	zipped := func(text string) string {
+		var archive bytes.Buffer
+		writer := zip.NewWriter(&archive)
+		member, err := writer.Create("member.txt")
+		require.NoError(t, err)
+		_, err = member.Write([]byte(text))
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		return archive.String()
+	}
+	type files map[string]string // A name ending in * is an executable file.
+	const lines = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+	// More files than rename detection compares at once.
+	host, merged := files{}, files{"vendor/lib": lines + "new\n"}
+	for i := range 1100 {
+		name := fmt.Sprintf("host/%d", i)
+		host[name], merged[name] = name, name
+	}
+	for _, tc := range []struct {
+		name    string
+		base    files // Nil leaves the parents unrelated.
+		parents []files
+		merge   files
+		want    []string
+	}{
+		{"clean", files{"f": "f\n"}, []files{{"f": "ours\n"}, {"f": "f\n", "sub/s": "side\n"}}, files{"f": "ours\n", "sub/s": "side\n"}, nil},
+		{"added file", files{"f": "f\n"}, []files{{"f": "ours\n"}, {"f": "f\n", "sub/s": "side\n"}}, files{"f": "ours\n", "sub/s": "side\n", "sub/new": "new\n"}, []string{"sub/new:1:new\n"}},
+		{"conflict resolution", files{"f": "a\nb\nc\n"}, []files{{"f": "a\nours\nc\n"}, {"f": "a\ntheirs\nc\n"}}, files{"f": "a\nours\ntheirs\nresolved\nc\nend\n"}, []string{"f:4:resolved\n", "f:6:end\n"}},
+		{"both sides changed", files{"f": lines}, []files{{"f": "ours\n" + lines}, {"f": lines + "theirs\n"}}, files{"f": "ours\n" + lines + "theirs\n"}, nil},
+		{"unterminated line", files{"f": "a\n"}, []files{{"f": "a"}, {"f": "a\nb"}}, files{"f": "a\nb\nc"}, []string{"f:2:b\nc"}},
+		{"renamed and edited apart", files{"f": lines}, []files{{"f": lines + "ours\n"}, {"g": lines}}, files{"g": lines + "ours\n"}, nil},
+		{"renamed by the merge", files{"f": lines}, []files{{"f": lines, "o": "ours\n"}, {"f": lines, "s": "side\n"}}, files{"g": lines + "new\n", "o": "ours\n", "s": "side\n"}, []string{"g:10:new\n"}},
+		{"subtree", nil, []files{{"f": "f\n"}, {"lib": lines}}, files{"f": "f\n", "vendor/lib": lines}, nil},
+		{"edited subtree in a large repository", nil, []files{host, {"lib": lines}}, merged, []string{"vendor/lib:10:new\n"}},
+		{"moved with a new mode", nil, []files{{"sub/run": "old\n"}, {"run*": lines}}, files{"sub/run": lines}, nil},
+		{"octopus", files{"f": lines}, []files{{"f": "ours\n" + lines}, {"f": lines + "second\n"}, {"f": lines, "third": "third\n"}}, files{"f": "ours\n" + lines + "new\nsecond\n", "third": "third\n"}, []string{"f:11:new\n"}},
+		// Git sorts the directory foo after foo.a, and the file foo before it.
+		{"file and directory", nil, []files{{"foo": "file\n", "foo.a": "a\n"}, {"foo/x": "x\n", "foo.a": "b\n"}}, files{"foo/x": "x\n", "foo/y": "y\n", "foo.a": "a\n"}, []string{"foo/y:1:y\n"}},
+		{"archive", nil, []files{{"a.zip": zipped("ours\n")}, {"a.zip": zipped("theirs\n")}}, files{"a.zip": zipped("new\n")}, []string{"a.zip!member.txt:1:new\n"}},
+		{"moved archive", files{"f": "f\n"}, []files{{"f": "ours\n"}, {"f": "f\n", "a.zip": zipped("side\n")}}, files{"f": "ours\n", "b.zip": zipped("side\n")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := initRepo(t)
+			var stream strings.Builder
+			commit := func(ref string, content files, parents ...string) {
+				fmt.Fprintf(&stream, "commit refs/heads/%s\ncommitter C <c@example.test> 1000000000 +0000\ndata 0\n", ref)
+				for i, parent := range parents {
+					fmt.Fprintf(&stream, "%s refs/heads/%s\n", []string{"from", "merge"}[min(i, 1)], parent)
+				}
+				stream.WriteString("deleteall\n")
+				for name, text := range content {
+					mode := "100644"
+					if path, executable := strings.CutSuffix(name, "*"); executable {
+						name, mode = path, "100755"
+					}
+					fmt.Fprintf(&stream, "M %s inline %s\ndata %d\n%s\n", mode, name, len(text), text)
+				}
+			}
+			var root, parents []string
+			if tc.base != nil {
+				commit("base", tc.base)
+				root = []string{"base"}
+			}
+			for i, content := range tc.parents {
+				parents = append(parents, fmt.Sprintf("parent%d", i))
+				commit(parents[i], content, root...)
+			}
+			commit("merge", tc.merge, parents...)
+			gitInput(t, repo, []byte(stream.String()), "fast-import", "--quiet")
+			var got []string
+			merge := gitFixture(t, repo, "rev-parse", "merge")
+			for _, f := range collect(t, &Source{RepoPath: repo, Commits: []string{merge}, Include: []string{"merge-edits"}, MaxArchiveDepth: 1}) {
+				require.Equal(t, merge, f.Attr(sources.AttrGitSHA))
+				got = append(got, fmt.Sprintf("%s:%d:%s", f.Attr(sources.AttrPath), f.StartLine, f.Raw))
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestUnsafeStorageFiles(t *testing.T) {

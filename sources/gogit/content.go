@@ -25,48 +25,155 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 		}
 		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
 	}
-	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
-	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
-		return nil
+	binary, err := w.additions(ctx, c.From, c.To, emit)
+	if err != nil || binary == "" {
+		return err
 	}
-	cacheable := c.From.Name != "" && !kindChanged && c.From.TreeEntry.Mode != filemode.Submodule && c.To.TreeEntry.Mode != filemode.Submodule
-	key := patchKey{c.From.TreeEntry.Hash, c.To.TreeEntry.Hash}
+	return w.archive(ctx, c.To.Name, binary, attrs, yield)
+}
+
+// mergeEdit scans the lines of a merge's file that none of its parents has.
+// from holds the file's entry in each parent, as mergeChanges returns them.
+func (w *worker) mergeEdit(ctx context.Context, to gitobj.ChangeEntry, from []gitobj.ChangeEntry, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
+	// A rename in the merge can leave a parent's file unchanged. Check every
+	// parent first: a binary file is scanned whole at the first comparison.
+	for _, parent := range from {
+		if parent.Name != "" && sameContent(parent.TreeEntry, to.TreeEntry) {
+			return nil
+		}
+	}
+	var edits []textAddition
+	for i, parent := range from {
+		var added []textAddition
+		binary, err := w.additions(ctx, parent, to, func(raw string, line int) error {
+			added = append(added, textAddition{raw, line})
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if binary != "" {
+			return w.archive(ctx, to.Name, binary, attrs, yield)
+		}
+		if i > 0 {
+			added = commonAdditions(edits, added)
+		}
+		if edits = added; len(edits) == 0 {
+			return nil
+		}
+	}
+	if cloneAttrs {
+		attrs = maps.Clone(attrs)
+	}
+	for _, e := range edits {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := yield(sources.Fragment{Raw: e.raw, StartLine: e.line, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commonAdditions returns the lines in both a and b, which are ordered runs of
+// whole lines added to the same file.
+func commonAdditions(a, b []textAddition) []textAddition {
+	var common []textAddition
+	var x, y textAddition
+	for {
+		if x.raw == "" {
+			if len(a) == 0 {
+				return common
+			}
+			x, a = a[0], a[1:]
+			continue
+		}
+		if y.raw == "" {
+			if len(b) == 0 {
+				return common
+			}
+			y, b = b[0], b[1:]
+			continue
+		}
+		if x.line != y.line {
+			x, y = x.from(y.line), y.from(x.line)
+			continue
+		}
+		// Runs that start at the same line of one file are prefixes of each other.
+		n := min(len(x.raw), len(y.raw))
+		raw := strings.Clone(x.raw[:n]) // Don't keep a large blob alive for a few lines.
+		next := x.line + strings.Count(raw, "\n")
+		common = append(common, textAddition{raw, x.line})
+		x, y = textAddition{x.raw[n:], next}, textAddition{y.raw[n:], next}
+	}
+}
+
+// from drops the lines before line.
+func (a textAddition) from(line int) textAddition {
+	for a.line < line && a.raw != "" {
+		end := strings.IndexByte(a.raw, '\n') + 1
+		if end == 0 {
+			end = len(a.raw)
+		}
+		a = textAddition{a.raw[end:], a.line + 1}
+	}
+	return a
+}
+
+// sameContent reports whether two entries are the same object of the same kind.
+// Git's executable bit doesn't change what a scan reads.
+func sameContent(a, b gitobj.TreeEntry) bool {
+	return a.Hash == b.Hash && sameKind(a, b)
+}
+
+func sameKind(a, b gitobj.TreeEntry) bool {
+	return uint32(a.Mode)&0170000 == uint32(b.Mode)&0170000
+}
+
+// additions emits the lines that to adds to from, in order. For a binary file
+// it emits nothing and returns the content, which may be an archive.
+func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emit func(string, int) error) (string, error) {
+	added := from.Name == ""
+	kindChanged := !added && !sameKind(from.TreeEntry, to.TreeEntry)
+	if !added && sameContent(from.TreeEntry, to.TreeEntry) {
+		return "", nil
+	}
+	cacheable := !added && !kindChanged && from.TreeEntry.Mode != filemode.Submodule && to.TreeEntry.Mode != filemode.Submodule
+	key := patchKey{from.TreeEntry.Hash, to.TreeEntry.Hash}
 	if cacheable {
 		if additions, ok := w.patches.get(key); ok {
 			for _, a := range additions {
 				if err := ctx.Err(); err != nil {
-					return err
+					return "", err
 				}
 				if err := emit(a.raw, a.line); err != nil {
-					return err
+					return "", err
 				}
 			}
-			return ctx.Err()
+			return "", ctx.Err()
 		}
 	}
-	dst, binary, err := w.content(ctx, c.To, true)
+	dst, binary, err := w.content(ctx, to, true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if binary {
-		if dst == "" {
-			return nil
-		}
-		return w.archive(ctx, c.To.Name, dst, attrs, yield)
+		return dst, nil
 	}
-	if c.From.Name == "" || kindChanged {
-		return emit(dst, 1)
+	if added || kindChanged {
+		return "", emit(dst, 1)
 	}
-	src, binary, err := w.content(ctx, c.From, false)
+	src, binary, err := w.content(ctx, from, false)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if binary {
 		// Nothing in a binary predecessor matches a text line.
-		return emit(dst, 1)
+		return "", emit(dst, 1)
 	}
 	if !cacheable {
-		return w.differ.additions(ctx, src, dst, emit)
+		return "", w.differ.additions(ctx, src, dst, emit)
 	}
 	var additions []textAddition
 	size := patchOverhead
@@ -87,7 +194,7 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 	if err == nil && size <= maxCachedPatch {
 		w.patches.put(key, additions)
 	}
-	return err
+	return "", err
 }
 
 // Each worker reuses its line bookkeeping, but releases unusually large diffs

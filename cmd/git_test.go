@@ -200,6 +200,7 @@ func TestGitIncludeMerges(t *testing.T) {
 	}{
 		{"default", "", false},
 		{"included", "--include=merges", true},
+		{"edits", "--include=merge-edits", true},
 		{"excluded", "--exclude=merges", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
