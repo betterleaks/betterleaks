@@ -166,29 +166,32 @@ func (h *history) refs(ctx context.Context) error {
 // Git treats a detached HEAD there as reachable. Branch checkouts are already
 // covered by the shared refs.
 func (h *history) worktreeHeads(ctx context.Context) error {
-	fs := h.store.Filesystem().(readOnlyFS)
-	root, err := os.OpenRoot(fs.objectRoot)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	dir, err := root.Open("worktrees")
+	// readOnlyFS opens without blocking and rejects FIFOs and other non-regular
+	// files; check the directory first, since listing a FIFO would also block.
+	fs := h.store.Filesystem()
+	info, err := fs.Lstat("worktrees")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
-	names, err := dir.Readdirnames(-1)
+	if !info.IsDir() {
+		return fmt.Errorf("git storage %q is not a directory", "worktrees")
+	}
+	entries, err := fs.ReadDir("worktrees")
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
+	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		f, err := root.Open(path.Join("worktrees", name, "HEAD"))
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		f, err := fs.Open(path.Join("worktrees", name, "HEAD"))
 		if errors.Is(err, os.ErrNotExist) {
 			continue // Not a worktree directory, or one being pruned.
 		}
