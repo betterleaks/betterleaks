@@ -30,7 +30,8 @@ import (
 // Source scans the history reachable from HEAD and every non-note ref, comparing
 // each commit with its first parent and scanning added lines. Merge commits are
 // walked but not diffed by default: merges compares them with their first parent
-// too, and merge-edits scans only the lines that none of their parents has.
+// too, and merge-edits scans only the lines that none of their parents has. Stash
+// commits are always scanned that way, for the changes that were not staged.
 // Include adds resources to that default and Exclude removes them; conflicts and
 // empty selections are rejected. Object scans read whole blobs without path or
 // commit attribution. Diff boundaries and rename choices can differ from Git's.
@@ -319,7 +320,7 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 	if workers == 0 {
 		workers = min(runtime.GOMAXPROCS(0), maxWorkers)
 	}
-	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, mergeEdits: sel.mergeEdits, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
+	shared := worker{source: s, repo: r, store: walk.store, patches: &patchCache{}, scope: sel.scope(), merges: sel.merges, mergeEdits: sel.mergeEdits, stashes: walk.stashes, differ: lineDiffer{}} //nolint:exhaustruct // Scan-local caches start empty.
 	var scanned atomic.Int64
 	defer func() {
 		sources.AddMetadataCount(ctx, "git.commits_scanned", scanned.Load())
@@ -360,7 +361,8 @@ func (s *Source) commits(ctx context.Context, r *repository, walk *history, sel 
 				continue
 			}
 			selected++
-			if !sel.merges && !sel.mergeEdits && !sel.messages && len(walk.store.parents(commit)) > 1 {
+			_, stashed := walk.stashes[commit.Hash]
+			if !sel.merges && !sel.mergeEdits && !sel.messages && !stashed && len(walk.store.parents(commit)) > 1 {
 				continue // Still counts toward MaxCount and its parents have already been enqueued.
 			}
 			select {
@@ -406,6 +408,7 @@ type worker struct {
 	patches            *patchCache
 	scope              commitResources
 	merges, mergeEdits bool
+	stashes            map[gitobj.Hash]struct{}
 }
 
 // The storage reconstruction limit also covers commits, trees and delta bases.
@@ -445,7 +448,8 @@ func (w *worker) commit(ctx context.Context, c *gitobj.Commit, yield sources.Fra
 		return attrs
 	}
 	parents := w.store.parents(c)
-	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges || w.mergeEdits)
+	_, stashed := w.stashes[c.Hash]
+	scanPatch := w.scope&scanPatches != 0 && (len(parents) <= 1 || w.merges || w.mergeEdits || stashed)
 	if w.scope&scanMessages != 0 {
 		messageAttrs := ensureAttrs()
 		if scanPatch {

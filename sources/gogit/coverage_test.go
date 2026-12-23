@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -448,6 +449,64 @@ func TestMergeEdits(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A stash commit records HEAD and the index as parents, so it looks like a merge.
+func TestStash(t *testing.T) {
+	repo := initRepo(t)
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0600))
+	}
+	commitFile(t, repo, "f", "base\n", "base")
+	gitFixture(t, repo, "checkout", "-qb", "side")
+	commitFile(t, repo, "side", "side\n", "side")
+	gitFixture(t, repo, "checkout", "-q", "main")
+	gitFixture(t, repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+	write("edit", "merge edit\n")
+	gitFixture(t, repo, "add", "edit")
+	gitFixture(t, repo, "commit", "-qm", "merge")
+
+	write("f", "base\nolder\n")
+	gitFixture(t, repo, "stash", "-q")
+	write("f", "base\nstaged\n")
+	gitFixture(t, repo, "add", "f")
+	write("f", "base\nstaged\nunstaged\n")
+	write("new", "untracked\n")
+	gitFixture(t, repo, "stash", "-q", "--include-untracked")
+	stash := gitFixture(t, repo, "rev-parse", "stash")
+
+	history := []string{"base\n", "side\n"}
+	latest := []string{"staged\n", "unstaged\n", "untracked\n"}
+	for _, tc := range []struct {
+		name   string
+		source Source
+		want   []string
+	}{
+		{"default", Source{}, slices.Concat(history, latest)},
+		{"revision", Source{Revision: "stash"}, slices.Concat(history, latest)},
+		{"commit list", Source{Commits: []string{stash}}, []string{"unstaged\n"}},
+		{"reflogs", Source{Include: []string{"reflogs"}}, slices.Concat(history, latest, []string{"older\n"})},
+		{"merge edits", Source{Include: []string{"merge-edits"}}, slices.Concat(history, latest, []string{"merge edit\n"})},
+		{"messages only", Source{Include: []string{"commit-messages"}, Exclude: []string{"history"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.source.RepoPath = repo
+			var got []string
+			for _, f := range collect(t, &tc.source) {
+				if f.Attr(sources.AttrResource) == sources.ResourceGitPatchContent {
+					got = append(got, f.Raw)
+				}
+			}
+			require.ElementsMatch(t, tc.want, got)
+		})
+	}
+
+	// A damaged stash ref fails a scan of every ref, but not one that never reads it.
+	write(filepath.Join(".git", "refs", "stash"), "damaged\n")
+	ignore := func(sources.Fragment, error) error { return nil }
+	require.Error(t, (&Source{RepoPath: repo}).Fragments(t.Context(), ignore))
+	require.NoError(t, (&Source{RepoPath: repo, Revision: "HEAD"}).Fragments(t.Context(), ignore))
 }
 
 func TestUnsafeStorageFiles(t *testing.T) {

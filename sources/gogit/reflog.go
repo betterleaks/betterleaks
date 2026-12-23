@@ -64,6 +64,9 @@ func (s *Source) reflogs(ctx context.Context, store *objectStorage, roots *histo
 					}
 					return fmt.Errorf("reflog %s ref %s: %w", log, ref, err)
 				}
+				if ref == stashRef {
+					roots.stashes[id] = struct{}{}
+				}
 			}
 		}
 		return nil

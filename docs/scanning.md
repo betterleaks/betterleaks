@@ -726,7 +726,9 @@ directory. By default it scans the history reachable from HEAD and every ref
 except `refs/notes/*`, which has a separate `notes` resource. Each commit is
 compared with its first parent and added lines are scanned. Merge commits are
 walked through all parents but not diffed; `--include=merge-edits` adds the lines
-a merge itself changed, and `--include=merges` its whole patch. Temporary ref
+a merge itself changed, and `--include=merges` its whole patch. The latest
+`git stash` entry is scanned too, including changes that were not staged. Older
+entries exist only in the stash reflog and need `--include=reflogs`. Temporary ref
 files and directories ending in `.lock` are ignored.
 To scan added lines in staged or uncommitted working-tree changes, use the
 [patch workflow](#caller-supplied-patches).
