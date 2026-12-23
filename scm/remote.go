@@ -48,7 +48,7 @@ func ResolveRemoteURL(platform Platform, remote string) (Platform, string) {
 	// Bitbucket wants clones over ssh with ssh.bitbucket.org
 	// There's no HTTP server or redirect on it, normalise it back
 	// to the canonical URL
-	if platform == BitbucketPlatform {
+	if platform == BitbucketPlatform && strings.EqualFold(u.Hostname(), "ssh.bitbucket.org") {
 		u.Host = "bitbucket.org"
 	}
 	return platform, strings.TrimSuffix(strings.TrimRight(urlredact.Public(u), "/"), ".git")
