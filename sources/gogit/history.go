@@ -67,11 +67,10 @@ func newWalk(r *repository) *history {
 // Commits, when set, are the only commits visited.
 func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 	h := newWalk(r)
-	stash, err := gitobj.ResolveReference(r.Storer, stashRef)
-	if err == nil {
+	// A damaged stash ref must not fail a selection that never reads it. Scans
+	// that do read it report the error when they resolve it below.
+	if stash, err := gitobj.ResolveReference(r.Storer, stashRef); err == nil {
 		h.stashes[stash.Hash()] = struct{}{}
-	} else if !errors.Is(err, gitobj.ErrReferenceNotFound) {
-		return nil, fmt.Errorf("resolve ref %s: %w", stashRef, err)
 	}
 	if s.Commits != nil {
 		h.skipParents = true

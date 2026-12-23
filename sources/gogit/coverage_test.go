@@ -501,6 +501,12 @@ func TestStash(t *testing.T) {
 			require.ElementsMatch(t, tc.want, got)
 		})
 	}
+
+	// A damaged stash ref fails a scan of every ref, but not one that never reads it.
+	write(filepath.Join(".git", "refs", "stash"), "damaged\n")
+	ignore := func(sources.Fragment, error) error { return nil }
+	require.Error(t, (&Source{RepoPath: repo}).Fragments(t.Context(), ignore))
+	require.NoError(t, (&Source{RepoPath: repo, Revision: "HEAD"}).Fragments(t.Context(), ignore))
 }
 
 func TestUnsafeStorageFiles(t *testing.T) {
