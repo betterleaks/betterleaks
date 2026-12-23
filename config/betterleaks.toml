@@ -1392,6 +1392,25 @@ validate.unknown(r)
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# bearer-auth-header
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "bearer-auth-header"
+description = "Detected a bearer token in an Authorization header, which may expose access to the referenced service."
+regex = '''(?i)\bauthorization(?:["'][ \t]*\][ \t]*[:=][ \t]*["']?|["'][ \t]*,[ \t]*["']|["']?[ \t]*[:=][ \t]*["']?)bearer[ \t]+(-[\w=~@.+][\w=~@.+/-]{18,}|[\w=~@.+][\w=~@.+/-]{19,})'''
+valueGroup = 1
+specificity = -50
+confidence = "medium"
+keywords = ["bearer"]
+filter = '''
+entropy(finding["secret"]) <= 2.75
+|| matchesAny(finding["secret"], [
+  `(?i)^your[a-z0-9_-]*(?:key|token)[a-z0-9_-]*$`,
+  `(?i)^(?:change[ _-]?me|replace[ _-]?me|placeholder)[a-z0-9_-]*$`
+])
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # bitbucket-client-id
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
