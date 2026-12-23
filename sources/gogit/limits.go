@@ -28,6 +28,8 @@ const (
 	maxReflogDepth        = 64        // Directory nesting under logs/.
 	maxPathFileBytes      = 4096      // .git, commondir, and gitdir pointer files.
 	maxAlternatesBytes    = 64 << 10  // objects/info/alternates.
+	maxReftableBytes      = 256 << 20 // Tables of one reftable stack, which are read whole.
+	maxReftableKeyBytes   = 512 << 20 // Expanded keys of one stack, with 128 bytes of overhead for each.
 	binarySniffBytes      = 8000      // Like Git, a NUL in this prefix marks a binary.
 )
 

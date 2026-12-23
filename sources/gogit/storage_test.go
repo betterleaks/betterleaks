@@ -68,8 +68,10 @@ func TestWorktreePrivateReferences(t *testing.T) {
 			gitFixture(t, repo, "reset", "--hard", base)
 			linked := filepath.Join(t.TempDir(), "linked")
 			gitFixture(t, repo, "worktree", "add", "-qb", "linked", linked)
+			require.False(t, worktreeRef("refs/"+namespace), "only refs inside the namespace are private")
 			name := "refs/" + namespace + "/private"
 			gitFixture(t, repo, "update-ref", name, shared)
+			gitFixture(t, repo, "update-ref", name+"-main", shared)
 			gitFixture(t, linked, "update-ref", name, local)
 			require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_LOCAL\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: linked})))
 			require.Equal(t, map[string]string{"TOKEN_BASE\n": "file:1", "TOKEN_MAIN\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
@@ -306,7 +308,9 @@ func TestRepositoryExtensions(t *testing.T) {
 		{"0", "", true}, {"1", "", true}, {"2", "", false},
 		{"01", "", true}, {"1", "objectFormat = SHA1", true},
 		{"1", "objectFormat = sha256", true}, {"0", "objectFormat = sha256", false},
-		{"1", "objectFormat = unknown", false}, {"1", "refStorage = reftable", false},
+		{"1", "objectFormat = unknown", false}, {"1", "refStorage = reftable", true},
+		{"0", "refStorage = reftable", false}, {"1", "refStorage = files", true},
+		{"1", "refStorage = reftable:///elsewhere", false},
 		{"1", "preciousObjects = true", false}, {"0", "noop = anything", true},
 		{"1", "noop-v1 = anything", true}, {"0", "noop-v1 = anything", false},
 		{"0", "worktreeConfig = true", true}, {"1", "relativeWorktrees = true", true},

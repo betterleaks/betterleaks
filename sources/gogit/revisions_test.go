@@ -192,8 +192,8 @@ func TestPseudoRefsAndShortObjectIDs(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", id), []byte("broken"), 0600))
 		require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: id})))
 		require.NoError(t, os.Remove(filepath.Join(repo, ".git", "refs", "heads", id)))
-		for _, name := range []string{"ORIG_HEAD", "MERGE_HEAD", "FETCH_HEAD"} {
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", name), []byte(id+"\n"), 0600))
+		for name, rest := range map[string]string{"ORIG_HEAD": "\n", "MERGE_HEAD": "\n" + id + "\n", "FETCH_HEAD": "\tnot-for-merge\tbranch 'main' of example.test\n"} {
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", name), []byte(id+rest), 0600))
 			require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: name})))
 		}
 		for _, packed := range []bool{false, true} {
