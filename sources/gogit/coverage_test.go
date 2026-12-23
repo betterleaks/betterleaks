@@ -520,3 +520,16 @@ func TestShallowLimits(t *testing.T) {
 	_, err = readShallow(fs)
 	require.ErrorContains(t, err, "exceeds")
 }
+
+// A commit made on a linked worktree's detached HEAD is reachable to Git, so a
+// scan from the main worktree must read it.
+func TestHistoryIncludesLinkedWorktreeHEAD(t *testing.T) {
+	repo := initRepo(t)
+	commitFile(t, repo, "a", "base\n", "base")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitFixture(t, repo, "worktree", "add", "-q", "--detach", linked)
+	gitFixture(t, linked, "config", "user.name", "Coverage")
+	gitFixture(t, linked, "config", "user.email", "coverage@example.test")
+	commitFile(t, linked, "k.env", "TOKEN_DETACHED\n", "detached")
+	require.Equal(t, map[string]string{"TOKEN_DETACHED\n": "k.env:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -134,7 +136,7 @@ func (h *history) refs(ctx context.Context) error {
 		}
 		ref, err := refs.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return h.worktreeHeads(ctx)
 		}
 		if err != nil {
 			return err
@@ -158,6 +160,59 @@ func (h *history) refs(ctx context.Context) error {
 			return fmt.Errorf("ref %s: %w", ref.Name(), err)
 		}
 	}
+}
+
+// worktreeHeads adds each registered linked worktree's HEAD as a root, since
+// Git treats a detached HEAD there as reachable. Branch checkouts are already
+// covered by the shared refs.
+func (h *history) worktreeHeads(ctx context.Context) error {
+	fs := h.store.Filesystem().(readOnlyFS)
+	root, err := os.OpenRoot(fs.objectRoot)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := root.Open("worktrees")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		f, err := root.Open(path.Join("worktrees", name, "HEAD"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // Not a worktree directory, or one being pruned.
+		}
+		if err != nil {
+			return err
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+		f.Close()
+		if err != nil {
+			return err
+		}
+		value := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(value, "ref: ") {
+			continue
+		}
+		ref, err := h.store.parseRef("HEAD", value)
+		if err != nil {
+			return fmt.Errorf("worktree %s HEAD: %w", name, err)
+		}
+		if err := h.tip(ctx, ref.Hash()); err != nil {
+			return fmt.Errorf("worktree %s HEAD: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // tip adds a root. Annotated tags are peeled; tags naming trees or blobs have no
