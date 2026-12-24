@@ -666,3 +666,53 @@ func TestHuggingFaceFineGrainedAnalysis(t *testing.T) {
 		})
 	}
 }
+
+func TestCashfreeValidation(t *testing.T) {
+	const (
+		clientID   = "7c2e9a4f1b8d3065e7a1c4f9b2d8063e5a"
+		testSecret = "cfsk_ma_test_9b3e7f1a4c8d2065b9e3f7a1c4d8206e_5a1c9e3f"
+		prodSecret = "cfsk_ma_prod_2d8f4b6a1e9c3075d2f8b4a6e1c9037d_c4e8a2f6"
+	)
+	tests := []struct {
+		name         string
+		secret       string
+		clientID     string
+		status       int
+		body         string
+		wantHost     string
+		wantStatus   report.ValidationStatus
+		wantRequests int
+	}{
+		{"live test key", testSecret, clientID, 404, `{"code":"order_not_found","type":"invalid_request_error"}`, "sandbox.cashfree.com", report.ValidationStatusValid, 1},
+		{"live production key", prodSecret, clientID, 404, `{"code":"order_not_found","type":"invalid_request_error"}`, "api.cashfree.com", report.ValidationStatusValid, 1},
+		{"rejected key", prodSecret, clientID, 401, `{"code":"request_failed","type":"authentication_error"}`, "api.cashfree.com", report.ValidationStatusUnknown, 1},
+		{"unrelated 404", prodSecret, clientID, 404, `not found`, "api.cashfree.com", report.ValidationStatusUnknown, 1},
+		{"server error", prodSecret, clientID, 500, `{}`, "api.cashfree.com", report.ValidationStatusUnknown, 1},
+		{"missing client ID", prodSecret, "", 0, "", "", report.ValidationStatusNeedsValidation, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(request *http.Request) (*http.Response, error) {
+				requests++
+				assert.Equal(t, http.MethodGet, request.Method)
+				assert.Equal(t, test.wantHost, request.URL.Host)
+				assert.Equal(t, "/pg/orders/betterleaks_validation_no_such_order", request.URL.Path)
+				assert.Equal(t, test.clientID, request.Header.Get("x-client-id"))
+				assert.Equal(t, test.secret, request.Header.Get("x-client-secret"))
+				return &http.Response{StatusCode: test.status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(test.body))}, nil
+			})})
+			require.NoError(t, err)
+			program, err := runtime.CompileValidation(testRule(t, "cashfree-client-secret").ValidateExpr)
+			require.NoError(t, err)
+			components := map[string]any{}
+			if test.clientID != "" {
+				components["cashfree-client-id"] = map[string]any{"secret": test.clientID}
+			}
+			value, err := runtime.EvalValidationWithComponents(t.Context(), program, map[string]string{"secret": test.secret}, nil, components, nil, exprruntime.EvalOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, test.wantStatus, provider.ParseResult(value.Value).Status)
+			assert.Equal(t, test.wantRequests, requests)
+		})
+	}
+}
