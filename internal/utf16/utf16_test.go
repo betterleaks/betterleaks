@@ -65,15 +65,17 @@ func TestDetectAndDecode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := encodeUTF16(tc.text, tc.enc, tc.bom)
-			gotEnc, gotBOM := Detect(raw, true)
+			gotEnc, gotBOM := Detect(raw)
 			require.Equal(t, tc.enc, gotEnc)
 			require.Equal(t, tc.wantBOM, gotBOM)
 
-			gotStrEnc, gotStrBOM := DetectString(string(raw), true)
+			gotStrEnc, gotStrBOM := DetectString(string(raw))
 			require.Equal(t, tc.enc, gotStrEnc)
 			require.Equal(t, tc.wantBOM, gotStrBOM)
 
-			require.Equal(t, tc.text, DecodeString(string(raw), gotEnc, gotBOM))
+			decoded, err := DecodeString(t.Context(), string(raw), gotEnc, gotBOM)
+			require.NoError(t, err)
+			require.Equal(t, tc.text, decoded)
 
 			// Streaming reader with both full reads and 1-byte reads/writes.
 			all, err := io.ReadAll(NewReader(bytes.NewReader(raw[gotBOM:]), gotEnc))
@@ -122,34 +124,30 @@ func TestDetectRejectsNonUTF16(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		data []byte
-		eof  bool
 	}{
-		{"empty", nil, true},
-		{"single_byte", []byte("a"), true},
-		{"plain_utf8", []byte("$token = \"xoxb-123456\"\n"), true},
-		{"utf8_with_bom", append([]byte{0xEF, 0xBB, 0xBF}, []byte("hello world\n")...), true},
-		{"utf32le_bom", []byte{0xFF, 0xFE, 0x00, 0x00, 'a', 0, 0, 0, 'b', 0, 0, 0}, true},
-		{"utf32be_bom", []byte{0x00, 0x00, 0xFE, 0xFF, 0, 0, 0, 'a', 0, 0, 0, 'b'}, true},
-		{"all_zeros", make([]byte, 256), true},
-		{"elf_header", append([]byte("\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00"), bytes.Repeat([]byte("A"), 64)...), true},
-		{"pe_header", append([]byte("MZ\x90\x00\x03\x00\x00\x00\x04\x00"), bytes.Repeat([]byte{0}, 64)...), true},
-		{"zip_header", []byte("PK\x03\x04\x14\x00\x00\x00\x08\x00"), true},
-		{"png_header", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), true},
-		{"tiny_binary_fixture", []byte("\x00TOKEN_BINARY"), true},
-		{"short_nobom_under_min", []byte{'a', 0, 'b', 0, 'c', 0}, true},
-		{"odd_length_with_bom", []byte{0xFF, 0xFE, 'a', 0, 'b'}, true},
-		{"odd_length_nobom", []byte{'a', 0, 'b', 0, 'c', 0, 'd', 0, 'e'}, true},
-		{"bom_with_nul_unit", []byte{0xFF, 0xFE, 'a', 0, 0, 0, 'b', 0}, true},
-		{"bom_with_unpaired_high_surrogate", []byte{0xFF, 0xFE, 0x00, 0xD8, 'a', 0}, true},
-		{"bom_with_unpaired_low_surrogate", []byte{0xFF, 0xFE, 0x00, 0xDC, 'a', 0}, true},
-		{"bom_with_trailing_high_surrogate_at_eof", []byte{0xFF, 0xFE, 'a', 0, 0x00, 0xD8}, true},
-		{"bom_with_c0_control", []byte{0xFF, 0xFE, 'a', 0, 0x01, 0x00, 'b', 0}, true},
-		{"random_binary_with_le_bom", randomWithLEBOM, true},
-		{"random_binary_with_be_bom", randomWithBEBOM, true},
-		{"pcm_like_uint16", pcmLike, true},
+		{"empty", nil},
+		{"single_byte", []byte("a")},
+		{"plain_utf8", []byte("$token = \"xoxb-123456\"\n")},
+		{"utf8_with_bom", append([]byte{0xEF, 0xBB, 0xBF}, []byte("hello world\n")...)},
+		{"utf32le_bom", []byte{0xFF, 0xFE, 0x00, 0x00, 'a', 0, 0, 0, 'b', 0, 0, 0}},
+		{"utf32be_bom", []byte{0x00, 0x00, 0xFE, 0xFF, 0, 0, 0, 'a', 0, 0, 0, 'b'}},
+		{"all_zeros", make([]byte, 256)},
+		{"elf_header", append([]byte("\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00"), bytes.Repeat([]byte("A"), 64)...)},
+		{"pe_header", append([]byte("MZ\x90\x00\x03\x00\x00\x00\x04\x00"), bytes.Repeat([]byte{0}, 64)...)},
+		{"zip_header", []byte("PK\x03\x04\x14\x00\x00\x00\x08\x00")},
+		{"png_header", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")},
+		{"tiny_binary_fixture", []byte("\x00TOKEN_BINARY")},
+		{"short_nobom_under_min", []byte{'a', 0, 'b', 0, 'c', 0}},
+		{"bom_with_nul_unit", []byte{0xFF, 0xFE, 'a', 0, 0, 0, 'b', 0}},
+		{"bom_with_unpaired_high_surrogate", []byte{0xFF, 0xFE, 0x00, 0xD8, 'a', 0}},
+		{"bom_with_unpaired_low_surrogate", []byte{0xFF, 0xFE, 0x00, 0xDC, 'a', 0}},
+		{"bom_with_c0_control", []byte{0xFF, 0xFE, 'a', 0, 0x01, 0x00, 'b', 0}},
+		{"random_binary_with_le_bom", randomWithLEBOM},
+		{"random_binary_with_be_bom", randomWithBEBOM},
+		{"pcm_like_uint16", pcmLike},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			enc, bom := Detect(tc.data, tc.eof)
+			enc, bom := Detect(tc.data)
 			require.Equal(t, None, enc)
 			require.Equal(t, 0, bom)
 		})
@@ -161,7 +159,7 @@ func TestDetectAllowsTruncatedSurrogateAtSniffBoundary(t *testing.T) {
 	// recognized as UTF-16 so large files with an emoji straddling byte 8000 work.
 	prefix := append(encodeUTF16(strings.Repeat("a", SniffBytes/2-2), LittleEndian, true), 0x3D, 0xD8)
 	require.Len(t, prefix, SniffBytes)
-	enc, bom := Detect(prefix, false)
+	enc, bom := Detect(prefix)
 	require.Equal(t, LittleEndian, enc)
 	require.Equal(t, 2, bom)
 }
@@ -173,21 +171,23 @@ func TestDecodeInvalidSurrogatesAndTruncatedOddByte(t *testing.T) {
 		'A', 0x00, // 'A'
 		0x00, 0xDC, // unpaired low surrogate -> U+FFFD
 		0x3D, 0xD8, 0x11, 0xDD, // valid surrogate pair -> U+1F511 (🔑)
-		'Z', // trailing odd byte -> U+FFFD
+		0x9F, // trailing odd byte -> U+FFFD
 	}
 	want := "\uFFFDA\uFFFD🔑\uFFFD"
-	require.Equal(t, want, DecodeString(string(raw), LittleEndian, 0))
+	decoded, err := DecodeString(t.Context(), string(raw), LittleEndian, 0)
+	require.NoError(t, err)
+	require.Equal(t, want, decoded)
 
 	got, err := io.ReadAll(NewReader(iotest.OneByteReader(bytes.NewReader(raw)), LittleEndian))
 	require.NoError(t, err)
 	require.Equal(t, want, string(got))
 }
 
-func TestDecodeStringContextCancellation(t *testing.T) {
+func TestDecodeStringCancellation(t *testing.T) {
 	raw := string(encodeUTF16(strings.Repeat("line of text\n", 10000), LittleEndian, true))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := DecodeStringContext(ctx, raw, LittleEndian, 2)
+	_, err := DecodeString(ctx, raw, LittleEndian, 2)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -223,6 +223,30 @@ func TestAutoReader(t *testing.T) {
 		require.Equal(t, bin, got)
 	})
 
+	t.Run("split_first_reads", func(t *testing.T) {
+		for _, bom := range []bool{true, false} {
+			raw := encodeUTF16(text, LittleEndian, bom)
+			got, err := io.ReadAll(NewAutoReader(iotest.OneByteReader(bytes.NewReader(raw))))
+			require.NoError(t, err)
+			require.Equal(t, text, string(got))
+		}
+	})
+
+	t.Run("short_and_empty_input", func(t *testing.T) {
+		for _, in := range []string{"", "a", "short"} {
+			got, err := io.ReadAll(NewAutoReader(strings.NewReader(in)))
+			require.NoError(t, err)
+			require.Equal(t, in, string(got))
+		}
+	})
+
+	t.Run("preserves_error", func(t *testing.T) {
+		boom := errors.New("read failed")
+		got, err := io.ReadAll(NewAutoReader(io.MultiReader(strings.NewReader("abc"), errReader{err: boom})))
+		require.ErrorIs(t, err, boom)
+		require.Equal(t, "abc", string(got))
+	})
+
 	t.Run("does_not_block_pipe", func(t *testing.T) {
 		pr, pw := io.Pipe()
 		defer pr.Close()
@@ -230,34 +254,118 @@ func TestAutoReader(t *testing.T) {
 
 		ar := NewAutoReader(pr)
 		go func() {
-			_, _ = pw.Write([]byte("short"))
+			_, _ = pw.Write([]byte("one line\n"))
 		}()
 		buf := make([]byte, 32)
 		n, err := ar.Read(buf)
 		require.NoError(t, err)
-		require.Equal(t, "short", string(buf[:n]))
+		require.Equal(t, "one line\n", string(buf[:n]))
 	})
 }
 
-func FuzzDecodeAndReader(f *testing.F) {
-	f.Add(encodeUTF16("hello 🔑 world\r\n", LittleEndian, true))
-	f.Add(encodeUTF16("hello 🔑 world\r\n", BigEndian, false))
-	f.Add([]byte{0xFF, 0xFE, 0x00, 0xD8, 0x41, 0x00, 0x42})
-	f.Add([]byte{0x00, 0x00, 0xFE, 0xFF, 0x00})
-	f.Fuzz(func(t *testing.T, data []byte) {
-		enc, bom := Detect(data, true)
-		if enc == None {
-			return
+func TestDetectToleratesImperfectText(t *testing.T) {
+	const line = "$token = \"secret-value\"\r\n"
+	for _, enc := range []Encoding{LittleEndian, BigEndian} {
+		unit := func(u uint16) []byte {
+			if enc == LittleEndian {
+				return binary.LittleEndian.AppendUint16(nil, u)
+			}
+			return binary.BigEndian.AppendUint16(nil, u)
 		}
-		str := DecodeString(string(data), enc, bom)
+		for name, raw := range map[string][]byte{
+			"backspace":           append(encodeUTF16(line, enc, true), unit('\b')...),
+			"nul":                 append(encodeUTF16(line, enc, true), unit(0)...),
+			"unpaired_surrogate":  append(append(encodeUTF16(line, enc, true), unit(0xD800)...), unit('a')...),
+			"trailing_byte":       append(encodeUTF16(line, enc, true), '\n'),
+			"trailing_byte_nobom": append(encodeUTF16(line, enc, false), '\n'),
+		} {
+			got, bom := Detect(raw)
+			require.Equal(t, enc, got, name)
+			decoded, err := DecodeString(t.Context(), string(raw), got, bom)
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(decoded, line), name)
+			if strings.HasPrefix(name, "trailing_byte") {
+				require.Equal(t, line+"\n", decoded, name)
+			}
+		}
+	}
+}
+
+func TestDecodeMixedEncodings(t *testing.T) {
+	const (
+		ascii = "API_KEY=0123456789abcdef\n" // odd length
+		wide  = "$token = \"secret-value\" # 日本\r\n"
+	)
+	long := strings.Repeat("padding line\r\n", 3000)
+	for _, enc := range []Encoding{LittleEndian, BigEndian} {
+		for _, tc := range []struct {
+			name string
+			raw  []byte
+			want []string
+		}{
+			{"even_ascii_appended", append(encodeUTF16(wide, enc, true), ascii+" "...), []string{wide, ascii}},
+			{"odd_ascii_appended", append(encodeUTF16(wide, enc, true), ascii...), []string{wide, ascii}},
+			{"ascii_appended_past_sniff_window", append(encodeUTF16(wide+long, enc, true), ascii...), []string{wide + long, ascii}},
+			{"ascii_in_the_middle", append(append(encodeUTF16(wide, enc, true), ascii...), encodeUTF16("later = 1\n", enc, false)...), []string{wide, ascii, "later = 1\n"}},
+			{"long_ascii_appended", append(encodeUTF16(wide, enc, true), long+ascii...), []string{wide, long + ascii}},
+			{"utf16_appended_to_even_ascii", append([]byte(ascii+" "), encodeUTF16(strings.Repeat("x = 1\n", 9), enc, false)...), []string{ascii, strings.Repeat("x = 1\n", 9)}},
+			{"utf16_appended_to_odd_ascii", append([]byte(ascii), encodeUTF16(strings.Repeat("x = 1\n", 9), enc, false)...), []string{ascii, strings.Repeat("x = 1\n", 9)}},
+		} {
+			got, bom := Detect(tc.raw)
+			require.NotEqual(t, None, got, tc.name)
+			decoded, err := DecodeString(t.Context(), string(tc.raw), got, bom)
+			require.NoError(t, err)
+			for _, want := range tc.want {
+				require.Contains(t, decoded, want, tc.name)
+			}
+			streamed, err := io.ReadAll(NewReader(iotest.OneByteReader(bytes.NewReader(tc.raw[bom:])), got))
+			require.NoError(t, err)
+			require.Equal(t, decoded, string(streamed), tc.name)
+		}
+	}
+
+	// Both bytes of these characters are ASCII. They must not be read as
+	// single-byte text, nor shift the text after them.
+	for _, text := range []string{
+		strings.Repeat("あなたのための", 20) + wide,
+		strings.Repeat("本", 7) + "言" + wide,
+	} {
+		for _, enc := range []Encoding{LittleEndian, BigEndian} {
+			decoded, err := DecodeString(t.Context(), string(encodeUTF16(text, enc, false)), enc, 0)
+			require.NoError(t, err)
+			require.Equal(t, text, decoded)
+		}
+	}
+	misread := strings.Repeat("本", 20) + "漢" + wide
+	for _, enc := range []Encoding{LittleEndian, BigEndian} {
+		decoded, err := DecodeString(t.Context(), string(encodeUTF16(misread, enc, false)), enc, 0)
+		require.NoError(t, err)
+		require.True(t, strings.HasSuffix(decoded, wide), decoded)
+	}
+}
+
+func FuzzDecodeAndReader(f *testing.F) {
+	f.Add(encodeUTF16("hello 🔑 world\r\n", LittleEndian, true), false)
+	f.Add(encodeUTF16("hello 🔑 world\r\n", BigEndian, false), true)
+	f.Add([]byte{0xFF, 0xFE, 0x00, 0xD8, 0x41, 0x00, 0x42}, false)
+	f.Add([]byte{0x00, 0x00, 0xFE, 0xFF, 0x00}, true)
+	f.Add(append(encodeUTF16("wide\n", LittleEndian, true), "single-byte text, then\nw\x00i\x00d\x00e\x00"...), false)
+	f.Fuzz(func(t *testing.T, data []byte, bigEndian bool) {
+		Detect(data)
+		enc := LittleEndian
+		if bigEndian {
+			enc = BigEndian
+		}
+		str, err := DecodeString(t.Context(), string(data), enc, 0)
+		require.NoError(t, err)
 		require.True(t, utf8.ValidString(str))
 
-		streamed, err := io.ReadAll(NewReader(bytes.NewReader(data[bom:]), enc))
+		streamed, err := io.ReadAll(NewReader(bytes.NewReader(data), enc))
 		require.NoError(t, err)
 		require.Equal(t, str, string(streamed))
 
 		if len(data) <= 256 {
-			small := readSmallChunks(t, NewReader(iotest.OneByteReader(bytes.NewReader(data[bom:])), enc), 2)
+			small := readSmallChunks(t, NewReader(iotest.OneByteReader(bytes.NewReader(data)), enc), 2)
 			require.Equal(t, str, string(small))
 		}
 	})

@@ -588,7 +588,7 @@ func (p binarySkipPolicy) skipBinary(prefix []byte) bool {
 	if bytes.IndexByte(prefix, 0) < 0 {
 		return false
 	}
-	if enc, _ := blutf16.Detect(prefix, false); enc != blutf16.None {
+	if enc, _ := blutf16.Detect(prefix); enc != blutf16.None {
 		return false
 	}
 	return !p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix)))

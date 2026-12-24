@@ -628,6 +628,19 @@ func TestFileUTF16Decoding(t *testing.T) {
 		require.Equal(t, sample, got.String())
 	})
 
+	t.Run("appended_utf8", func(t *testing.T) {
+		const appended = "API_KEY=TOKEN_APPENDED_AS_UTF8\n"
+		data := append(encodeTestUTF16(sample, true, true), appended...)
+		src := &File{Content: bytes.NewReader(data), Path: "deploy.ps1"}
+		var got strings.Builder
+		require.NoError(t, src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+			require.NoError(t, err)
+			got.WriteString(frag.Raw)
+			return nil
+		}))
+		require.Equal(t, sample+appended, got.String())
+	})
+
 	t.Run("binary_not_transcoded", func(t *testing.T) {
 		bin := []byte{0xFF, 0xFE, 0x00, 0x00, 'a', 0, 0, 0}
 		src := &File{Content: bytes.NewReader(bin), Path: "utf32.bin", MaxArchiveDepth: 8, BuiltinArchiveFormats: true}

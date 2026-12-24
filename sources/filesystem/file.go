@@ -518,21 +518,19 @@ func (s *File) fileFragmentsPreloaded(ctx context.Context, content io.Reader, pr
 	}
 
 	head := (*preBuf)[:preN]
-	if blutf16.HasBOMBytes(head) || bytes.IndexByte(head[:min(len(head), blutf16.SniffBytes)], 0) >= 0 {
-		if enc, bomLen := blutf16.Detect(head, preEOF); enc != blutf16.None {
-			defer chunkpool.Put(preBuf)
-			var raw io.Reader = bytes.NewReader(head[bomLen:])
-			if !preEOF {
-				raw = io.MultiReader(raw, content)
-			}
-			decoded := blutf16.NewReader(raw, enc)
-			if owned {
-				return stream.ReadOwned(ctx, decoded, handleChunk)
-			}
-			return stream.Read(ctx, decoded, func(raw string, line, columnOffset int, readErr error) error {
-				return handleChunk(raw, nil, line, columnOffset, readErr)
-			})
+	if enc, bomLen := blutf16.Detect(head); enc != blutf16.None {
+		defer chunkpool.Put(preBuf)
+		var raw io.Reader = bytes.NewReader(head[bomLen:])
+		if !preEOF {
+			raw = io.MultiReader(raw, content)
 		}
+		decoded := blutf16.NewReader(raw, enc)
+		if owned {
+			return stream.ReadOwned(ctx, decoded, handleChunk)
+		}
+		return stream.Read(ctx, decoded, func(raw string, line, columnOffset int, readErr error) error {
+			return handleChunk(raw, nil, line, columnOffset, readErr)
+		})
 	}
 
 	if owned {
