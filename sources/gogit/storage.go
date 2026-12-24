@@ -195,7 +195,7 @@ func checkExtensions(c *config.Config) error {
 		switch name {
 		case "noop", "partialclone":
 			continue
-		case "worktreeconfig":
+		case "worktreeconfig", "preciousobjects":
 			if _, err := parseConfigBool(value); err == nil {
 				continue
 			}
