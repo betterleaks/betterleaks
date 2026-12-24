@@ -8309,6 +8309,32 @@ confidence = "high"
 keywords = ["mailgun"]
 
 # ──────────────────────────────────────────────────────────────────────────────
+# mailkube-api-key
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "mailkube-api-key"
+description = "Detected a mailkube API key, which can send email from the key's verified domain and read its organization and plan details."
+regex = '''\b(mk_[a-z0-9]{24}_[A-Za-z0-9]{64}_[0-9a-z][0-9a-f]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
+confidence = "high"
+keywords = ["mk_"]
+validate = '''
+let r = http.get("https://api.mailkube.com/mta/v1/api-keys/me", {
+    "Authorization": "Bearer " + finding["secret"],
+    "Accept": "application/json"
+  });
+r.status == 200 && (true) ? {
+    "result": "valid"
+  } : r.status in [401, 403] ? {
+    "result": "invalid",
+    "reason": "Unauthorized"
+  } : validate.unknown(r)
+
+'''
+filter = '''
+entropy(finding["secret"]) <= 3
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
 # mapbox-api-token
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
