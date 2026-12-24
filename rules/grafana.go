@@ -49,4 +49,25 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 1", "'Authorization': 'Bearer glsa_pITqMOBIfNH2KL4PkXJqmTyQl0D9QGxF_486f63e1'", "glsa_pITqMOBIfNH2KL4PkXJqmTyQl0D9QGxF_486f63e1"),
 		rulebuilder.NoMatch("false positive 1", "glsa_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX_AAAAAAAA"),
 	},
+	ValidateExpr: `!matchesAny((components["grafana-service-account-token-identifier"]?.secret ?? ""), ["^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"]) ? {"result": "needs_validation", "reason": "validation needs the grafana-service-account-token-identifier value set beside the key"} : (
+let r = http.get("https://" + (components["grafana-service-account-token-identifier"]?.secret ?? "") + ".grafana.net/api/access-control/user/permissions", {"Authorization": "Bearer " + finding["secret"]});
+(r.status in [200]) ? {"result": "valid"} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)
+)`,
+	Components: []config.Component{{RuleID: "grafana-service-account-token-identifier", Optional: true, Within: "5L"}},
+})
+
+var _ = rulebuilder.Add(config.Rule{
+	ID:          "grafana-service-account-token-identifier",
+	Confidence:  "high",
+	Description: "Resource hostname under grafana.net.",
+	Regex:       `\b(?i:https://)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?i:\.grafana\.net)(?:[/?#\s'";)]|$)`,
+	Keywords:    []string{"grafana.net"},
+	SkipReport:  true,
+	Tests: []config.RuleTest{
+		rulebuilder.MatchComponent("shape 1", `endpoint = "https://XNQWlwdf4a8qfIjYdz3ez0LEskOPwjDJ1nWMz8Z7CEb0A7tgR5bMXdSWa4Gfx.grafana.net"`, `XNQWlwdf4a8qfIjYdz3ez0LEskOPwjDJ1nWMz8Z7CEb0A7tgR5bMXdSWa4Gfx`),
+		rulebuilder.NoMatchComponent("near miss 1", `endpoint = "https://frk_qur.grafana.net"`),
+		rulebuilder.NoMatchComponent("another hostname", `endpoint = "https://XNQWlwdf4a8qfIjYdz3ez0LEskOPwjDJ1nWMz8Z7CEb0A7tgR5bMXdSWa4Gfx.grafana.net.example.invalid"`),
+	},
 })
