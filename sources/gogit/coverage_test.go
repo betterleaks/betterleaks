@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -669,4 +670,45 @@ func TestShallowLimits(t *testing.T) {
 	require.NoError(t, os.Truncate(path, maxShallowBytes+1))
 	_, err = readShallow(fs)
 	require.ErrorContains(t, err, "exceeds")
+}
+
+// A commit made on a linked worktree's detached HEAD is reachable to Git, so a
+// scan from the main worktree must read it.
+func TestHistoryIncludesLinkedWorktreeHEAD(t *testing.T) {
+	repo := initRepo(t)
+	commitFile(t, repo, "a", "base\n", "base")
+	linked := filepath.Join(t.TempDir(), "linked")
+	gitFixture(t, repo, "worktree", "add", "-q", "--detach", linked)
+	gitFixture(t, linked, "config", "user.name", "Coverage")
+	gitFixture(t, linked, "config", "user.email", "coverage@example.test")
+	commitFile(t, linked, "k.env", "TOKEN_DETACHED\n", "detached")
+	require.Equal(t, map[string]string{"TOKEN_DETACHED\n": "k.env:1"}, textOccurrences(collect(t, &Source{RepoPath: repo})))
+}
+
+// Worktree metadata goes through the same non-blocking, regular-file-only reads
+// as other storage, so a FIFO HEAD fails the scan instead of hanging it.
+func TestHistoryRejectsLinkedWorktreeFIFO(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix FIFO fixture")
+	}
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skip("mkfifo fixture generator unavailable")
+	}
+	repo := initRepo(t)
+	commitFile(t, repo, "a", "base\n", "base")
+	head := filepath.Join(repo, ".git", "worktrees", "linked", "HEAD")
+	require.NoError(t, os.MkdirAll(filepath.Dir(head), 0700))
+	out, err := exec.Command(mkfifo, head).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	done := make(chan error, 1)
+	go func() {
+		done <- (&Source{RepoPath: repo}).Fragments(t.Context(), func(_ sources.Fragment, err error) error { return err })
+	}()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "not a regular file")
+	case <-time.After(30 * time.Second):
+		t.Fatal("scan blocked on a FIFO worktree HEAD")
+	}
 }
