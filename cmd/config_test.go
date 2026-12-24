@@ -346,7 +346,9 @@ func TestConfigShowIDsBuiltinRevocation(t *testing.T) {
 		"gitlab-pat", "gitlab-pat-routable", "gitlab-pat-routable-versioned",
 		"huggingface-access-token", "huggingface-organization-api-token",
 		"posthog-personal-api-key",
-		"slack-bot-token", "slack-user-token", "twitch-api-token",
+		"slack-bot-token", "slack-user-token",
+		"stackradar-api-token",
+		"twitch-api-token",
 	}
 	require.Equal(t, strings.Join(want, "\n")+"\n", stdout.String())
 	// All built-in revocable credentials now also support validation.
