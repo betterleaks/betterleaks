@@ -2234,6 +2234,7 @@ The default config supports these providers:
 | Hugging Face | `huggingface-access-token`, `huggingface-organization-api-token` | Submit the token for global invalidation. |
 | PostHog | `posthog-personal-api-key` | Submit a `phx_` key for rotation. Try the EU endpoint only if the US endpoint reports no match. |
 | Slack | `slack-user-token`, `slack-bot-token` | Revoke the token and check both `ok` and `revoked` in the response. |
+| StackRadar | `stackradar-api-token` | Revoke the authenticating token through the logout endpoint. |
 | Twitch | `twitch-api-token` | Look up the token's client ID, then revoke it. A failed lookup stops the workflow. |
 
 GitHub's `202 Accepted` response produces `unknown`, with
