@@ -8,6 +8,9 @@ on:
     branches:
       - "*"
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -17,6 +20,8 @@ jobs:
     steps:
       # v6.0.2 (https://github.com/actions/checkout/releases/tag/v6.0.2)
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         # v6.3.0 (https://github.com/actions/setup-go/releases/tag/v6.3.0)
@@ -29,7 +34,7 @@ jobs:
         if: matrix.platform == 'ubuntu-latest'
         uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89
         with:
-          version: "~> v2"
+          version: "v2.20.6"
           args: check
 
       - name: Build
