@@ -5376,6 +5376,19 @@ let isSignatureType = finding["secret"] == "string" && matchesAny(linePrefix, [
   `['"][\w\\:]+['"][ \t]*=>[ \t]*\[[ \t]*['"](?:\??(?:bool|false|true|int|float|string|non-empty-string|array|resource|object|mixed|void|null|never|[A-Z][\w\\]*)(?:\[\])?(?:\|\??(?:bool|false|true|int|float|string|non-empty-string|array|resource|object|mixed|void|null|never|[A-Z][\w\\]*)(?:\[\])?)*)?['"][ \t]*,[^\]\r\n]*$`
 ]);
 
+// Laravel's "hashed" attribute cast names a cast type in a model's casts:
+// an entry on its own line inside "protected $casts = [" or "function casts()".
+// A plain assignment or a credential array holding the same literal remains reportable.
+let isHashedCast = finding["secret"] == "hashed"
+  && matchesAny(finding["match"], [
+    `^(?i:passw(?:or)?d)['"][ \t]*=>`
+  ])
+  && matchesAny(linePrefix, [`^[ \t]*['"]$`])
+  && matchesAny(nearbyContext, [
+    `\$casts[ \t]*=[ \t]*\[`,
+    `function[ \t]+casts[ \t]*\(`
+  ]);
+
 // Package manifests and lockfiles key dependencies by package name, so
 // "@inquirer/password": "^5.2.2" pins a version rather than assigning a password.
 let isPackageVersion = matchesAny(linePrefix, [
@@ -5521,6 +5534,7 @@ matchesAny(finding["secret"], [
 || (startsWithAny(finding["match"], ["<"]) && containsAny(finding["secret"], ["]]>"]))
 || isEncryptedValue
 || isSignatureType
+|| isHashedCast
 || isPackageVersion
 || isCryptographicAlgorithm
 || isContextualAlgorithmName
