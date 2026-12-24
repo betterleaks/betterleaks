@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/internal/ownedsource"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
 	"github.com/mholt/archives"
@@ -493,18 +495,50 @@ func (s *File) fileFragmentsPreloaded(ctx context.Context, content io.Reader, pr
 		return yield(fragment, buf, nil)
 	}
 
-	if owned {
-		if preBuf != nil {
-			return stream.ReadOwnedPreloaded(ctx, content, preBuf, preN, preEOF, handleChunk)
+	if preBuf == nil {
+		buf := chunkpool.Get()
+		n, readErr := io.ReadAtLeast(content, *buf, builtinProbeMinRead)
+		switch readErr {
+		case nil:
+			preBuf, preN, preEOF = buf, n, false
+		case io.EOF, io.ErrUnexpectedEOF:
+			if n == 0 {
+				chunkpool.Put(buf)
+				return nil
+			}
+			preBuf, preN, preEOF = buf, n, true
+		default:
+			if n == 0 {
+				chunkpool.Put(buf)
+				return handleChunk("", nil, 1, 0, readErr)
+			}
+			preBuf, preN, preEOF = buf, n, false
+			content = errReader{err: readErr}
 		}
-		return stream.ReadOwned(ctx, content, handleChunk)
 	}
-	if preBuf != nil {
-		return stream.ReadPreloaded(ctx, content, preBuf, preN, preEOF, func(raw string, line, columnOffset int, readErr error) error {
-			return handleChunk(raw, nil, line, columnOffset, readErr)
-		})
+
+	head := (*preBuf)[:preN]
+	if blutf16.HasBOMBytes(head) || bytes.IndexByte(head[:min(len(head), blutf16.SniffBytes)], 0) >= 0 {
+		if enc, bomLen := blutf16.Detect(head, preEOF); enc != blutf16.None {
+			defer chunkpool.Put(preBuf)
+			var raw io.Reader = bytes.NewReader(head[bomLen:])
+			if !preEOF {
+				raw = io.MultiReader(raw, content)
+			}
+			decoded := blutf16.NewReader(raw, enc)
+			if owned {
+				return stream.ReadOwned(ctx, decoded, handleChunk)
+			}
+			return stream.Read(ctx, decoded, func(raw string, line, columnOffset int, readErr error) error {
+				return handleChunk(raw, nil, line, columnOffset, readErr)
+			})
+		}
 	}
-	return stream.Read(ctx, content, func(raw string, line, columnOffset int, readErr error) error {
+
+	if owned {
+		return stream.ReadOwnedPreloaded(ctx, content, preBuf, preN, preEOF, handleChunk)
+	}
+	return stream.ReadPreloaded(ctx, content, preBuf, preN, preEOF, func(raw string, line, columnOffset int, readErr error) error {
 		return handleChunk(raw, nil, line, columnOffset, readErr)
 	})
 }

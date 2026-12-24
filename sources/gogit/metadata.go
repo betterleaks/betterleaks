@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/scm"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -111,7 +112,18 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 			s.skip(ctx, err, "note %s", id)
 			continue
 		}
-		if err := yield(sources.Fragment{Raw: obj.raw, StartLine: 1, Attributes: attrs}, nil); err != nil {
+		raw := obj.raw
+		sniff := raw[:min(len(raw), binarySniffBytes)]
+		if blutf16.HasBOM(sniff) || strings.IndexByte(sniff, 0) >= 0 {
+			if enc, bomLen := blutf16.DetectString(sniff, len(raw) <= binarySniffBytes); enc != blutf16.None {
+				decoded, err := blutf16.DecodeStringContext(ctx, raw, enc, bomLen)
+				if err != nil {
+					return err
+				}
+				raw = decoded
+			}
+		}
+		if err := yield(sources.Fragment{Raw: raw, StartLine: 1, Attributes: attrs}, nil); err != nil {
 			return err
 		}
 	}

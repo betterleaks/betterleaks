@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	stdutf16 "unicode/utf16"
 	"unsafe"
 	"weak"
 
@@ -846,4 +848,109 @@ func TestTreeExpansionBudget(t *testing.T) {
 			require.True(t, isLimit(d.walkMerge(t.Context(), make([]gitobj.Hash, 2), id, "")))
 		})
 	}
+}
+
+func encodeGitUTF16(s string, littleEndian, bom bool) []byte {
+	var out []byte
+	if bom {
+		if littleEndian {
+			out = append(out, 0xFF, 0xFE)
+		} else {
+			out = append(out, 0xFE, 0xFF)
+		}
+	}
+	for _, u := range stdutf16.Encode([]rune(s)) {
+		if littleEndian {
+			out = binary.LittleEndian.AppendUint16(out, u)
+		} else {
+			out = binary.BigEndian.AppendUint16(out, u)
+		}
+	}
+	return out
+}
+
+func TestSourceUTF16HistoryAndObjects(t *testing.T) {
+	repo := t.TempDir()
+	gitFixture(t, repo, "init", "-q", "-b", "main")
+	gitFixture(t, repo, "config", "user.name", "UTF16 Author")
+	gitFixture(t, repo, "config", "user.email", "utf16@example.test")
+
+	// Commit 1: UTF-16LE (BOM and BOM-less), UTF-16BE (BOM), large (>64 KiB)
+	// UTF-16LE file (exercises packed sniff bypass), and large true binary.
+	ps1V1 := "line1\r\nTOKEN_PS1_V1\r\nline3\r\n"
+	nobomText := "header\r\nTOKEN_NOBOM\r\n"
+	beText := "Windows Registry Editor Version 5.00\r\n\"Secret\"=\"TOKEN_UTF16BE\"\r\n"
+	largeUTF16 := strings.Repeat("padding line in utf16 script\r\n", 1500) + "$k = \"TOKEN_LARGE_UTF16\"\r\n"
+	largeBin := append([]byte("\x7fELF\x00binary-header"), bytes.Repeat([]byte("A"), 80<<10)...)
+
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "deploy.ps1"), encodeGitUTF16(ps1V1, true, true), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "nobom.ps1"), encodeGitUTF16(nobomText, true, false), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "export.reg"), encodeGitUTF16(beText, false, true), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "large.ps1"), encodeGitUTF16(largeUTF16, true, true), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "app.bin"), largeBin, 0o600))
+	gitFixture(t, repo, "add", ".")
+	gitFixture(t, repo, "commit", "-qm", "initial utf16 files")
+
+	// Commit 2: edit only line 3 of deploy.ps1 (still UTF-16LE with BOM) and
+	// append a line to large.ps1 (packed delta).
+	ps1V2 := "line1\r\nTOKEN_PS1_V1\r\nTOKEN_PS1_V2\r\n"
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "deploy.ps1"), encodeGitUTF16(ps1V2, true, true), 0o600))
+	gitFixture(t, repo, "add", "deploy.ps1")
+	gitFixture(t, repo, "commit", "-qm", "edit deploy.ps1")
+
+	// Commit 3: convert nobom.ps1 from UTF-16LE to UTF-8 without changing text.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "nobom.ps1"), []byte(nobomText), 0o600))
+	gitFixture(t, repo, "add", "nobom.ps1")
+	gitFixture(t, repo, "commit", "-qm", "reencode nobom.ps1 to utf8")
+
+	// Repack so >64 KiB packed blobs hit inflateSniffed / binarySkipPolicy.
+	gitFixture(t, repo, "repack", "-adf", "--window=10", "--depth=10")
+
+	for _, builtinArchives := range []bool{false, true} {
+		t.Run(fmt.Sprintf("history/builtin=%v", builtinArchives), func(t *testing.T) {
+			fs := collect(t, &Source{
+				RepoPath:              repo,
+				MaxArchiveDepth:       2,
+				BuiltinArchiveFormats: builtinArchives,
+			})
+			seen := map[string][]int{}
+			for _, f := range fs {
+				require.NotContains(t, f.Raw, "\x7fELF\x00binary-header", "true binary blob should be skipped")
+				for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16"} {
+					if idx := strings.Index(f.Raw, tok); idx >= 0 {
+						line := f.StartLine + strings.Count(f.Raw[:idx], "\n")
+						seen[tok] = append(seen[tok], line)
+					}
+				}
+			}
+			// TOKEN_PS1_V1 and TOKEN_NOBOM appear once each: commit 2's edit only
+			// adds line 3, and commit 3's re-encoding to UTF-8 adds no new lines.
+			require.Equal(t, []int{2}, seen["TOKEN_PS1_V1"])
+			require.Equal(t, []int{3}, seen["TOKEN_PS1_V2"])
+			require.Equal(t, []int{2}, seen["TOKEN_NOBOM"])
+			require.Equal(t, []int{2}, seen["TOKEN_UTF16BE"])
+			require.Equal(t, []int{1501}, seen["TOKEN_LARGE_UTF16"])
+		})
+	}
+
+	t.Run("objects", func(t *testing.T) {
+		fs := collect(t, &Source{
+			RepoPath:              repo,
+			Include:               []string{sources.GitResourceTypeObjects},
+			Exclude:               []string{sources.GitResourceTypeHistory},
+			MaxArchiveDepth:       2,
+			BuiltinArchiveFormats: true,
+		})
+		found := map[string]bool{}
+		for _, f := range fs {
+			for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16"} {
+				if strings.Contains(f.Raw, tok) {
+					found[tok] = true
+				}
+			}
+		}
+		for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16"} {
+			require.True(t, found[tok], "expected %s in objects scan", tok)
+		}
+	})
 }

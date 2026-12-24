@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -660,7 +661,19 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool)
 	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
 		return "", false, err
 	}
-	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
+	sniff := obj.raw[:min(len(obj.raw), binarySniffBytes)]
+	hasNUL := strings.IndexByte(sniff, 0) >= 0
+	if hasNUL || blutf16.HasBOM(sniff) {
+		if enc, bomLen := blutf16.DetectString(sniff, len(obj.raw) <= binarySniffBytes); enc != blutf16.None {
+			decoded, err := blutf16.DecodeStringContext(ctx, obj.raw, enc, bomLen)
+			if err != nil {
+				return "", false, err
+			}
+			return decoded, false, nil
+		}
+		return obj.raw, hasNUL, nil
+	}
+	return obj.raw, false, nil
 }
 
 func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string]string, yield sources.FragmentsFunc) error {
