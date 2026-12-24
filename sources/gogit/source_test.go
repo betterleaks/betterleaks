@@ -876,7 +876,7 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 	gitFixture(t, repo, "config", "user.email", "utf16@example.test")
 
 	// Commit 1: UTF-16LE (BOM and BOM-less), UTF-16BE (BOM), UTF-16LE with
-	// UTF-8 appended, a UTF-16LE file large enough to sniff as a packed blob and
+	// UTF-8 appended and the reverse, a UTF-16LE file large enough to sniff as a packed blob and
 	// as a delta (deltaSniffMinBytes), and a large true binary.
 	ps1V1 := "line1\r\nTOKEN_PS1_V1\r\nline3\r\n"
 	nobomText := "header\r\nTOKEN_NOBOM\r\n"
@@ -884,6 +884,7 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 	const largeLines = 18000
 	largeUTF16 := strings.Repeat("padding line in utf16 script\r\n", largeLines) + "$k = \"TOKEN_LARGE_UTF16\"\r\n"
 	require.Greater(t, 2*len(largeUTF16), deltaSniffMinBytes)
+	appended := append([]byte(strings.Repeat("SETTING=an ordinary utf8 line\n", 50)+"K=TOKEN_BEFORE_APPEND\n"), encodeGitUTF16("K=TOKEN_SHORT_APPEND\r\n", true, false)...)
 	mixed := append(encodeGitUTF16("$a = \"TOKEN_MIXED_UTF16\"\r\n", true, true), "API_KEY=TOKEN_MIXED_UTF8\n"...)
 	largeBin := append([]byte("\x7fELF\x00binary-header"), bytes.Repeat([]byte("A"), 80<<10)...)
 
@@ -892,6 +893,7 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "export.reg"), encodeGitUTF16(beText, false, true), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "large.ps1"), encodeGitUTF16(largeUTF16, true, true), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "mixed.env"), mixed, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "appended.env"), appended, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "app.bin"), largeBin, 0o600))
 	gitFixture(t, repo, "add", ".")
 	gitFixture(t, repo, "commit", "-qm", "initial utf16 files")
@@ -922,7 +924,7 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 			seen := map[string][]int{}
 			for _, f := range fs {
 				require.NotContains(t, f.Raw, "\x7fELF\x00binary-header", "true binary blob should be skipped")
-				for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8"} {
+				for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8", "TOKEN_BEFORE_APPEND", "TOKEN_SHORT_APPEND"} {
 					if idx := strings.Index(f.Raw, tok); idx >= 0 {
 						line := f.StartLine + strings.Count(f.Raw[:idx], "\n")
 						seen[tok] = append(seen[tok], line)
@@ -939,6 +941,8 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 			require.Equal(t, []int{largeLines + 2}, seen["TOKEN_LARGE_V2"])
 			require.Equal(t, []int{1}, seen["TOKEN_MIXED_UTF16"])
 			require.Equal(t, []int{2}, seen["TOKEN_MIXED_UTF8"])
+			require.Equal(t, []int{51}, seen["TOKEN_BEFORE_APPEND"])
+			require.Equal(t, []int{52}, seen["TOKEN_SHORT_APPEND"])
 		})
 	}
 
@@ -960,13 +964,13 @@ func TestSourceUTF16HistoryAndObjects(t *testing.T) {
 		})
 		found := map[string]bool{}
 		for _, f := range fs {
-			for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8"} {
+			for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8", "TOKEN_BEFORE_APPEND", "TOKEN_SHORT_APPEND"} {
 				if strings.Contains(f.Raw, tok) {
 					found[tok] = true
 				}
 			}
 		}
-		for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8"} {
+		for _, tok := range []string{"TOKEN_PS1_V1", "TOKEN_PS1_V2", "TOKEN_NOBOM", "TOKEN_UTF16BE", "TOKEN_LARGE_UTF16", "TOKEN_LARGE_V2", "TOKEN_MIXED_UTF16", "TOKEN_MIXED_UTF8", "TOKEN_BEFORE_APPEND", "TOKEN_SHORT_APPEND"} {
 			require.True(t, found[tok], "expected %s in objects scan", tok)
 		}
 	})

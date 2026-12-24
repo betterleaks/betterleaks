@@ -63,13 +63,14 @@ func Detect(sample []byte) (Encoding, int) {
 		return detectBOM(sample[2:], BigEndian)
 	}
 
-	// Without a BOM, detection relies on the NUL half of ASCII characters.
+	// Without a BOM, detection relies on the NUL half of ASCII characters. It
+	// needs several in a row, because NULs also separate single-byte records.
 	if len(sample) < minBOMlessBytes || bytes.IndexByte(sample, 0) < 0 {
 		return None, 0
 	}
 	for _, enc := range []Encoding{LittleEndian, BigEndian} {
 		s := inspect(sample, enc, 0)
-		if s.bad == 0 && s.ascii >= 4 && s.ascii*2 >= s.units && s.lowZero*10 <= s.units {
+		if s.bad == 0 && s.streak >= 4 && s.ascii*2 >= s.units && s.lowZero*10 <= s.units {
 			return enc, 0
 		}
 	}
@@ -81,7 +82,7 @@ func detectBOM(body []byte, enc Encoding) (Encoding, int) {
 	// when it redirects a program that prints backspaces or NULs.
 	maxBad := len(body) / 2 / 10
 	s := inspect(body, enc, maxBad)
-	if s.bad == 0 || (s.bad <= maxBad && s.ascii*2 >= s.units) {
+	if s.bad == 0 || (s.bad*10 <= s.units && s.ascii*2 >= s.units) {
 		return enc, 2
 	}
 	return None, 0
@@ -90,24 +91,41 @@ func detectBOM(body []byte, enc Encoding) (Encoding, int) {
 type unitCounts struct {
 	units   int // complete code units
 	ascii   int // ASCII text
+	streak  int // most ASCII text units in a row
 	lowZero int // non-NUL units with a zero low byte
 	bad     int // NULs, binary-like control characters, and unpaired surrogates
 }
 
 // inspect counts the code units in b, stopping once more than maxBad are bad so
-// that binary files, which have one early, stay cheap. A high surrogate that
-// ends b isn't bad, because b can be a truncated sample.
+// that binary files, which have one early, stay cheap. Like the decoder, it
+// steps over single-byte text, which says nothing about the rest. A high
+// surrogate that ends b isn't bad, because b can be a truncated sample.
 func inspect(b []byte, enc Encoding, maxBad int) unitCounts {
-	s := unitCounts{units: len(b) / 2, ascii: 0, lowZero: 0, bad: 0}
-	for ; len(b) >= 2 && s.bad <= maxBad; b = b[2:] {
+	s := unitCounts{units: 0, ascii: 0, streak: 0, lowZero: 0, bad: 0}
+	d := decoder{enc: enc, inASCII: false}
+	streak := 0
+	for len(b) >= 2 && s.bad <= maxBad {
+		if start, _ := d.startsASCII(b); start {
+			n, _ := d.asciiRun(b, len(b), true)
+			b = b[n:]
+			streak = 0
+			continue
+		}
 		u := readUint16(b, enc)
-		switch {
-		case u < utf8.RuneSelf && isASCIIText(byte(u)):
+		b = b[2:]
+		s.units++
+		if u < utf8.RuneSelf && isASCIIText(byte(u)) {
 			s.ascii++
+			streak++
+			s.streak = max(s.streak, streak)
+			continue
+		}
+		streak = 0
+		switch {
 		case u < 0x20 && u != 0x1B, u == 0x7F:
 			s.bad++
-		case u >= 0xD800 && u < 0xDC00 && len(b) >= 4:
-			if low := readUint16(b[2:], enc); low < 0xDC00 || low > 0xDFFF {
+		case u >= 0xD800 && u < 0xDC00 && len(b) >= 2:
+			if low := readUint16(b, enc); low < 0xDC00 || low > 0xDFFF {
 				s.bad++
 				continue
 			}

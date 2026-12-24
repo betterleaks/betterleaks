@@ -145,6 +145,9 @@ func TestDetectRejectsNonUTF16(t *testing.T) {
 		{"random_binary_with_le_bom", randomWithLEBOM},
 		{"random_binary_with_be_bom", randomWithBEBOM},
 		{"pcm_like_uint16", pcmLike},
+		{"nul_separated_even", []byte(strings.Repeat("API_KEY=0123456789abcde\x00", 20))},
+		{"nul_separated_odd", []byte(strings.Repeat("API_KEY=0123456789abcdef\x00", 20))},
+		{"nul_separated_short", []byte(strings.Repeat("a=1\x00", 200))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			enc, bom := Detect(tc.data)
@@ -295,6 +298,9 @@ func TestDecodeMixedEncodings(t *testing.T) {
 	const (
 		ascii = "API_KEY=0123456789abcdef\n" // odd length
 		wide  = "$token = \"secret-value\" # 日本\r\n"
+		// ASCII only: after single-byte text, UTF-16 without a BOM fits either
+		// byte order, which matters only to other characters.
+		appended = "$token = \"secret-value\"\r\n"
 	)
 	long := strings.Repeat("padding line\r\n", 3000)
 	for _, enc := range []Encoding{LittleEndian, BigEndian} {
@@ -308,6 +314,8 @@ func TestDecodeMixedEncodings(t *testing.T) {
 			{"ascii_appended_past_sniff_window", append(encodeUTF16(wide+long, enc, true), ascii...), []string{wide + long, ascii}},
 			{"ascii_in_the_middle", append(append(encodeUTF16(wide, enc, true), ascii...), encodeUTF16("later = 1\n", enc, false)...), []string{wide, ascii, "later = 1\n"}},
 			{"long_ascii_appended", append(encodeUTF16(wide, enc, true), long+ascii...), []string{wide, long + ascii}},
+			{"short_utf16_appended_to_long_even_ascii", append([]byte(strings.Repeat(ascii, 100)), encodeUTF16(appended, enc, false)...), []string{strings.Repeat(ascii, 100) + appended}},
+			{"short_utf16_appended_to_long_odd_ascii", append([]byte(strings.Repeat(ascii, 101)), encodeUTF16(appended, enc, false)...), []string{strings.Repeat(ascii, 101) + appended}},
 			{"utf16_appended_to_even_ascii", append([]byte(ascii+" "), encodeUTF16(strings.Repeat("x = 1\n", 9), enc, false)...), []string{ascii, strings.Repeat("x = 1\n", 9)}},
 			{"utf16_appended_to_odd_ascii", append([]byte(ascii), encodeUTF16(strings.Repeat("x = 1\n", 9), enc, false)...), []string{ascii, strings.Repeat("x = 1\n", 9)}},
 		} {
