@@ -101,23 +101,28 @@ func patchTestKey(i int) patchKey {
 func TestPatchCacheBoundsAndOwnership(t *testing.T) {
 	c := &patchCache{}
 	first := []textAddition{{raw: strings.Repeat("a", 128<<10), line: 7}}
-	c.put(patchTestKey(0), first)
-	borrowed, ok := c.get(patchTestKey(0))
+	c.put(patchTestKey(0), first, "")
+	borrowed, ctx, ok := c.get(patchTestKey(0))
 	require.True(t, ok)
+	require.Empty(t, ctx)
 	for i := 1; i < 300; i++ {
-		c.put(patchTestKey(i), []textAddition{{raw: strings.Repeat("b", 128<<10), line: i}})
+		c.put(patchTestKey(i), []textAddition{{raw: strings.Repeat("b", 128<<10), line: i}}, "")
 		require.LessOrEqual(t, c.bytes, patchCacheBudget)
 	}
-	_, ok = c.get(patchTestKey(0))
+	_, _, ok = c.get(patchTestKey(0))
 	require.False(t, ok)
 	require.Equal(t, first, borrowed, "eviction must not mutate an in-flight patch")
-	c.put(patchTestKey(300), []textAddition{{raw: strings.Repeat("x", maxCachedPatch)}})
-	_, ok = c.get(patchTestKey(300))
+	c.put(patchTestKey(300), []textAddition{{raw: strings.Repeat("x", maxCachedPatch)}}, "")
+	_, _, ok = c.get(patchTestKey(300))
 	require.False(t, ok)
-	c.put(patchTestKey(301), nil)
-	value, ok := c.get(patchTestKey(301))
+	c.put(patchTestKey(301), nil, "")
+	value, ctx, ok := c.get(patchTestKey(301))
 	require.True(t, ok, "a deletion-only text change is a valid empty result")
 	require.Empty(t, value)
+	require.Empty(t, ctx)
+	c.put(patchTestKey(302), []textAddition{{raw: "short\n", line: 2}}, strings.Repeat("c", maxCachedPatch))
+	_, _, ok = c.get(patchTestKey(302))
+	require.False(t, ok, "oversized component context must not bypass maxCachedPatch")
 }
 
 func TestPatchCacheConcurrent(t *testing.T) {
@@ -127,8 +132,8 @@ func TestPatchCacheConcurrent(t *testing.T) {
 		wg.Go(func() {
 			for i := range 1000 {
 				key := patchTestKey(i + worker*1000)
-				c.put(key, []textAddition{{raw: "TOKEN\n", line: i}})
-				if value, ok := c.get(key); ok && (len(value) != 1 || value[0].line != i || value[0].raw != "TOKEN\n") {
+				c.put(key, []textAddition{{raw: "TOKEN\n", line: i}}, "full\nTOKEN\n")
+				if value, ctx, ok := c.get(key); ok && (len(value) != 1 || value[0].line != i || value[0].raw != "TOKEN\n" || ctx != "full\nTOKEN\n") {
 					t.Errorf("patch content changed for %s", key.to)
 				}
 			}
@@ -152,7 +157,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	failed := errors.New("callback failed")
 	yieldError := func(sources.Fragment, error) error { return failed }
 	require.ErrorIs(t, w.change(t.Context(), change, nil, false, yieldError), failed)
-	_, ok := w.patches.get(key)
+	_, _, ok := w.patches.get(key)
 	require.False(t, ok, "failed emission must not populate the cache")
 	var got []sources.Fragment
 	for _, commit := range []string{"first-commit", "second-commit"} {
@@ -171,6 +176,7 @@ func TestCachedPatchCallbacks(t *testing.T) {
 	for i, commit := range []string{"first-commit", "second-commit"} {
 		require.Equal(t, "TOKEN\n", got[i].Raw)
 		require.Equal(t, 2, got[i].StartLine)
+		require.Equal(t, to.raw, got[i].ComponentContext)
 		require.Equal(t, commit, got[i].Attr(sources.AttrGitSHA))
 		require.Equal(t, commit+".txt", got[i].Attr(sources.AttrPath))
 	}

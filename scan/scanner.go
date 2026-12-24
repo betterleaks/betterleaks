@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/bits"
 	"regexp/syntax"
 	"runtime"
@@ -436,6 +437,7 @@ type scanResult struct {
 }
 
 type scanState struct {
+	components  componentCache
 	bytes       atomic.Uint64
 	summary     ScanSummary
 	ruleTimings *ruletiming.Collector
@@ -515,7 +517,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 
 		runJob := func(job detectionJob, candidates *ruleCandidates) {
 			state.bytes.Add(uint64(len(job.fragment.Raw)))
-			findings, err := s.detectWithScratch(runCtx, job.fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
+			findings, err := s.detectWithScratch(runCtx, job.fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets, &state.components)
 			if job.ownedBuf != nil {
 				chunkpool.Put(job.ownedBuf)
 				ownedSlots.Release()
@@ -598,7 +600,7 @@ func (s *Scanner) run(ctx context.Context, source sources.Source, yield func(sca
 			if ownedBuf == nil && len(fragment.Raw) <= inlineFragmentThreshold && multiProducer.Load() {
 				candidates := s.candidatePool.Get().(*ruleCandidates)
 				state.bytes.Add(uint64(len(fragment.Raw)))
-				findings, err := s.detectWithScratch(runCtx, fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets)
+				findings, err := s.detectWithScratch(runCtx, fragment, state.ruleTimings, nil, candidates, &candidates.lineOffsets, &state.components)
 				candidates.reset()
 				s.candidatePool.Put(candidates)
 				s.workerSlots.Release()
@@ -745,14 +747,14 @@ func (s *Scanner) detect(ctx context.Context, fragment sources.Fragment, ruleTim
 		candidates.reset()
 		s.candidatePool.Put(candidates)
 	}()
-	return s.detectWithScratch(ctx, fragment, ruleTimings, values, candidates, nil)
+	return s.detectWithScratch(ctx, fragment, ruleTimings, values, candidates, nil, nil)
 }
 
-func (s *Scanner) detectWithScratch(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector, candidates *ruleCandidates, lineOffsetsBuf *[]int) ([]report.Finding, error) {
+func (s *Scanner) detectWithScratch(ctx context.Context, fragment sources.Fragment, ruleTimings *ruletiming.Collector, values *spanCollector, candidates *ruleCandidates, lineOffsetsBuf *[]int, cache *componentCache) ([]report.Finding, error) {
 	// Ensure default fields are properly set
 	fragment.SetDefaults()
 
-	detection := detectionState{values: values}
+	detection := detectionState{values: values, cache: cache}
 	if lineOffsetsBuf != nil {
 		detection.lineOffsetsBuf = *lineOffsetsBuf
 	}
@@ -939,6 +941,26 @@ ScanLoop:
 	if lineOffsetsBuf != nil {
 		*lineOffsetsBuf = detection.lineOffsetsBuf
 	}
+	if len(detection.originalComponents) != 0 {
+		seen := make(map[SpanValue]bool)
+		for _, sv := range values.values {
+			seen[sv] = true
+		}
+		for _, span := range values.spans {
+			seen[SpanValue{Span: span}] = true
+		}
+		for _, sv := range detection.originalComponents {
+			if seen[sv] {
+				continue
+			}
+			seen[sv] = true
+			if values.withValues {
+				values.values = append(values.values, sv)
+			} else {
+				values.add(sv.Span)
+			}
+		}
+	}
 	if values != nil || len(findings) == 0 {
 		return nil, detectionErr
 	}
@@ -998,13 +1020,15 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	values            *spanCollector
-	higherSpans       []Span
-	spans             []regexspan.Span
-	component         bool
-	lineOffsets       []int
-	lineOffsetsBuf    []int
-	suppressedSecrets []string
+	cache              *componentCache
+	originalComponents []SpanValue
+	values             *spanCollector
+	higherSpans        []Span
+	spans              []regexspan.Span
+	component          bool
+	lineOffsets        []int
+	lineOffsetsBuf     []int
+	suppressedSecrets  []string
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -1255,10 +1279,12 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 			if len(segments) == 0 {
 				if !keepUnchanged && len(r.components) > 0 && !unchangedChecked {
 					unchangedChecked = true
-					var err error
-					keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
-					if err != nil {
-						return nil, err
+					if fragment.ComponentContext == "" {
+						var err error
+						keepUnchanged, err = s.hasDecodedComponent(fragment, currentRaw, r, encodedSegments, state.values)
+						if err != nil {
+							return nil, err
+						}
 					}
 				}
 				if !keepUnchanged {
@@ -1533,26 +1559,237 @@ func (s *Scanner) hasDecodedComponent(fragment sources.Fragment, currentRaw stri
 	return false, nil
 }
 
+// componentCache belongs to one Scan. Keep a small working set for concurrent
+// Git workers. Matching hunks share the immutable file and source attributes;
+// neither the path nor the commit alone identifies the input to filters.
+type componentCache struct {
+	mu    sync.Mutex
+	files [4]*componentFile
+	next  int
+}
+
+// Bound retained inputs and results separately. An oversized search still
+// runs to completion; it just cannot populate the cache.
+const (
+	maxComponentFileBytes     = 16 << 20
+	maxComponentLineOffsets   = 1 << 20
+	maxCachedComponentRules   = 32
+	maxCachedComponentMatches = 256
+)
+
+type componentPass struct {
+	raw      string
+	segments []*codec.EncodedSegment
+}
+
+type componentFile struct {
+	passes       []componentPass
+	decodedBytes int
+	raw          string
+	attrs        map[string]string
+	mu           sync.Mutex
+	lines        []int
+	matches      map[int][]ruleMatch
+}
+
+func (c *componentCache) file(f sources.Fragment) *componentFile {
+	// Standalone span calls must always search against their own remaining budget.
+	if c == nil || len(f.ComponentContext) > maxComponentFileBytes || f.Attr(sources.AttrPath) == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, file := range c.files {
+		if file != nil && maps.Equal(file.attrs, f.Attributes) && file.raw == f.ComponentContext {
+			return file
+		}
+	}
+	file := &componentFile{raw: f.ComponentContext, attrs: f.Attributes, matches: make(map[int][]ruleMatch)}
+	c.files[c.next] = file
+	c.next = (c.next + 1) % len(c.files)
+	return file
+}
+
+// collectComponentMatches runs each component rule of r. When the fragment
+// carries ComponentContext (for example, the full post-change blob of a Git
+// diff hunk), components are resolved against that wider text (including its
+// own decode passes up to s.maxDecodeDepth) while primary matching remains
+// scoped to fragment.Raw.
+func (s *Scanner) collectComponentMatches(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, state *detectionState) ([][]ruleMatch, string, []int, int, int, error) {
+	allComponentFindings := make([][]ruleMatch, len(r.components))
+	if fragment.ComponentContext == "" {
+		componentState := detectionState{component: true, values: state.values, lineOffsets: state.lineOffsets}
+		for i, component := range r.components {
+			rule := &s.rulesBySpecificity[component.ruleIndex]
+			var err error
+			allComponentFindings[i], err = s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, nil, &componentState)
+			if err != nil {
+				return nil, "", nil, 0, 0, err
+			}
+		}
+		return allComponentFindings, fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, nil
+	}
+
+	compFragment := sources.Fragment{
+		Raw:        fragment.ComponentContext,
+		StartLine:  1,
+		Attributes: fragment.Attributes,
+	}
+	// Share the regex budget, but only emit accepted, hunk-local captures.
+	compState := detectionState{component: true, values: state.values}
+	// Coordinate concurrent hunks of one file; never hold the cache lock
+	// during detection. Returned matches are read-only through assembly.
+	file := state.cache.file(fragment)
+	if file != nil {
+		file.mu.Lock()
+		defer file.mu.Unlock()
+		compState.lineOffsets = file.lines
+		missing := false
+		for i, component := range r.components {
+			found, ok := file.matches[component.ruleIndex]
+			allComponentFindings[i] = found
+			missing = missing || !ok
+		}
+		if !missing {
+			return allComponentFindings, compFragment.Raw, file.lines, 1, 0, nil
+		}
+	}
+	cacheable := file != nil
+	compRaw := compFragment.Raw
+	var compEncoded []*codec.EncodedSegment
+	for depth := 0; ; depth++ {
+		for i, component := range r.components {
+			if file != nil {
+				if _, ok := file.matches[component.ruleIndex]; ok {
+					continue
+				}
+			}
+			rule := &s.rulesBySpecificity[component.ruleIndex]
+			found, err := s.detectFragmentWithRuleTimed(ruleTimings, compFragment, compRaw, rule, compEncoded, nil, &compState)
+			if err != nil {
+				return nil, "", nil, 0, 0, err
+			}
+			if depth == 0 {
+				allComponentFindings[i] = found
+			} else {
+				for _, m := range found {
+					if m.decoded {
+						m.value.Start, m.value.End = codec.OriginalRange(compEncoded, m.value.Start, m.value.End)
+						allComponentFindings[i] = append(allComponentFindings[i], m)
+					}
+				}
+			}
+		}
+		if depth >= s.maxDecodeDepth {
+			break
+		}
+		if file != nil && depth < len(file.passes) {
+			pass := file.passes[depth]
+			compRaw, compEncoded = pass.raw, pass.segments
+		} else {
+			compRaw, compEncoded, _ = codec.DecodeInto(compRaw, compEncoded, nil)
+			if cacheable {
+				// Cached matches can also keep the decoded text alive. Don't
+				// store results if we cannot retain this pass within budget.
+				if len(compEncoded) == 0 {
+					compRaw = ""
+				}
+				cost := len(compRaw) + 128*len(compEncoded)
+				if cost > maxComponentFileBytes-file.decodedBytes {
+					cacheable = false
+				} else {
+					file.decodedBytes += cost
+					file.passes = append(file.passes, componentPass{compRaw, compEncoded})
+				}
+			}
+		}
+		if len(compEncoded) == 0 {
+			break
+		}
+	}
+	proxLineOffsets := compState.lineOffsets
+	if proxLineOffsets == nil {
+		for _, found := range allComponentFindings {
+			if len(found) > 0 {
+				proxLineOffsets = appendLineOffsets(nil, compFragment.Raw)
+				break
+			}
+		}
+	}
+	if cacheable && cap(proxLineOffsets) <= maxComponentLineOffsets {
+		file.lines = proxLineOffsets
+		for i, component := range r.components {
+			if len(file.matches) < maxCachedComponentRules && cap(allComponentFindings[i]) <= maxCachedComponentMatches {
+				file.matches[component.ruleIndex] = allComponentFindings[i]
+			}
+		}
+	}
+	return allComponentFindings, compFragment.Raw, proxLineOffsets, 1, 0, nil
+}
+
+// componentOffset locates Raw in the original file, not a decoded pass.
+// A mismatched context can still establish proximity but cannot supply spans.
+func componentOffset(f sources.Fragment, lines []int) int {
+	if f.StartLine < 1 || f.StartLine > len(lines) || f.StartColumnOffset < 0 {
+		return -1
+	}
+	start := lines[f.StartLine-1]
+	end := len(f.ComponentContext)
+	if f.StartLine < len(lines) {
+		end = lines[f.StartLine] - 1
+	}
+	if f.StartColumnOffset > end-start {
+		return -1
+	}
+	start += f.StartColumnOffset
+	if !strings.HasPrefix(f.ComponentContext[start:], f.Raw) {
+		return -1
+	}
+	return start
+}
+
 // processComponents attaches nearby component matches and enforces required components.
 func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, primaryFindings []ruleMatch, state *detectionState) ([]ruleMatch, error) {
 	if len(primaryFindings) == 0 {
 		return primaryFindings, nil
 	}
 
-	allComponentFindings := make([][]ruleMatch, len(r.components))
-	componentState := detectionState{component: true, values: state.values, lineOffsets: state.lineOffsets}
-	for i, component := range r.components {
-		rule := &s.rulesBySpecificity[component.ruleIndex]
-		var err error
-		allComponentFindings[i], err = s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, nil, &componentState)
-		if err != nil {
-			return nil, err
-		}
+	allComponentFindings, proxRaw, proxLineOffsets, proxStartLine, proxColOffset, err := s.collectComponentMatches(ruleTimings, fragment, currentRaw, r, encodedSegments, state)
+	if err != nil {
+		return nil, err
 	}
 
 	if state.values != nil {
+		offset := 0
+		if fragment.ComponentContext != "" {
+			offset = componentOffset(fragment, proxLineOffsets)
+		}
+		emitComponent := func(found ruleMatch) {
+			if fragment.ComponentContext == "" {
+				state.values.add(found.value)
+				return
+			}
+			if offset < 0 {
+				return
+			}
+			span := Span{found.value.Start - offset, found.value.End - offset}
+			if span.Start < 0 || span.End > len(fragment.Raw) || span.Start >= span.End {
+				return
+			}
+			if !found.decoded && len(encodedSegments) == 0 {
+				state.values.add(span)
+				return
+			}
+			// These offsets already refer to the original bytes, not the
+			// primary's decode pass. Don't remap them in finishPass.
+			sv := SpanValue{Span: span}
+			if state.values.withValues {
+				sv.Value = strings.Clone(found.Match.Value)
+			}
+			state.originalComponents = append(state.originalComponents, sv)
+		}
 		wideHasNew := false
-		if len(encodedSegments) > 0 {
+		if len(encodedSegments) > 0 && fragment.ComponentContext == "" {
 			for i, component := range r.components {
 				if component.window.IsZero() {
 					for _, found := range allComponentFindings[i] {
@@ -1585,7 +1822,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				}
 				matched := false
 				for j, found := range comps {
-					if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primary.Finding, found.Finding, component.window) {
+					if withinProximity(proxRaw, proxLineOffsets, proxStartLine, proxColOffset, primary.Finding, found.Finding, component.window) {
 						matched = true
 						if found.decoded {
 							hasNew = true
@@ -1607,7 +1844,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				if component.window.IsZero() && !emittedAll[i] {
 					emittedAll[i] = true
 					for _, found := range allComponentFindings[i] {
-						state.values.add(found.value)
+						emitComponent(found)
 					}
 				}
 			}
@@ -1617,7 +1854,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 				}
 				if !emitted[ref.comp][ref.idx] {
 					emitted[ref.comp][ref.idx] = true
-					state.values.add(allComponentFindings[ref.comp][ref.idx].value)
+					emitComponent(allComponentFindings[ref.comp][ref.idx])
 				}
 			}
 		}
@@ -1634,7 +1871,7 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 			before := len(componentFindings)
 			ignoredMatch := false
 			for _, found := range allComponentFindings[i] {
-				if withinProximity(fragment.Raw, state.lineOffsets, fragment.StartLine, fragment.StartColumnOffset, primaryFinding.Finding, found.Finding, component.window) {
+				if withinProximity(proxRaw, proxLineOffsets, proxStartLine, proxColOffset, primaryFinding.Finding, found.Finding, component.window) {
 					hash := s.valueFingerprint(found.Match.Value)
 					if _, ignored := s.ignoredFingerprints[hash]; ignored {
 						ignoredMatch = true

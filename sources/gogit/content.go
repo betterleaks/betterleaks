@@ -15,7 +15,7 @@ import (
 )
 
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
-	emit := func(raw string, line int) error {
+	emit := func(raw string, line int, componentContext string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -23,7 +23,10 @@ func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]
 			attrs = maps.Clone(attrs)
 			cloneAttrs = false
 		}
-		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
+		return yield(sources.Fragment{
+			Raw: raw, StartLine: line, StartColumnOffset: 0,
+			ComponentContext: componentContext, Attributes: attrs,
+		}, nil)
 	}
 	binary, err := w.additions(ctx, c.From, c.To, emit)
 	if err != nil || binary == "" {
@@ -43,9 +46,15 @@ func (w *worker) mergeEdit(ctx context.Context, to gitobj.ChangeEntry, from []gi
 		}
 	}
 	var edits []textAddition
+	var componentContext string
 	for i, parent := range from {
 		var added []textAddition
-		binary, err := w.additions(ctx, parent, to, func(raw string, line int) error {
+		binary, err := w.additions(ctx, parent, to, func(raw string, line int, file string) error {
+			// All parents compare against the same destination. A whole-file
+			// addition in one comparison must not clear another's context.
+			if file != "" {
+				componentContext = file
+			}
 			added = append(added, textAddition{raw, line})
 			return nil
 		})
@@ -69,7 +78,10 @@ func (w *worker) mergeEdit(ctx context.Context, to gitobj.ChangeEntry, from []gi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := yield(sources.Fragment{Raw: e.raw, StartLine: e.line, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
+		if err := yield(sources.Fragment{
+			Raw: e.raw, StartLine: e.line, StartColumnOffset: 0,
+			ComponentContext: componentContext, Attributes: attrs,
+		}, nil); err != nil {
 			return err
 		}
 	}
@@ -133,7 +145,7 @@ func sameKind(a, b gitobj.TreeEntry) bool {
 
 // additions emits the lines that to adds to from, in order. For a binary file
 // it emits nothing and returns the content, which may be an archive.
-func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emit func(string, int) error) (string, error) {
+func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emit func(string, int, string) error) (string, error) {
 	added := from.Name == ""
 	kindChanged := !added && !sameKind(from.TreeEntry, to.TreeEntry)
 	if !added && sameContent(from.TreeEntry, to.TreeEntry) {
@@ -142,12 +154,12 @@ func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emi
 	cacheable := !added && !kindChanged && from.TreeEntry.Mode != filemode.Submodule && to.TreeEntry.Mode != filemode.Submodule
 	key := patchKey{from.TreeEntry.Hash, to.TreeEntry.Hash}
 	if cacheable {
-		if additions, ok := w.patches.get(key); ok {
+		if additions, patchCtx, ok := w.patches.get(key); ok {
 			for _, a := range additions {
 				if err := ctx.Err(); err != nil {
 					return "", err
 				}
-				if err := emit(a.raw, a.line); err != nil {
+				if err := emit(a.raw, a.line, patchCtx); err != nil {
 					return "", err
 				}
 			}
@@ -162,7 +174,7 @@ func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emi
 		return dst, nil
 	}
 	if added || kindChanged {
-		return "", emit(dst, 1)
+		return "", emit(dst, 1, "")
 	}
 	src, binary, err := w.content(ctx, from, false)
 	if err != nil {
@@ -170,15 +182,22 @@ func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emi
 	}
 	if binary {
 		// Nothing in a binary predecessor matches a text line.
-		return "", emit(dst, 1)
+		return "", emit(dst, 1, "")
+	}
+	emitDiff := func(raw string, line int) error {
+		compCtx := ""
+		if line != 1 || len(raw) != len(dst) {
+			compCtx = dst
+		}
+		return emit(raw, line, compCtx)
 	}
 	if !cacheable {
-		return "", w.differ.additions(ctx, src, dst, emit)
+		return "", w.differ.additions(ctx, src, dst, emitDiff)
 	}
 	var additions []textAddition
 	size := patchOverhead
 	err = w.differ.additions(ctx, src, dst, func(raw string, line int) error {
-		if err := emit(raw, line); err != nil {
+		if err := emitDiff(raw, line); err != nil {
 			return err
 		}
 		if size <= maxCachedPatch {
@@ -192,7 +211,11 @@ func (w *worker) additions(ctx context.Context, from, to gitobj.ChangeEntry, emi
 		return nil
 	})
 	if err == nil && size <= maxCachedPatch {
-		w.patches.put(key, additions)
+		patchCtx := ""
+		if len(additions) > 0 && (len(additions) > 1 || additions[0].line != 1 || len(additions[0].raw) != len(dst)) {
+			patchCtx = dst
+		}
+		w.patches.put(key, additions, patchCtx)
 	}
 	return "", err
 }

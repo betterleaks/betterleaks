@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/ruletiming"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/stretchr/testify/assert"
@@ -264,4 +265,224 @@ func TestMixedPlaintextAndEncodedComponents(t *testing.T) {
 	require.Len(t, kwFindings, 1)
 	require.Len(t, kwFindings[0].ComponentSets, 1)
 	assert.Equal(t, "99", kwFindings[0].ComponentSets[0].Components[0].Match.Value)
+}
+
+func TestComponentContextSpans(t *testing.T) {
+	encoded := base64.StdEncoding.EncodeToString([]byte("payload part=34"))
+	key := base64.StdEncoding.EncodeToString([]byte("payload key=12"))
+	for _, tc := range []struct {
+		name, raw, within string
+		primary, part     Span
+	}{
+		{"plain", "key=12 part=34", "", Span{4, 6}, Span{12, 14}},
+		{"window", "key=12\npart=34", "2L", Span{4, 6}, Span{12, 14}},
+		{"decoded component", "key=12 " + encoded, "", Span{4, 6}, Span{7, 7 + len(encoded)}},
+		{"decoded primary", key + " part=34", "2L", Span{0, len(key)}, Span{len(key) + 6, len(key) + 8}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Rules: []config.Rule{
+				{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part", Within: tc.within}}},
+				{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+			}}
+			s := mustNew(t, cfg, WithMaxDecodeDepth(1))
+			frag := sources.Fragment{Raw: tc.raw, StartLine: 2, StartColumnOffset: 3, ComponentContext: "part=11\nπ " + tc.raw + " part=56\n"}
+			spans, err := s.ScanSpans(t.Context(), frag)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []Span{tc.primary, tc.part}, spans)
+			values, err := s.ScanSpanValues(t.Context(), frag)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []SpanValue{{tc.primary, "12"}, {tc.part, "34"}}, values)
+		})
+	}
+}
+
+func TestComponentContextMatchBudget(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	frag := sources.Fragment{Raw: "key=12", StartLine: 2, ComponentContext: "part=11\nkey=12\npart=34"}
+	s := mustNew(t, cfg, WithMaxSpanMatches(2))
+	_, err := s.ScanSpans(t.Context(), frag)
+	assert.ErrorIs(t, err, ErrSpanMatchLimit)
+	_, err = s.ScanSpanValues(t.Context(), frag)
+	assert.ErrorIs(t, err, ErrSpanMatchLimit)
+	values, err := mustNew(t, cfg, WithMaxSpanMatches(3)).ScanSpanValues(t.Context(), frag)
+	require.NoError(t, err)
+	require.Equal(t, []SpanValue{{Span{4, 6}, "12"}}, values)
+}
+
+func TestComponentContextReuse(t *testing.T) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(?P<num>\d+)`, Path: `\.txt$`, FilterExpr: `attributes["group"] == "skip"`, SkipReport: true},
+	}}
+	s := mustNew(t, cfg, WithMaxDecodeDepth(1), WithWorkers(4))
+	full := base64.StdEncoding.EncodeToString([]byte("payload part=34")) + "\nkey=12\ngap\nkey=56\n"
+	first := sources.Fragment{Raw: "key=12\n", StartLine: 2, ComponentContext: full, Attributes: map[string]string{sources.AttrPath: "a.txt"}}
+	second := first
+	second.Raw, second.StartLine = "key=56\n", 4
+	other := first
+	other.Attributes = map[string]string{sources.AttrPath: "b.log"}
+	filtered := first
+	filtered.Attributes = map[string]string{sources.AttrPath: "a.txt", "group": "skip"}
+	changed := first
+	changed.ComponentContext = "part=78\nkey=12\n"
+	timings := ruletiming.NewCollector()
+	var got []string
+	_, err := s.Scan(ruletiming.WithCollector(t.Context(), timings), fragmentSource{fragments: []sources.Fragment{first, other, second, changed, filtered}}, func(f report.Finding) error {
+		c := f.ComponentSets[0].Components[0]
+		got = append(got, f.Match.Value+":"+c.Match.Captures["num"])
+		c.Match.Captures["num"] = "changed"
+		return nil
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"12:34", "56:34", "12:78"}, got)
+	var hits uint64
+	for _, timing := range timings.Snapshot() {
+		if timing.RuleID == "part" {
+			hits = timing.Hits
+		}
+	}
+	// Two passes per distinct attribute set, plus one for the changed plaintext file.
+	require.Equal(t, uint64(7), hits)
+}
+
+func BenchmarkComponentContextHunks(b *testing.B) {
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+		{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+	}}
+	s, err := New(cfg, WithMaxDecodeDepth(1), WithWorkers(4))
+	require.NoError(b, err)
+	full := base64.StdEncoding.EncodeToString([]byte("payload part=34")) + "\n" + strings.Repeat("key=12\ngap\n", 32) + strings.Repeat("word ", 52428)
+	var src fragmentSource
+	for i := range 32 {
+		src.fragments = append(src.fragments, sources.Fragment{Raw: "key=12\n", StartLine: 2 + 2*i, ComponentContext: full, Attributes: map[string]string{sources.AttrPath: "a.txt"}})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		count := 0
+		_, err := s.Scan(b.Context(), src, func(f report.Finding) error {
+			if f.ComponentSets[0].Components[0].Match.Value == "34" {
+				count++
+			}
+			return nil
+		})
+		if err != nil || count != 32 {
+			b.Fatalf("got %d, err %v", count, err)
+		}
+	}
+}
+
+func TestComponentContextResolution(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	t.Run("unbounded and line-windowed components resolved from ComponentContext", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "unbounded", Regex: `tok=(\d+)`, Components: []config.Component{{RuleID: "host"}}},
+			{ID: "nearby", Regex: `near=(\d+)`, Components: []config.Component{{RuleID: "host", Within: "3L"}}},
+			{ID: "cols", Regex: `col=(\d+)`, Components: []config.Component{{RuleID: "host", Within: "20C"}}},
+			{ID: "host", Regex: `host=([a-z0-9.]+)`, SkipReport: true},
+		}}
+		scanner := mustNew(t, cfg)
+
+		// Primary secret on line 6; host on line 1 (5 lines away) and old primary on line 2.
+		full := "host=example.test\ntok=9999\nfiller3\nfiller4\nfiller5\ntok=1234\n"
+		findings := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              "tok=1234\n",
+			StartLine:        6,
+			ComponentContext: full,
+		})
+		// Only the primary inside Raw (line 6) is reported — never tok=9999 from ComponentContext.
+		require.Len(t, findings, 1)
+		assert.Equal(t, "1234", findings[0].Match.Value)
+		assert.Equal(t, 6, findings[0].Location.StartLine)
+		require.Len(t, findings[0].ComponentSets, 1)
+		require.Len(t, findings[0].ComponentSets[0].Components, 1)
+		assert.Equal(t, "example.test", findings[0].ComponentSets[0].Components[0].Match.Value)
+		assert.Equal(t, 1, findings[0].ComponentSets[0].Components[0].Location.StartLine)
+
+		// Line-windowed component: 2 lines away (within 3L) matches, 5 lines away does not.
+		nearFull := "host=example.test\nfiller2\nnear=11\nfiller4\nfiller5\nnear=22\n"
+		nearOK := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              "near=11\n",
+			StartLine:        3,
+			ComponentContext: nearFull,
+		})
+		require.Len(t, nearOK, 1)
+		assert.Equal(t, "11", nearOK[0].Match.Value)
+
+		nearFar := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              "near=22\n",
+			StartLine:        6,
+			ComponentContext: nearFull,
+		})
+		assert.Empty(t, nearFar)
+
+		// Column-windowed (ModeCols) component across line boundary uses ComponentContext offsets.
+		colFull := "host=a.io\ncol=55\n"
+		colOK := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              "col=55\n",
+			StartLine:        2,
+			ComponentContext: colFull,
+		})
+		require.Len(t, colOK, 1)
+		assert.Equal(t, "55", colOK[0].Match.Value)
+	})
+
+	t.Run("encoded components and encoded primaries with ComponentContext", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+			{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+		}}
+		scanner := mustNew(t, cfg, WithMaxDecodeDepth(2))
+
+		// Plaintext primary in hunk, encoded component in earlier unchanged line.
+		encPart := b64("payload part=34")
+		unrelated := b64("unrelated stuff")
+		full1 := encPart + "\nfiller\nkey=12\n" + unrelated + "\n"
+		f1 := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              "key=12\n" + unrelated + "\n",
+			StartLine:        3,
+			ComponentContext: full1,
+		})
+		require.Len(t, f1, 1)
+		assert.Equal(t, "12", f1[0].Match.Value)
+		require.Len(t, f1[0].ComponentSets, 1)
+		assert.Equal(t, "34", f1[0].ComponentSets[0].Components[0].Match.Value)
+		assert.Equal(t, 1, f1[0].ComponentSets[0].Components[0].DecodeDepth)
+
+		// Encoded primary in hunk, plaintext component in earlier unchanged line.
+		encKey := b64("payload key=77")
+		full2 := "part=88\nfiller\n" + encKey + "\n"
+		f2 := scanner.detectFragment(t.Context(), sources.Fragment{
+			Raw:              encKey + "\n",
+			StartLine:        3,
+			ComponentContext: full2,
+		})
+		require.Len(t, f2, 1)
+		assert.Equal(t, "77", f2[0].Match.Value)
+		assert.Equal(t, 1, f2[0].DecodeDepth)
+		require.Len(t, f2[0].ComponentSets, 1)
+		assert.Equal(t, "88", f2[0].ComponentSets[0].Components[0].Match.Value)
+	})
+
+	t.Run("ScanSpans stays within Raw bounds when ComponentContext is set", func(t *testing.T) {
+		cfg := &config.Config{Rules: []config.Rule{
+			{ID: "primary", Regex: `key=(\d+)`, Components: []config.Component{{RuleID: "part"}}},
+			{ID: "part", Regex: `part=(\d+)`, SkipReport: true},
+		}}
+		scanner := mustNew(t, cfg)
+		frag := sources.Fragment{
+			Raw:              "key=12\n",
+			StartLine:        4,
+			ComponentContext: "part=99\nline2\nline3\nkey=12\n",
+		}
+		spans, err := scanner.ScanSpanValues(t.Context(), frag)
+		require.NoError(t, err)
+		require.Len(t, spans, 1)
+		assert.Equal(t, "12", spans[0].Value)
+		assert.LessOrEqual(t, spans[0].End, len(frag.Raw))
+	})
 }

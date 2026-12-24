@@ -397,6 +397,7 @@ func TestMergeEdits(t *testing.T) {
 	}{
 		{"clean", files{"f": "f\n"}, []files{{"f": "ours\n"}, {"f": "f\n", "sub/s": "side\n"}}, files{"f": "ours\n", "sub/s": "side\n"}, nil},
 		{"added file", files{"f": "f\n"}, []files{{"f": "ours\n"}, {"f": "f\n", "sub/s": "side\n"}}, files{"f": "ours\n", "sub/s": "side\n", "sub/new": "new\n"}, []string{"sub/new:1:new\n"}},
+		{"partial then whole", nil, []files{{"f": lines}, {}}, files{"f": lines + "new\n"}, []string{"f:10:new\n"}},
 		{"conflict resolution", files{"f": "a\nb\nc\n"}, []files{{"f": "a\nours\nc\n"}, {"f": "a\ntheirs\nc\n"}}, files{"f": "a\nours\ntheirs\nresolved\nc\nend\n"}, []string{"f:4:resolved\n", "f:6:end\n"}},
 		{"both sides changed", files{"f": lines}, []files{{"f": "ours\n" + lines}, {"f": lines + "theirs\n"}}, files{"f": "ours\n" + lines + "theirs\n"}, nil},
 		{"unterminated line", files{"f": "a\n"}, []files{{"f": "a"}, {"f": "a\nb"}}, files{"f": "a\nb\nc"}, []string{"f:2:b\nc"}},
@@ -444,6 +445,9 @@ func TestMergeEdits(t *testing.T) {
 			merge := gitFixture(t, repo, "rev-parse", "merge")
 			for _, f := range collect(t, &Source{RepoPath: repo, Commits: []string{merge}, Include: []string{"merge-edits"}, MaxArchiveDepth: 1}) {
 				require.Equal(t, merge, f.Attr(sources.AttrGitSHA))
+				if text, ok := tc.merge[f.Attr(sources.AttrPath)]; ok && text != f.Raw {
+					require.Equal(t, text, f.ComponentContext)
+				}
 				got = append(got, fmt.Sprintf("%s:%d:%s", f.Attr(sources.AttrPath), f.StartLine, f.Raw))
 			}
 			require.Equal(t, tc.want, got)
