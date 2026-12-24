@@ -8,8 +8,8 @@ Run `betterleaks <command> --help` for the full set of flags.
 ## Provider modes and v1 flag migration
 
 Scan commands detect secrets without credential validation or analysis by default.
-`-v` / `--validate` enables credential validation. `-a` / `--analyze` enables
-identity and permissions analysis and implies validation.
+`--validate` (alias `--validation`) enables credential validation.
+`-a` / `--analyze` enables identity and permissions analysis and implies validation.
 Fetching a remote source can still use the network in any mode.
 `--status` filters results after validation or analysis. It requires one of
 those modes and accepts a comma-separated list of `valid`, `invalid`, `revoked`,
@@ -17,8 +17,9 @@ those modes and accepts a comma-separated list of `valid`, `invalid`, `revoked`,
 without a validation status.
 
 **Upgrading from v1?** Remove `-v` from scripts that used it for verbose output.
-In v2, findings print by default and `-v` can send detected credentials to
-provider APIs. Use `-V` / `--version` to print the version.
+Findings now print by default. In v2.0.x, `-v` enables validation and can send
+detected credentials to provider APIs. Since v2.1.0, `-v` is rejected.
+Use `-V` / `--version` to print the version.
 `--offline`, `--no-analysis`, and `--no-validation` are no longer accepted.
 
 `BETTERLEAKS_VALIDATE` and `BETTERLEAKS_ANALYZE` accept `true` or `false` and
@@ -39,7 +40,7 @@ Update v1 scripts to use the following flags.
 
 | Old flag | v2 flag |
 | :--- | :--- |
-| `--validation` | `--validate` |
+| `--validation` | `--validate` (`--validation` also works since v2.1.0) |
 | `--validation-status` | `--status` |
 | `--validation-workers` | `--provider-workers` |
 | `--validation-debug` | `--provider-debug` |
