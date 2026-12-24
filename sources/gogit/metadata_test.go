@@ -525,3 +525,23 @@ func TestRemoteMetadataRepositoryLayouts(t *testing.T) {
 		})
 	}
 }
+
+func TestBitbucketSSHRemoteNormalization(t *testing.T) {
+	repo := t.TempDir()
+	gitFixture(t, repo, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "file.txt"), []byte("TOKEN_ROOT\n"), 0600))
+	gitFixture(t, repo, "add", ".")
+	gitFixture(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "root")
+	// Set SSH remote that should be normalized to HTTPS
+	gitFixture(t, repo, "remote", "add", "origin", "git@ssh.bitbucket.org:org/repo.git")
+	t.Setenv("PATH", t.TempDir())
+
+	s := &Source{RepoPath: repo, Include: []string{sources.GitResourceTypeCommitMessages}}
+	fragments := collect(t, s)
+	require.Len(t, fragments, 2)
+	for _, f := range fragments {
+		// Verify ssh.bitbucket.org is normalized to bitbucket.org
+		require.Equal(t, "https://bitbucket.org/org/repo", f.Attr(sources.AttrGitRemoteURL))
+		require.Equal(t, "bitbucket", f.Attr(sources.AttrGitPlatform))
+	}
+}
