@@ -111,7 +111,11 @@ func (s *Source) noteVersion(ctx context.Context, r *repository, store *objectSt
 			s.skip(ctx, err, "note %s", id)
 			continue
 		}
-		if err := yield(sources.Fragment{Raw: obj.raw, StartLine: 1, Attributes: attrs}, nil); err != nil {
+		raw, _, err := decodeText(ctx, obj.raw)
+		if err != nil {
+			return err
+		}
+		if err := yield(sources.Fragment{Raw: raw, StartLine: 1, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
 			return err
 		}
 	}

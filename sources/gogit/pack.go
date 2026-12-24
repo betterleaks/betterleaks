@@ -16,6 +16,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/internal/gitpack"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/klauspost/compress/zlib"
 )
@@ -585,6 +586,9 @@ func (p *packInflater) readBody(ctx context.Context, size int, prefix []byte) (s
 
 func (p binarySkipPolicy) skipBinary(prefix []byte) bool {
 	if bytes.IndexByte(prefix, 0) < 0 {
+		return false
+	}
+	if enc, _ := blutf16.Detect(prefix); enc != blutf16.None {
 		return false
 	}
 	return !p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix)))

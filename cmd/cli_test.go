@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	stdutf16 "unicode/utf16"
 
 	"github.com/alecthomas/kong"
 	configpkg "github.com/betterleaks/betterleaks/v2/config"
@@ -1269,4 +1271,86 @@ func TestGitMisnamedArchiveKeepsScanComplete(t *testing.T) {
 		paths = append(paths, f.Location.Path)
 	}
 	require.ElementsMatch(t, []string{"bundle.gz!sample.txt", "other.txt"}, paths)
+}
+
+func TestUTF16DetectionAcrossGitFSAndStdin(t *testing.T) {
+	encodeLE := func(s string, bom bool) []byte {
+		var out []byte
+		if bom {
+			out = append(out, 0xFF, 0xFE)
+		}
+		for _, u := range stdutf16.Encode([]rune(s)) {
+			out = binary.LittleEndian.AppendUint16(out, u)
+		}
+		return out
+	}
+
+	const token = "TOKEN_UTF16_REPRO_987654"
+	const line = "$token = \"" + token + "\"\r\n"
+
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q", "-b", "main")
+	bomFile := filepath.Join(repo, "bom.ps1")
+	noBomFile := filepath.Join(repo, "nobom.ps1")
+	utf8File := filepath.Join(repo, "utf8.ps1")
+	require.NoError(t, os.WriteFile(bomFile, encodeLE(line, true), 0o600))
+	require.NoError(t, os.WriteFile(noBomFile, encodeLE(line, false), 0o600))
+	require.NoError(t, os.WriteFile(utf8File, []byte(line), 0o600))
+	gitCmdT(t, repo, "add", "bom.ps1", "nobom.ps1")
+	gitCmdT(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "add utf16 scripts")
+
+	configPath := writeTestConfig(t, "[[rules]]\nid='token'\nregex='TOKEN_[A-Z0-9_]+'\nkeywords=['token_']\n")
+
+	// Reference fingerprint from UTF-8 fs scan.
+	rootUTF8, outUTF8 := newTestCLI(t)
+	rootUTF8.SetArgs([]string{"fs", utf8File, "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, rootUTF8.Execute())
+	_, refFindings := decodeScanJSON(t, outUTF8.Bytes())
+	require.Len(t, refFindings, 1)
+	wantFingerprint := refFindings[0].Match.Fingerprint
+
+	// fs scan on BOM and BOM-less UTF-16LE files.
+	for _, path := range []string{bomFile, noBomFile} {
+		root, stdout := newTestCLI(t)
+		root.SetArgs([]string{"fs", path, "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Equal(t, report.ScanStateComplete, metadata.State)
+		require.Len(t, findings, 1, path)
+		require.Equal(t, token, findings[0].Match.Value)
+		require.Equal(t, wantFingerprint, findings[0].Match.Fingerprint)
+		require.Equal(t, 1, findings[0].Location.StartLine)
+		require.NotContains(t, findings[0].Match.Line, "\x00")
+	}
+
+	// git history scan.
+	rootGit, outGit := newTestCLI(t)
+	rootGit.SetArgs([]string{"git", repo, "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, rootGit.Execute())
+	gitMeta, gitFindings := decodeScanJSON(t, outGit.Bytes())
+	require.Equal(t, report.ScanStateComplete, gitMeta.State)
+	require.Len(t, gitFindings, 2)
+	for _, f := range gitFindings {
+		require.Equal(t, token, f.Match.Value)
+		require.Equal(t, wantFingerprint, f.Match.Fingerprint)
+	}
+
+	// git --include=objects --exclude=history scan.
+	rootObj, outObj := newTestCLI(t)
+	rootObj.SetArgs([]string{"git", repo, "--include=objects", "--exclude=history", "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, rootObj.Execute())
+	objMeta, objFindings := decodeScanJSON(t, outObj.Bytes())
+	require.Equal(t, report.ScanStateComplete, objMeta.State)
+	require.Len(t, objFindings, 2)
+
+	// stdin scan on UTF-16LE input.
+	rootStdin, outStdin := newTestCLI(t)
+	rootStdin.SetIn(bytes.NewReader(encodeLE(line, false)))
+	rootStdin.SetArgs([]string{"stdin", "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+	require.NoError(t, rootStdin.Execute())
+	stdinMeta, stdinFindings := decodeScanJSON(t, outStdin.Bytes())
+	require.Equal(t, report.ScanStateComplete, stdinMeta.State)
+	require.Len(t, stdinFindings, 1)
+	require.Equal(t, token, stdinFindings[0].Match.Value)
+	require.Equal(t, wantFingerprint, stdinFindings[0].Match.Fingerprint)
 }

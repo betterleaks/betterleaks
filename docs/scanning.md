@@ -646,6 +646,11 @@ common image and font extensions. Binary files that pass
 the configured path exclusions are scanned for matching byte sequences; this
 does not extract rendered text from documents or images.
 
+Files that start with a UTF-16 byte-order mark are decoded to UTF-8 before
+scanning, in Git scans too. So are UTF-16 files without one, if they are mostly
+ASCII characters. Reported lines and columns refer to the decoded text. UTF-32
+is not decoded.
+
 ```sh
 # current directory
 betterleaks filesystem .
@@ -972,9 +977,10 @@ link that 404s. Findings without a link show
 ### Limits and incomplete scans
 
 Git history scans compare text lines. If a changed file contains a NUL byte
-in its first 8,000 bytes, Betterleaks checks it for a supported archive and
-skips the binary diff. Use `--include=objects` to scan the stored blobs,
-including binary content, subject to the configured limits.
+in its first 8,000 bytes and isn't [UTF-16 text](#filesystem-scanning),
+Betterleaks checks it for a supported archive and skips the binary diff. Use
+`--include=objects` to scan the stored blobs, including binary content, subject
+to the configured limits.
 
 - A blob larger than `--git-max-blob-mib` (default 64) is skipped with a
   warning. If rename detection would have to read a blob that large, that
@@ -2264,7 +2270,8 @@ for a lookup-then-delete example and the result contract.
 
 ## `stdin`
 
-Use `stdin` for generated or piped content. It reads a plain byte stream.
+Use `stdin` for generated or piped content. It reads a plain byte stream, and
+decodes UTF-16 [as in files](#filesystem-scanning).
 Unpack archives before piping them in. The command does not accept
 `--max-archive-depth` or `--max-target-megabytes`. For Git patches, use
 [`stdin --git-diff`](#caller-supplied-patches) to scan added lines and preserve

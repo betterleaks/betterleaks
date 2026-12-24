@@ -2,15 +2,20 @@ package filesystem
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
+	stdutf16 "unicode/utf16"
 
+	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
 	"github.com/klauspost/compress/gzip"
@@ -469,4 +474,182 @@ func TestFileDetectArchiveGzipIntegrity(t *testing.T) {
 			require.Equal(t, content, output.String())
 		})
 	}
+}
+
+func encodeTestUTF16(s string, littleEndian, bom bool) []byte {
+	var out []byte
+	if bom {
+		if littleEndian {
+			out = append(out, 0xFF, 0xFE)
+		} else {
+			out = append(out, 0xFE, 0xFF)
+		}
+	}
+	for _, u := range stdutf16.Encode([]rune(s)) {
+		if littleEndian {
+			out = binary.LittleEndian.AppendUint16(out, u)
+		} else {
+			out = binary.BigEndian.AppendUint16(out, u)
+		}
+	}
+	return out
+}
+
+//nolint:exhaustruct // Test fixtures specify only the fields relevant to each scenario.
+func TestFileUTF16Decoding(t *testing.T) {
+	const sample = "# 日本語 🔑\r\n$token = \"TOKEN_UTF16_TEST\"\r\n"
+
+	for _, tc := range []struct {
+		name         string
+		littleEndian bool
+		bom          bool
+	}{
+		{"utf16le_bom", true, true},
+		{"utf16le_nobom", true, false},
+		{"utf16be_bom", false, true},
+		{"utf16be_nobom", false, false},
+	} {
+		data := encodeTestUTF16(sample, tc.littleEndian, tc.bom)
+		for _, archiveDepth := range []int{0, 8} {
+			for _, owned := range []bool{false, true} {
+				t.Run(tc.name, func(t *testing.T) {
+					f := &File{
+						Content:               iotest.OneByteReader(bytes.NewReader(data)),
+						Path:                  "deploy.ps1",
+						MaxArchiveDepth:       archiveDepth,
+						BuiltinArchiveFormats: archiveDepth > 0,
+					}
+					var got strings.Builder
+					err := f.fragments(t.Context(), owned, func(frag sources.Fragment, buf *[]byte, err error) error {
+						require.NoError(t, err)
+						got.WriteString(frag.Raw)
+						chunkpool.Put(buf)
+						return nil
+					}, false, false)
+					require.NoError(t, err)
+					require.Equal(t, sample, got.String())
+				})
+			}
+		}
+	}
+
+	t.Run("multichunk_line_numbers", func(t *testing.T) {
+		const padLines = 4000
+		pad := strings.Repeat("padding line of powershell script\r\n", padLines)
+		text := pad + "$token = \"TOKEN_LATE_CHUNK\"\r\n"
+		data := encodeTestUTF16(text, true, true)
+
+		path := filepath.Join(t.TempDir(), "large.ps1")
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		f, err := os.Open(path)
+		require.NoError(t, err)
+		defer f.Close()
+
+		src := &File{Content: f, Path: path, MaxArchiveDepth: 8, BuiltinArchiveFormats: true}
+		var chunks []sources.Fragment
+		require.NoError(t, src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+			require.NoError(t, err)
+			chunks = append(chunks, frag)
+			return nil
+		}))
+		require.Greater(t, len(chunks), 1, "expected multi-chunk UTF-16 file")
+
+		var combined strings.Builder
+		var secretLine int
+		for _, c := range chunks {
+			combined.WriteString(c.Raw)
+			if idx := strings.Index(c.Raw, "TOKEN_LATE_CHUNK"); idx >= 0 {
+				secretLine = c.StartLine + strings.Count(c.Raw[:idx], "\n")
+			}
+		}
+		require.Equal(t, text, combined.String())
+		require.Equal(t, padLines+1, secretLine)
+	})
+
+	t.Run("nested_in_zip_and_gzip", func(t *testing.T) {
+		utf16Data := encodeTestUTF16(sample, true, true)
+
+		var gz bytes.Buffer
+		gw := gzip.NewWriter(&gz)
+		_, err := gw.Write(utf16Data)
+		require.NoError(t, err)
+		require.NoError(t, gw.Close())
+
+		var zp bytes.Buffer
+		zw := zip.NewWriter(&zp)
+		entry, err := zw.Create("inner.ps1")
+		require.NoError(t, err)
+		_, err = entry.Write(utf16Data)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+
+		for _, tc := range []struct {
+			name string
+			data []byte
+		}{
+			{"deploy.ps1.gz", gz.Bytes()},
+			{"bundle.zip", zp.Bytes()},
+		} {
+			src := &File{
+				Content:               bytes.NewReader(tc.data),
+				Path:                  tc.name,
+				MaxArchiveDepth:       8,
+				BuiltinArchiveFormats: true,
+			}
+			var got strings.Builder
+			require.NoError(t, src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+				require.NoError(t, err)
+				got.WriteString(frag.Raw)
+				return nil
+			}))
+			require.Equal(t, sample, got.String(), tc.name)
+		}
+	})
+
+	t.Run("preserves_mid_stream_error", func(t *testing.T) {
+		boom := errors.New("disk read error")
+		utf16Data := encodeTestUTF16(sample, true, true)
+		src := &File{
+			Content:         io.MultiReader(bytes.NewReader(utf16Data), errReader{err: boom}),
+			Path:            "broken.ps1",
+			MaxArchiveDepth: 0,
+		}
+		var got strings.Builder
+		var gotErr error
+		_ = src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+			if err != nil {
+				gotErr = err
+				return nil
+			}
+			got.WriteString(frag.Raw)
+			return nil
+		})
+		require.ErrorIs(t, gotErr, boom)
+		require.Equal(t, sample, got.String())
+	})
+
+	t.Run("appended_utf8", func(t *testing.T) {
+		const appended = "API_KEY=TOKEN_APPENDED_AS_UTF8\n"
+		data := append(encodeTestUTF16(sample, true, true), appended...)
+		src := &File{Content: bytes.NewReader(data), Path: "deploy.ps1"}
+		var got strings.Builder
+		require.NoError(t, src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+			require.NoError(t, err)
+			got.WriteString(frag.Raw)
+			return nil
+		}))
+		require.Equal(t, sample+appended, got.String())
+	})
+
+	t.Run("binary_not_transcoded", func(t *testing.T) {
+		bin := []byte{0xFF, 0xFE, 0x00, 0x00, 'a', 0, 0, 0}
+		src := &File{Content: bytes.NewReader(bin), Path: "utf32.bin", MaxArchiveDepth: 8, BuiltinArchiveFormats: true}
+		var got strings.Builder
+		require.NoError(t, src.Fragments(t.Context(), func(frag sources.Fragment, err error) error {
+			require.NoError(t, err)
+			got.WriteString(frag.Raw)
+			return nil
+		}))
+		require.Equal(t, string(bin), got.String())
+	})
 }

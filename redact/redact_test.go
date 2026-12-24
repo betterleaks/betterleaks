@@ -98,6 +98,13 @@ func TestOptionsAndGuards(t *testing.T) {
 
 	require.Error(t, r.RedactSource(t.Context(), nil, &sources.Reader{Content: strings.NewReader("x")}))
 	require.Error(t, r.RedactSource(t.Context(), io.Discard, nil))
+
+	// Streaming redaction must preserve non-matching raw bytes (including UTF-16)
+	// without silently transcoding the stream.
+	utf16Clean := []byte{0xFF, 0xFE, 'c', 0, 'l', 0, 'e', 0, 'a', 0, 'n', 0, '\n', 0}
+	var redacted strings.Builder
+	require.NoError(t, r.Redact(t.Context(), &redacted, strings.NewReader(string(utf16Clean))))
+	require.Equal(t, string(utf16Clean), redacted.String())
 }
 
 func TestDecodedCaptureSpans(t *testing.T) {
