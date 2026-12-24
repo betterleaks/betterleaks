@@ -179,13 +179,11 @@ func (f *Finding) Redact(percent uint) {
 		match.Line, match.ValueOffset = replaceMatchLine(match.Line, oldValue, match.Value, match.ValueOffset, replacer)
 		match.Context = replacer.Replace(match.Context)
 	}
-	f.Location.Path = replacer.Replace(f.Location.Path)
 	f.Attributes = redactMapValues(f.Attributes, replacer.Replace)
 	redactMatch(&f.Match)
 	for _, set := range f.ComponentSets {
 		for i := range set.Components {
 			component := &set.Components[i]
-			component.Location.Path = replacer.Replace(component.Location.Path)
 			redactMatch(&component.Match)
 		}
 	}
@@ -204,9 +202,9 @@ func (f Finding) RedactedCopy(percent uint) Finding {
 	return f
 }
 
-// RedactSourceMetadata masks shared source attributes and paths using the
-// complete set of credentials from one input. Call it before masking individual
-// findings, while the original values and component captures are still present.
+// RedactSourceMetadata masks shared source attributes using the complete set
+// of credentials from one input. Call it before masking individual findings,
+// while the original values and component captures are still present.
 func RedactSourceMetadata(findings []Finding, percent uint, extraSecrets ...string) {
 	if len(findings) == 0 {
 		return
@@ -220,13 +218,6 @@ func RedactSourceMetadata(findings []Finding, percent uint, extraSecrets ...stri
 	for i := range findings {
 		f := &findings[i]
 		f.Attributes = redactMapValues(f.Attributes, replacer.Replace)
-		f.Location.Path = replacer.Replace(f.Location.Path)
-		for _, set := range f.ComponentSets {
-			for j := range set.Components {
-				path := &set.Components[j].Location.Path
-				*path = replacer.Replace(*path)
-			}
-		}
 	}
 }
 
