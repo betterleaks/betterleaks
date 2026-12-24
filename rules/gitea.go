@@ -19,4 +19,23 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("Commit SHA near gitea (not a token)", "gitea/gitea@a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
 		rulebuilder.NoMatch("false positive 1", "Gitea commit: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"),
 	},
+	ValidateExpr: `let r = http.get("https://gitea.com/api/v1/user", {"Authorization": "token " + finding["secret"]});
+(r.status in [200]) ? {
+  "result": "valid",
+  "analysis": {
+    "id": reduce(["id"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "username": reduce(["login"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
+    "email": reduce(["email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
+  }
+} :
+(r.status in [401]) ? {"result": "invalid"} :
+validate.unknown(r)`,
+	AnalyzeExpr: `let input = validation.analysis ?? {};
+{
+  "identity": {
+    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
+    "username": type(input["username"]) == "string" ? input["username"] : "",
+    "email": type(input["email"]) == "string" ? input["email"] : ""
+  }
+}`,
 })
