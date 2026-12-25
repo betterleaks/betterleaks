@@ -253,11 +253,14 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 		}
 	}()
 
-	// CompressedArchive stops at the inner archive's EOF, which may precede
-	// the compression checksum. In strict mode own the decoder and drain it.
-	if compressed, ok := extractor.(archives.CompressedArchive); ok && s.StrictArchives {
+	// CompressedArchive hands the inner archive a plain stream, so open the
+	// compression here when that archive needs the seekable copy made below.
+	// It also stops at the inner archive's EOF, which may precede the
+	// compression checksum. In strict mode own the decoder and drain it.
+	if compressed, ok := extractor.(archives.CompressedArchive); ok && (s.StrictArchives || needsSeek(compressed.Extraction)) {
 		inner, err := compressed.Compression.OpenReader(reader)
 		if err != nil {
+			logging.OrDiscard(s.Logger).Warn("could not open compressed archive", "error", err, "path", s.FullPath())
 			s.archiveFailure(yield, err)
 			return
 		}
@@ -277,7 +280,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			}
 		}()
 		defer func() {
-			if stopped == nil && ctx.Err() == nil {
+			if s.StrictArchives && stopped == nil && ctx.Err() == nil {
 				if err := drainArchive(ctx, inner); err != nil {
 					s.archiveFailure(yield, err)
 				}
@@ -287,8 +290,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 	}
 
 	if _, isSeekReaderAt := reader.(seekReaderAt); !isSeekReaderAt {
-		switch extractor.(type) {
-		case archives.SevenZip, archives.Zip:
+		if needsSeek(extractor) {
 			tmpfile, err := os.CreateTemp("", "betterleaks-archive-")
 			if err != nil {
 				logging.OrDiscard(s.Logger).Warn("could not create archive tmp file", "error", err, "path", s.FullPath())
@@ -354,6 +356,16 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 		logging.OrDiscard(s.Logger).Warn("error reading archive", "error", err, "path", s.FullPath())
 		s.archiveFailure(yield, err)
 	}
+}
+
+// needsSeek reports whether an archive format can only be read from a seekable
+// file, not from a stream.
+func needsSeek(extractor archives.Extractor) bool {
+	switch extractor.(type) {
+	case archives.SevenZip, archives.Zip:
+		return true
+	}
+	return false
 }
 
 // decompressorFragments inspects each decoded stream for further archives or

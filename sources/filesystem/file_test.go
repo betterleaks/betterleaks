@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -78,6 +79,59 @@ func TestFileBrotliCompression(t *testing.T) {
 				}))
 				require.Equal(t, []string{content}, fragments)
 			})
+		}
+	}
+}
+
+// ZIP and 7z can only be read from a seekable file, so a compressed one has to
+// be unpacked to a temporary file first.
+func TestFileCompressedSeekableArchives(t *testing.T) {
+	scan := func(t *testing.T, path string, data []byte, strict bool) map[string]string {
+		t.Helper()
+		var s File
+		s.Path = path
+		s.Content = bytes.NewReader(data)
+		s.MaxArchiveDepth = 1
+		s.StrictArchives = strict
+		contents := map[string]string{}
+		require.NoError(t, s.Fragments(t.Context(), func(f sources.Fragment, err error) error {
+			require.NoError(t, err)
+			_, entry, _ := strings.Cut(f.Attr(sources.AttrPath), path+sources.InnerPathSeparator)
+			contents[entry] += f.Raw
+			return nil
+		}))
+		return contents
+	}
+	var (
+		bz2  archives.Bz2
+		gz   archives.Gz
+		xz   archives.Xz
+		zstd archives.Zstd
+	)
+	for _, name := range []string{"files.zip", "files.7z"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "archives", name))
+		require.NoError(t, err)
+		for _, compression := range []archives.Compression{bz2, gz, xz, zstd} {
+			var compressed bytes.Buffer
+			w, err := compression.OpenWriter(&compressed)
+			require.NoError(t, err)
+			_, err = w.Write(data)
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+			path := name + compression.Extension()
+			for _, strict := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/strict=%t", path, strict), func(t *testing.T) {
+					tmp := t.TempDir()
+					t.Setenv("TMPDIR", tmp)
+					t.Setenv("TMP", tmp) // Windows
+					want := scan(t, name, data, strict)
+					require.Contains(t, want, "files/main.go")
+					require.Equal(t, want, scan(t, path, compressed.Bytes(), strict))
+					left, err := os.ReadDir(tmp)
+					require.NoError(t, err)
+					require.Empty(t, left, "temporary files left behind")
+				})
+			}
 		}
 	}
 }
