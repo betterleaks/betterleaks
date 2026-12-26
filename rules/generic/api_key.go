@@ -159,6 +159,7 @@ let _ = setConfidence(level);
 		rulebuilder.Match("query param followed by ampersand", `curl https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6&limit=10`, "Q7mZ2xK9pL4vR8nT3wB6"),
 		rulebuilder.Match("query param followed by closing paren", `See [the export](https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6).`, "Q7mZ2xK9pL4vR8nT3wB6"),
 		rulebuilder.Match("query param followed by hash fragment", `https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6#section`, "Q7mZ2xK9pL4vR8nT3wB6"),
+		rulebuilder.Match("colon-delimited credential in prose", `(API key: Q7mZ2xK9pL4vR8nT3wB6)`, "Q7mZ2xK9pL4vR8nT3wB6"),
 		rulebuilder.NoMatch("pagination cursor query param", `https://api.acme-internal.net/v1/list?pageToken=Q7mZ2xK9pL4vR8nT3wB6&limit=10`),
 		rulebuilder.NoMatch("google docs resourcekey query param", `https://docs.google.com/document/d/123?resourcekey=Q7mZ2xK9pL4vR8nT3wB6&usp=sharing`),
 		rulebuilder.NoMatch("call argument after comma", `t.Setenv(googleAPIUseS2AEnv, tc.useS2AEnv)`),
