@@ -63,7 +63,7 @@ func genericCredential() config.Rule {
 		Confidence:  "low",
 		Description: "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
 		Regex: `(?i)(?:` + identifier + operator + `|` + xmlIdentifier + `)` + structuredValuePrefix + `(?:<!\[CDATA\[)?` +
-			`[\x60'"\s=]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
+			`[\x60'"\s=]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;)&#]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
 		Keywords: []string{
 			"access",
 			"api",
@@ -156,6 +156,12 @@ let _ = setConfidence(level);
 		rulebuilder.Match("word filter only examines value", "authtype_api_key = RFbD56TI2smTyVsGd5Xav0yu99ZAMP", "RFbD56TI2smTyVsGd5Xav0yu99ZAMP"),
 		rulebuilder.Match("key starting with C.", `api_key = "C.A1B2C3D4E5F6G7H8I9J0K1"`, "C.A1B2C3D4E5F6G7H8I9J0K1"),
 		rulebuilder.Match("key starting with C. 2", `api_key = "C.A1B2_C3D4E5F6G7H8I9J0K1"`, "C.A1B2_C3D4E5F6G7H8I9J0K1"),
+		rulebuilder.Match("query param followed by ampersand", `curl https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6&limit=10`, "Q7mZ2xK9pL4vR8nT3wB6"),
+		rulebuilder.Match("query param followed by closing paren", `See [the export](https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6).`, "Q7mZ2xK9pL4vR8nT3wB6"),
+		rulebuilder.Match("query param followed by hash fragment", `https://api.acme-internal.net/v1/export?api_key=Q7mZ2xK9pL4vR8nT3wB6#section`, "Q7mZ2xK9pL4vR8nT3wB6"),
+		rulebuilder.NoMatch("pagination cursor query param", `https://api.acme-internal.net/v1/list?pageToken=Q7mZ2xK9pL4vR8nT3wB6&limit=10`),
+		rulebuilder.NoMatch("google docs resourcekey query param", `https://docs.google.com/document/d/123?resourcekey=Q7mZ2xK9pL4vR8nT3wB6&usp=sharing`),
+		rulebuilder.NoMatch("call argument after comma", `t.Setenv(googleAPIUseS2AEnv, tc.useS2AEnv)`),
 		rulebuilder.NoMatch("Access", `"accessor":"rA1wk0Y45YCufyfq",`),
 		rulebuilder.NoMatch("false positive 1", "report_access_id: e8e4df51-2054-49b0-ab1c-516ac95c691d"),
 		rulebuilder.NoMatch("false positive 2", `accessibilityYesOptionId = "0736f5ef-7e88-499a-80cc-90c85d2a5180"`),
