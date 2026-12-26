@@ -8,10 +8,14 @@ import (
 var _ = rulebuilder.Add(genericCredentialURI())
 
 func genericCredentialURI() config.Rule {
+	// A host or port may be a template: ${{ expr }}, ${VAR}, {{ expr }}, or $VAR.
+	templatePattern := `(?:\$\{\{[^{}\r\n]+\}\}|\$\{[^{}\r\n]+\}|\{\{[^{}\r\n]+\}\}|\$[A-Za-z_][A-Za-z0-9_]*)`
+	hostPattern := `(?:\[[0-9a-f:.%]+\]|` + templatePattern + `|[a-z0-9][a-z0-9._-]{0,252})`
+	portPattern := `(?::(?:[0-9]{1,5}|` + templatePattern + `))`
 	documentationHostPattern := `(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?\.?`
 	localOrReservedHostPattern := `(?:(?:[a-z0-9_-]+\.)*example(?:\.(?:com|org|net))?|(?:[a-z0-9_-]+\.)*(?:invalid|test|localhost))\.?`
-	onlyHostListPattern := func(hostPattern string) string {
-		return `(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@` + hostPattern + `(?::[0-9]{1,5})?(?:,` + hostPattern + `(?::[0-9]{1,5})?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)`
+	onlyHostListPattern := func(host string) string {
+		return `(?i)^[a-z][a-z0-9+.-]*://[^@\s]+@` + host + portPattern + `?(?:,` + host + portPattern + `?)*(?:[/?\s'"\x60#<>{}\[\];)]|,?$)`
 	}
 	ignoredHostsPattern := onlyHostListPattern(documentationHostPattern)
 	lowConfidenceHostsPattern := onlyHostListPattern(localOrReservedHostPattern)
@@ -22,7 +26,7 @@ func genericCredentialURI() config.Rule {
 		ID:          "generic-credential-uri",
 		Confidence:  "medium",
 		Description: "Detected a password embedded in a service connection URI, which may expose direct access to the referenced service.",
-		Regex:       `(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)`,
+		Regex:       `(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@(?P<host>` + hostPattern + `)` + portPattern + `?(?:,` + hostPattern + portPattern + `?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)`,
 		ValueGroup:  4,
 		Keywords: []string{
 			"http://",
@@ -55,7 +59,7 @@ let isInstructionalPlaceholder = matchesAny(finding["secret"], [
   ` + "`(?i)^(?:[a-z0-9]+[_.-])?(?:your[_.-]?(?:password|passwd|pwd)|(?:password|passwd|pwd)[_.-]goes[_.-]?here|replace[_.-]?me|insert[_.-].*[_.-]here|placeholder)$`" + `
 ]);
 let isSyntheticExampleURI = matchesAny(finding["match"], [
-  ` + "`(?i)^[a-z][a-z0-9+.-]*://(?:foo|user(?:name)?|example(?:[_.-]?user)?):(?:bar|pass(?:word)?|passwd|pwd|example(?:[_.-]?(?:password|passwd|pwd))?)@(?:(?:example|test)\\.(?:com|org|net)|example\\.invalid)(?::[0-9]{1,5})?(?:[/\\s'\"\\x60#]|$)`" + `
+  ` + "`(?i)^[a-z][a-z0-9+.-]*://(?:foo|user(?:name)?|example(?:[_.-]?user)?):(?:bar|pass(?:word)?|passwd|pwd|example(?:[_.-]?(?:password|passwd|pwd))?)@(?:(?:example|test)\\.(?:com|org|net)|example\\.invalid)(?::(?:[0-9]{1,5}|\\$\\{\\{[^{}\\r\\n]+\\}\\}|\\$\\{[^{}\\r\\n]+\\}|\\{\\{[^{}\\r\\n]+\\}\\}|\\$[A-Za-z_][A-Za-z0-9_]*))?(?:[/\\s'\"\\x60#]|$)`" + `
 ]);
 let isSyntheticCredentialTuple = matchesAny(finding["match"], [
   ` + "`(?i)^[a-z][a-z0-9+.-]*://(?:foo|test|user(?:name)?|example(?:[_.-]?user)?)[0-9]{0,4}:(?:bar|test|pass(?:word)?|passwd|pwd|token|secret)[0-9]{0,4}[!?.]?@`" + `
@@ -226,6 +230,41 @@ isInstructionalPlaceholder
 				{Secret: "s3cr3t", Captures: map[string]string{"host": "cache.localhost", "password": "s3cr3t", "scheme": "redis", "uri": "redis://:s3cr3t@cache.localhost:6379/0"}},
 			},
 		},
+		{
+			Name:  "true positive templated port env var",
+			Input: "DATABASE_URL=postgres://app:fakePass9x2K@db.acme-internal.net:${PGPORT}/app",
+			Expect: []config.ExpectedFinding{
+				{Secret: "fakePass9x2K", Captures: map[string]string{"host": "db.acme-internal.net", "password": "fakePass9x2K", "scheme": "postgres", "uri": "postgres://app:fakePass9x2K@db.acme-internal.net:${PGPORT}/app", "username": "app"}},
+			},
+		},
+		{
+			Name:  "true positive templated host env var",
+			Input: "DATABASE_URL=postgres://app:fakePass9x2K@${DB_HOST}:5432/app",
+			Expect: []config.ExpectedFinding{
+				{Secret: "fakePass9x2K", Captures: map[string]string{"host": "${DB_HOST}", "password": "fakePass9x2K", "scheme": "postgres", "uri": "postgres://app:fakePass9x2K@${DB_HOST}:5432/app", "username": "app"}},
+			},
+		},
+		{
+			Name:  "true positive helm template host and port",
+			Input: "url: postgres://app:fakePass9x2K@{{ .Values.db.host }}:{{ .Values.db.port }}/app",
+			Expect: []config.ExpectedFinding{
+				{Secret: "fakePass9x2K", Captures: map[string]string{"host": "{{ .Values.db.host }}", "password": "fakePass9x2K", "scheme": "postgres", "uri": "postgres://app:fakePass9x2K@{{ .Values.db.host }}:{{ .Values.db.port }}/app", "username": "app"}},
+			},
+		},
+		{
+			Name:  "true positive github actions template port",
+			Input: "DATABASE_URL: postgres://app:fakePass9x2K@localhost:${{ job.services.postgres.ports[5432] }}/app",
+			Expect: []config.ExpectedFinding{
+				{Secret: "fakePass9x2K", Captures: map[string]string{"host": "localhost", "password": "fakePass9x2K", "scheme": "postgres", "uri": "postgres://app:fakePass9x2K@localhost:${{ job.services.postgres.ports[5432] }}/app", "username": "app"}},
+			},
+		},
+		{
+			Name:  "true positive bare shell var host and port",
+			Input: "DATABASE_URL=postgres://app:fakePass9x2K@$DB_HOST:$PGPORT/app",
+			Expect: []config.ExpectedFinding{
+				{Secret: "fakePass9x2K", Captures: map[string]string{"host": "$DB_HOST", "password": "fakePass9x2K", "scheme": "postgres", "uri": "postgres://app:fakePass9x2K@$DB_HOST:$PGPORT/app", "username": "app"}},
+			},
+		},
 		rulebuilder.NoMatch("false positive 1", "DATABASE_URL=postgres://alice@db.internal/app"),
 		rulebuilder.NoMatch("false positive 2", "DATABASE_URL=postgres://alice:@db.internal/app"),
 		rulebuilder.NoMatch("false positive 3", "DATABASE_URL=postgres://alice:${DB_PASSWORD}@db.internal/app"),
@@ -246,6 +285,8 @@ isInstructionalPlaceholder
 		rulebuilder.NoMatch("false positive 18", "SERVICE_URL=http://username:password@example.com,https://test:test@example.org:9200"),
 		rulebuilder.NoMatch("false positive 19", "DATABASE_URL=postgres://alice:replace_me@db.internal/app"),
 		rulebuilder.NoMatch("false positive 20", "alice:hunter2@example.com"),
+		rulebuilder.NoMatch("false positive example host with templated port", "DATABASE_URL=postgres://alice:fakePass9x2K@example.com:${PGPORT}/app"),
+		rulebuilder.NoMatch("false positive templated password and host", "DATABASE_URL=postgres://alice:${DB_PASSWORD}@${DB_HOST}:${PGPORT}/app"),
 	}
 	return r
 }
