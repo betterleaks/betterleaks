@@ -96,21 +96,44 @@ func ProviderNames(regex string) []string {
 	return providerNames[regex]
 }
 
-// Domain matches a credential passed as a URL query parameter on one of
+// URLQueryParam matches a credential passed as a URL query parameter on one of
 // domains, or a subdomain of one. Domains and params are literals. The host
 // is case-insensitive; parameter names are case-sensitive. pattern is the
 // secret and the only capture; a leading (?i) applies to the secret alone.
 // It must not match "\", "&", or ";", which end the secret. within is the
 // maximum number of characters (port, path, earlier parameters) between the
 // domain and the "?" or ampersand that introduces the parameter.
-func Domain(domains, params []string, pattern string, within int) string {
+func URLQueryParam(domains, params []string, pattern string, within int) string {
 	if hasBlank(domains) || hasBlank(params) || pattern == "" {
-		panic("rulebuilder.Domain: domains, params, and pattern must be non-empty")
+		panic("rulebuilder.URLQueryParam: domains, params, and pattern must be non-empty")
 	}
 	if within < 0 || within > 1000 { // 1000 is the regexp repeat limit
-		panic("rulebuilder.Domain: within must be between 0 and 1000")
+		panic("rulebuilder.URLQueryParam: within must be between 0 and 1000")
 	}
-	return domainRegex(domains, params, pattern, within)
+	return urlQueryParamRegex(domains, params, pattern, within)
+}
+
+// Subdomain matches a hostname under one of domains, such as
+// example.us.auth0.com for auth0.com. Domains are case-insensitive literals
+// and never match without a subdomain. The hostname is the only capture: it
+// excludes the scheme, port, and path, so expressions must add "https://"
+// themselves. Hostnames are not secrets, so set SkipReport on the rule, and
+// use FilterExpr for provider-specific limits on the subdomain.
+//
+// Known limits:
+//   - A hostname directly after a lone "\" or "%", as in
+//     DOMAIN\acme.auth0.com, does not match.
+//   - "\n", "\r", and "\t" are always read as escapes, so \nacme.auth0.com
+//     captures acme.auth0.com even if the text means a backslash and "nacme".
+//   - Other encodings are not decoded. Quoted-printable =3Dacme.auth0.com
+//     captures 3Dacme.auth0.com.
+//   - Of two bare hostnames separated by a single character other than a
+//     newline, as in a.auth0.com,b.auth0.com, only the first matches.
+func Subdomain(domains ...string) string {
+	if hasBlank(domains) {
+		panic("rulebuilder.Subdomain: domains must be non-empty")
+	}
+	return subdomainRegex(domains)
 }
 
 const (
@@ -147,20 +170,33 @@ const (
 	// trailing punctuation, or a closing bracket.
 	// Assume that secrets in query values contain no "\", "&", ";", or "%",
 	// so a single "\", "&", or "%" also covers "&amp;", "\u0026", and "%26".
-	domainSecretSuffix = `)(?:` + secretTerminator + `|[&#\\%.,/<>\]}])`
+	querySecretSuffix = `)(?:` + secretTerminator + `|[&#\\%.,/<>\]}])`
 
-	// domain boundaries. The character before the domain ends the previous
+	// query domain boundaries. The character before the domain ends the previous
 	// hostname label, so notgoogle.com and foo-google.com do not match.
 	// The host is case-insensitive.
-	domainPrefix = `(?:^|[^A-Za-z0-9-])(?i:`
+	queryDomainPrefix = `(?:^|[^A-Za-z0-9-])(?i:`
 	// The character after the domain is "?", or ":", "/", "?", "\" (a JSON
 	// escape) starting a port or path, so google.com.example.io does not match.
 	// The gap never crosses whitespace, quotes, or into the fragment.
-	domainGapPrefix = `)(?:\?|[:/?\\][^\s"'<>#]{0,`
+	queryGapPrefix = `)(?:\?|[:/?\\][^\s"'<>#]{0,`
 	// The parameter follows "?" or "&", including "&amp;" (HTML) and
 	// "\u0026" (JSON written by Go's encoding/json).
-	domainGapSuffix   = `}(?:\?|&(?:amp;)?|\\u0026))(?:`
-	domainParamSuffix = `)=(`
+	queryGapSuffix   = `}(?:\?|&(?:amp;)?|\\u0026))(?:`
+	queryParamSuffix = `)=(`
+
+	// A hostname starts at a line start or after a character that cannot
+	// belong to one, so a match is never the tail of a longer name. "\" and
+	// "%" only count as part of a whole escape, such as "\n", "\u003d", "%2F",
+	// or the double-encoded "%252F". Otherwise the rest of the escape would be
+	// read as part of the hostname.
+	hostnamePrefix = `(?i)(?:(?m:^)|\\(?:[nrt]|u[0-9a-f]{4})|%(?:25)*[0-9][0-9a-f]|[^a-z0-9_.%\\-])(`
+	// A DNS label. Underscores are not valid in RFC 1123 hostnames, but DNS
+	// allows them and some providers use them.
+	hostnameLabel = `[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?`
+	// A hostname may end with the root dot. Another label or "@" after it
+	// means that the URL points to a different host.
+	hostnameSuffix = `))\.?(?:[^a-z0-9_.@-]|(?m:$))`
 )
 
 func semiGenericRegex(identifiers []string, secretRegex string, isCaseInsensitive bool) string {
@@ -199,17 +235,26 @@ func uniqueTokenRegex(secretRegex string, isCaseInsensitive bool) string {
 	return sb.String()
 }
 
-func domainRegex(domains, params []string, secretRegex string, within int) string {
+func urlQueryParamRegex(domains, params []string, secretRegex string, within int) string {
 	var sb strings.Builder
-	sb.WriteString(domainPrefix)
+	sb.WriteString(queryDomainPrefix)
 	writeLiterals(&sb, domains)
-	sb.WriteString(domainGapPrefix)
+	sb.WriteString(queryGapPrefix)
 	sb.WriteString(strconv.Itoa(within))
-	sb.WriteString(domainGapSuffix)
+	sb.WriteString(queryGapSuffix)
 	writeLiterals(&sb, params)
-	sb.WriteString(domainParamSuffix)
+	sb.WriteString(queryParamSuffix)
 	sb.WriteString(secretRegex)
-	sb.WriteString(domainSecretSuffix)
+	sb.WriteString(querySecretSuffix)
+	return sb.String()
+}
+
+func subdomainRegex(domains []string) string {
+	var sb strings.Builder
+	sb.WriteString(hostnamePrefix)
+	sb.WriteString(`(?:` + hostnameLabel + `\.)+(?:`)
+	writeLiterals(&sb, domains)
+	sb.WriteString(hostnameSuffix)
 	return sb.String()
 }
 

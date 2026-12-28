@@ -110,7 +110,7 @@ from them.
    ```
 
    To help with maintenance, _most_ rules should be uniform, so build the regex
-   with one of three `rulebuilder` helpers:
+   with one of these `rulebuilder` helpers:
 
    - `Token(pattern)` for a credential distinctive enough to stand alone. It
      adds the standard token boundaries. Pulumi's API token has the prefix
@@ -135,6 +135,14 @@ from them.
      - `WithAssignmentAliases("CO_API_KEY")` adds a direct assignment name that
        does not contain the provider's name. It does not open a provider scope.
        Add the alias to the rule's `Keywords` so it matches on its own.
+   - `URLQueryParam(domains, params, pattern, within)` for a credential in a URL
+     query parameter on a provider's domain, such as
+     `https://api.maptiler.com/maps?key=...`.
+   - `Subdomain(domains...)` for a component rule that finds a customer's hostname,
+     such as `example.us.auth0.com` for `auth0.com`. Set `SkipReport: true` on
+     the rule. It captures only the hostname, so add `https://` in
+     `ValidateExpr` and use `FilterExpr` for any provider-specific limits on the
+     subdomain.
 
    > **Tip:** Adding an OAuth client ID and client secret? Use
    > `rulebuilder.OAuthApp`, which builds both rules and pairs them for you. See
