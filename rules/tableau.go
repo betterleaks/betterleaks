@@ -62,7 +62,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "tableau-server-host.1",
 	Confidence:  "high",
 	Description: "Tableau Online server host, used as a component of the personal access-token rule.",
-	Regex:       `(?i)\b([a-z0-9-]+\.online\.tableau\.com)\b`,
+	Regex:       rulebuilder.Subdomain("online.tableau.com"),
 	Keywords:    []string{"online.tableau.com"},
 	SkipReport:  true,
 	Tests: []config.RuleTest{

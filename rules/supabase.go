@@ -37,7 +37,7 @@ var _ = rulebuilder.Add(config.Rule{
 	Components: []config.Component{
 		{RuleID: "supabase-project-url"},
 	},
-	ValidateExpr: `let r = http.get((components["supabase-project-url"]?.secret ?? "") + "/rest/v1/?select=*", {
+	ValidateExpr: `let r = http.get("https://" + (components["supabase-project-url"]?.secret ?? "") + "/rest/v1/?select=*", {
     "Apikey": finding["secret"],
     "User-Agent": ""
   }); r.status == 200 && (r.body contains "\"host\":") ? {
@@ -52,14 +52,14 @@ var _ = rulebuilder.Add(config.Rule{
 			Name:  "true positive 1",
 			Input: "SUPABASE_SERVICE_ROLE_KEY=\"sb_secret_9uM4GhB0STF5R4K3HxQtlg_bzWW6DRj\"\nNEXT_PUBLIC_SUPABASE_URL=\"https://ejcvydfyxzmbtfbfstnq.supabase.co\"",
 			Expect: []config.ExpectedFinding{
-				{Secret: "sb_secret_9uM4GhB0STF5R4K3HxQtlg_bzWW6DRj", ComponentSets: []map[string]string{{"supabase-project-url": "https://ejcvydfyxzmbtfbfstnq.supabase.co"}}},
+				{Secret: "sb_secret_9uM4GhB0STF5R4K3HxQtlg_bzWW6DRj", ComponentSets: []map[string]string{{"supabase-project-url": "ejcvydfyxzmbtfbfstnq.supabase.co"}}},
 			},
 		},
 		{
 			Name:  "true positive 2",
 			Input: "supabase_api_key: sb_secret_szE_jsbktD3pWgnfUjgahw_hcHEIOBH\nNEXT_PUBLIC_SUPABASE_URL=\"https://ejcvydfyxzmbtfbfstnq.supabase.co\"",
 			Expect: []config.ExpectedFinding{
-				{Secret: "sb_secret_szE_jsbktD3pWgnfUjgahw_hcHEIOBH", ComponentSets: []map[string]string{{"supabase-project-url": "https://ejcvydfyxzmbtfbfstnq.supabase.co"}}},
+				{Secret: "sb_secret_szE_jsbktD3pWgnfUjgahw_hcHEIOBH", ComponentSets: []map[string]string{{"supabase-project-url": "ejcvydfyxzmbtfbfstnq.supabase.co"}}},
 			},
 		},
 		rulebuilder.NoMatch("false positive 1", `SUPABASE_SERVICE_ROLE_KEY="sb_secret_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`),
@@ -70,15 +70,17 @@ var _ = rulebuilder.Add(config.Rule{
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "supabase-project-url",
 	Confidence:  "high",
-	Description: "Detected a Supabase project URL, used as a component of the supabase-project-api-key composite rule.",
-	Regex:       `\b(https://[a-z0-9]{16,32}\.supabase\.co)\b`,
+	Description: "Detected a Supabase project host, used as a component of the supabase-project-api-key composite rule.",
+	Regex:       rulebuilder.Subdomain("supabase.co"),
 	Keywords:    []string{"supabase.co"},
 	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
+	FilterExpr: `!(finding["secret"] matches "(?i)^[a-z0-9]{16,32}[.]supabase[.]co$")
+|| entropy(finding["secret"]) <= 2.4`,
 	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", `NEXT_PUBLIC_SUPABASE_URL="https://ejcvydfyxzmbtfbfstnq.supabase.co"`, "https://ejcvydfyxzmbtfbfstnq.supabase.co"),
-		rulebuilder.MatchComponent("true positive 2", `supabaseUrl: "https://abcdefghijklmnop.supabase.co"`, "https://abcdefghijklmnop.supabase.co"),
-		rulebuilder.NoMatchComponent("false positive 1", `NEXT_PUBLIC_SUPABASE_URL="http://ejcvydfyxzmbtfbfstnq.supabase.co"`),
+		rulebuilder.MatchComponent("true positive 1", `NEXT_PUBLIC_SUPABASE_URL="https://ejcvydfyxzmbtfbfstnq.supabase.co"`, "ejcvydfyxzmbtfbfstnq.supabase.co"),
+		rulebuilder.MatchComponent("true positive 2", `supabaseUrl: "https://abcdefghijklmnop.supabase.co"`, "abcdefghijklmnop.supabase.co"),
+		rulebuilder.NoMatchComponent("database host", "DB_HOST=db.ejcvydfyxzmbtfbfstnq.supabase.co"),
 		rulebuilder.NoMatchComponent("false positive 2", `supabaseUrl: "https://short.supabase.co"`),
+		rulebuilder.NoMatchComponent("placeholder project ID", `supabaseUrl: "https://xxxxxxxxxxxxxxxxxxxx.supabase.co"`),
 	},
 })

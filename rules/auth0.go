@@ -9,7 +9,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "auth0-domain.1",
 	Confidence:  "high",
 	Description: "Auth0 tenant domain, used as a component of the Auth0 client-secret composite rule.",
-	Regex:       rulebuilder.Token(`(?i)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+auth0\.com`),
+	Regex:       rulebuilder.Subdomain("auth0.com"),
 	Keywords:    []string{"auth0.com"},
 	SkipReport:  true,
 	Tests: []config.RuleTest{
