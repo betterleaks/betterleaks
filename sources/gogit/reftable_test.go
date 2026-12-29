@@ -11,12 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
-	"github.com/go-git/go-billy/v5"
 	"github.com/stretchr/testify/require"
 )
 
@@ -36,26 +36,29 @@ func useReftables(t *testing.T) {
 func TestReftableBackend(t *testing.T) {
 	useReftables(t)
 	for name, test := range map[string]func(*testing.T){
-		"BranchMergeConfig":        TestBranchMergeConfig,
-		"CommitParents":            TestCommitParents,
-		"CommitParentsTagPeels":    TestCommitParentsTagPeels,
-		"ExistingDashReference":    TestExistingDashReference,
-		"ExternalStores":           TestExternalStores,
-		"MatchesGitLog":            TestMatchesGitLog,
-		"ObjectResourceCoverage":   TestObjectResourceCoverage,
-		"PackedNotesInWorktree":    TestPackedNotesInWorktree,
-		"ReflogRootsAndCountLimit": TestReflogRootsAndCountLimit,
-		"ReflogsAndWorktrees":      TestReflogsAndWorktrees,
-		"RemoteMetadata":           TestRemoteMetadataRepositoryLayouts,
-		"ResolveRevision":          TestResolveRevisionAgainstGit,
-		"RevisionRangeWithReflogs": TestRevisionRangeWithReflogs,
-		"SHA256":                   TestSHA256,
-		"Source":                   TestSource,
-		"TagMessageAliases":        TestTagMessageAliasesPreserveRefFilters,
-		"TagMessages":              TestTagMessages,
-		"UnbornLooseArchive":       TestUnbornLooseArchive,
-		"UnreachableBlobsAndNotes": TestUnreachableBlobsAndNotesWithoutGit,
-		"WorktreePrivateRefs":      TestWorktreePrivateReferences,
+		"BranchMergeConfig":          TestBranchMergeConfig,
+		"CommitParents":              TestCommitParents,
+		"CommitParentsTagPeels":      TestCommitParentsTagPeels,
+		"ExistingDashReference":      TestExistingDashReference,
+		"ExternalStores":             TestExternalStores,
+		"LinkedWorktreeDetachedHead": TestLinkedWorktreeDetachedHeadEndToEnd,
+		"MatchesGitLog":              TestMatchesGitLog,
+		"ObjectResourceCoverage":     TestObjectResourceCoverage,
+		"PackedNotesInWorktree":      TestPackedNotesInWorktree,
+		"PseudoRefsAndShortIDs":      TestPseudoRefsAndShortObjectIDs,
+		"ReflogRootsAndCountLimit":   TestReflogRootsAndCountLimit,
+		"ReflogsAndWorktrees":        TestReflogsAndWorktrees,
+		"RemoteMetadata":             TestRemoteMetadataRepositoryLayouts,
+		"ResolveRevision":            TestResolveRevisionAgainstGit,
+		"RevisionRangeWithReflogs":   TestRevisionRangeWithReflogs,
+		"SHA256":                     TestSHA256,
+		"Source":                     TestSource,
+		"Stash":                      TestStash,
+		"TagMessageAliases":          TestTagMessageAliasesPreserveRefFilters,
+		"TagMessages":                TestTagMessages,
+		"UnbornLooseArchive":         TestUnbornLooseArchive,
+		"UnreachableBlobsAndNotes":   TestUnreachableBlobsAndNotesWithoutGit,
+		"WorktreePrivateRefs":        TestWorktreePrivateReferences,
 	} {
 		t.Run(name, test)
 	}
@@ -102,17 +105,17 @@ func TestReftableMatchesFiles(t *testing.T) {
 		t.Run(objectFormat, func(t *testing.T) {
 			repo := reftableFixture(t, objectFormat)
 			read := func() (map[string]string, []sources.Fragment) {
-				r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+				store, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
 				require.NoError(t, err)
 				defer cleanup()
-				iter, err := r.Storer.IterReferences()
+				allRefs, err := store.references()
 				require.NoError(t, err)
-				refs := make(map[string]string)
-				for ref, err := iter.Next(); err == nil; ref, err = iter.Next() {
+				refs := make(map[string]string, len(allRefs))
+				for _, ref := range allRefs {
 					refs[ref.Name().String()] = ref.Hash().String() + " " + ref.Target().String()
 				}
 				for _, name := range []string{"ORIG_HEAD", "FETCH_HEAD"} {
-					ref, err := r.Storer.Reference(gitobj.ReferenceName(name))
+					ref, err := store.Reference(gitobj.ReferenceName(name))
 					require.NoError(t, err)
 					require.NotContains(t, refs, name, "root refs are not history roots")
 					refs[name] = ref.Hash().String()
@@ -136,28 +139,26 @@ func TestReftableMatchesFiles(t *testing.T) {
 	}
 }
 
-type compactingFS struct {
-	billy.Filesystem
-	compact func()
-}
-
-func (f *compactingFS) Open(name string) (billy.File, error) {
-	if compact := f.compact; compact != nil && strings.HasSuffix(name, ".ref") {
-		f.compact = nil
-		compact()
-	}
-	return f.Filesystem.Open(name)
-}
-
 func TestReftableDamage(t *testing.T) {
 	repo := reftableFixture(t, "sha1")
 	gitDir := filepath.Join(repo, ".git")
-	stack, err := openReftables(t.Context(), storageFS(gitDir), "reftable", 20)
+	root, err := os.OpenRoot(gitDir)
+	require.NoError(t, err)
+	defer root.Close()
+	stack, err := openReftables(t.Context(), rootFileReader(root), "reftable", 20)
 	require.NoError(t, err)
 	want, err := stack.readRefs(t.Context())
 	require.NoError(t, err)
-	fs := &compactingFS{Filesystem: storageFS(gitDir), compact: func() { gitFixture(t, repo, "pack-refs", "--all") }}
-	stack, err = openReftables(t.Context(), fs, "reftable", 20)
+	compact := func() { gitFixture(t, repo, "pack-refs", "--all") }
+	compactingReader := func(path string, limit int64) (string, error) {
+		if compact != nil && strings.HasSuffix(path, ".ref") {
+			c := compact
+			compact = nil
+			c()
+		}
+		return readLimitedRoot(root, path, limit)
+	}
+	stack, err = openReftables(t.Context(), compactingReader, "reftable", 20)
 	require.NoError(t, err, "compaction deletes the tables that were listed")
 	require.Len(t, stack, 1)
 	refs, err := stack.readRefs(t.Context())
@@ -278,5 +279,85 @@ func FuzzReftable(f *testing.F) {
 			require.False(t, e.old.IsZero() && e.new.IsZero())
 			return nil
 		})
+	})
+}
+
+func TestReftableWorktreeHeads(t *testing.T) {
+	useReftables(t)
+
+	t.Run("main-and-linked-detached", func(t *testing.T) {
+		repo := initRepo(t)
+		base := commitFile(t, repo, "file", "BASE\n", "base")
+		linked := filepath.Join(t.TempDir(), "linked")
+		gitFixture(t, repo, "worktree", "add", "-q", "--detach", linked, base)
+		detached := commitFile(t, linked, "secret.txt", "TOKEN_RT_DETACHED\n", "detached")
+
+		// Detach main on its own commit too.
+		gitFixture(t, repo, "checkout", "-q", "--detach", base)
+		mainDetached := commitFile(t, repo, "main.txt", "TOKEN_RT_MAIN\n", "main detached")
+
+		// Private ref in linked worktree must not leak through worktreeHeads.
+		privateCommit := commitFile(t, linked, "priv.txt", "TOKEN_RT_PRIVATE\n", "private")
+		gitFixture(t, linked, "update-ref", "refs/worktree/private", privateCommit)
+		gitFixture(t, linked, "reset", "-q", "--hard", detached)
+
+		// Pruned/empty worktree directory without reftable/ must be skipped cleanly.
+		wtDir := filepath.Join(repo, ".git", "worktrees")
+		require.NoError(t, os.MkdirAll(filepath.Join(wtDir, "removed"), 0700))
+
+		// Unborn linked worktree must be skipped cleanly.
+		unborn := filepath.Join(t.TempDir(), "unborn")
+		gitFixture(t, repo, "worktree", "add", "-q", "--orphan", "-b", "unborn-branch", unborn)
+
+		want := []gitobj.Hash{gitobj.NewHash(mainDetached), gitobj.NewHash(detached)}
+		for _, path := range []string{repo, linked} {
+			store, cleanup, err := (&Source{RepoPath: path}).open(t.Context())
+			require.NoError(t, err)
+			heads, err := store.worktreeHeads(t.Context())
+			cleanup()
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, heads, "path=%s", path)
+		}
+	})
+
+	t.Run("bare-and-linked-detached", func(t *testing.T) {
+		src := initRepo(t)
+		base := commitFile(t, src, "file", "BASE\n", "base")
+		bare := filepath.Join(t.TempDir(), "bare.git")
+		gitFixture(t, src, "clone", "-q", "--bare", src, bare)
+		linked := filepath.Join(t.TempDir(), "linked")
+		gitFixture(t, bare, "worktree", "add", "-q", "--detach", linked, base)
+		gitFixture(t, linked, "config", "user.name", "Coverage")
+		gitFixture(t, linked, "config", "user.email", "coverage@example.test")
+		detached := commitFile(t, linked, "secret.txt", "TOKEN_RT_BARE\n", "detached")
+
+		store, cleanup, err := (&Source{RepoPath: bare}).open(t.Context())
+		require.NoError(t, err)
+		defer cleanup()
+		heads, err := store.worktreeHeads(t.Context())
+		require.NoError(t, err)
+		require.ElementsMatch(t, []gitobj.Hash{gitobj.NewHash(base), gitobj.NewHash(detached)}, heads)
+	})
+
+	t.Run("symlinked-reftable-worktree-rejected", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation can require privileges on Windows")
+		}
+		repo := initRepo(t)
+		base := commitFile(t, repo, "file", "BASE\n", "base")
+		linked := filepath.Join(t.TempDir(), "linked")
+		gitFixture(t, repo, "worktree", "add", "-q", "--detach", linked, base)
+
+		rtPath := filepath.Join(repo, ".git", "worktrees", "linked", "reftable")
+		outside := filepath.Join(t.TempDir(), "outside-rt")
+		require.NoError(t, os.Rename(rtPath, outside))
+		require.NoError(t, os.Symlink(outside, rtPath))
+
+		store, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+		require.NoError(t, err)
+		_, err = store.worktreeHeads(t.Context())
+		cleanup()
+		require.Error(t, err)
+		require.ErrorContains(t, err, "escapes")
 	})
 }

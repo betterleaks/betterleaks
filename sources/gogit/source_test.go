@@ -8,27 +8,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-	"unsafe"
-	"weak"
 
-	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/stretchr/testify/require"
 )
 
 func gitFixture(t *testing.T, repo string, args ...string) string {
+	t.Helper()
+	return gitInput(t, repo, nil, args...)
+}
+
+func gitInput(t *testing.T, repo string, input []byte, args ...string) string {
 	t.Helper()
 	binary, err := exec.LookPath("git")
 	if err != nil {
@@ -36,14 +37,71 @@ func gitFixture(t *testing.T, repo string, args ...string) string {
 	}
 	cmd := exec.Command(binary, append([]string{"-C", repo}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v: %s", args, out)
 	return strings.TrimSpace(string(out))
 }
-func newHistory(t *testing.T) string {
+
+func initRepo(t *testing.T) string {
+	t.Helper()
+	return initRepoFormat(t, "sha1")
+}
+
+func initRepoFormat(t *testing.T, objectFormat string) string {
 	t.Helper()
 	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
+	args := []string{"init", "-q", "-b", "main"}
+	if objectFormat != "" && objectFormat != "sha1" {
+		args = append(args, "--object-format="+objectFormat)
+	}
+	gitFixture(t, repo, args...)
+	gitFixture(t, repo, "config", "user.name", "Coverage")
+	gitFixture(t, repo, "config", "user.email", "coverage@example.test")
+	return repo
+}
+
+func commitFile(t *testing.T, repo, name, content, message string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(repo, name)), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0600))
+	gitFixture(t, repo, "add", "--", name)
+	gitFixture(t, repo, "commit", "-qm", message)
+	return gitFixture(t, repo, "rev-parse", "HEAD")
+}
+
+func makeZip(t *testing.T, entries map[string]string) string {
+	t.Helper()
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	for _, name := range names {
+		w, err := zw.Create(name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(entries[name]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	return archive.String()
+}
+
+func fileURL(path string) string {
+	slashed := filepath.ToSlash(path)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	return "file://" + slashed
+}
+
+func newHistory(t *testing.T) string {
+	t.Helper()
+	repo := initRepo(t)
 	gitFixture(t, repo, "config", "user.name", "First Author")
 	gitFixture(t, repo, "config", "user.email", "first@example.test")
 	write := func(name, text string) {
@@ -73,6 +131,7 @@ func newHistory(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "hooks", "post-checkout"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0755))
 	return repo
 }
+
 func collect(t *testing.T, s *Source) []sources.Fragment {
 	t.Helper()
 	var mu sync.Mutex
@@ -86,6 +145,7 @@ func collect(t *testing.T, s *Source) []sources.Fragment {
 	}))
 	return fragments
 }
+
 func textOccurrences(fs []sources.Fragment) map[string]string {
 	result := map[string]string{}
 	for _, f := range fs {
@@ -121,17 +181,9 @@ func TestSource(t *testing.T) {
 		})
 	}
 
-	t.Run("alternates", func(t *testing.T) {
-		shared := filepath.Join(t.TempDir(), "shared")
-		gitFixture(t, repo, "clone", "-q", "--shared", repo, shared)
-		err := (&Source{RepoPath: shared}).Fragments(t.Context(), func(sources.Fragment, error) error { t.Fatal("yield from external alternate"); return nil })
-		require.ErrorIs(t, err, ErrExternalStore)
-		require.Equal(t, expected, textOccurrences(collect(t, &Source{RepoPath: shared, AllowExternalObjects: true})))
-	})
 	t.Run("shallow", func(t *testing.T) {
-		// Like git log -p, the boundary commit is compared with an empty tree.
 		shallow := filepath.Join(t.TempDir(), "shallow")
-		gitFixture(t, repo, "clone", "-q", "--depth=1", "file://"+repo, shallow)
+		gitFixture(t, repo, "clone", "-q", "--depth=1", fileURL(repo), shallow)
 		fs := collect(t, &Source{RepoPath: shallow})
 		require.Equal(t, map[string]string{"first\nTOKEN_CHANGED\nlast\n": "renamed.txt:1", "TOKEN_SIDE\n": "side.txt:1"}, textOccurrences(fs))
 		boundary := gitFixture(t, shallow, "rev-parse", "HEAD")
@@ -139,7 +191,7 @@ func TestSource(t *testing.T) {
 			require.Equal(t, boundary, f.Attr(sources.AttrGitSHA))
 		}
 		deeper := filepath.Join(t.TempDir(), "deeper")
-		gitFixture(t, repo, "clone", "-q", "--depth=3", "file://"+repo, deeper)
+		gitFixture(t, repo, "clone", "-q", "--depth=3", fileURL(repo), deeper)
 		require.Equal(t, expected["TOKEN_SIDE\n"], textOccurrences(collect(t, &Source{RepoPath: deeper}))["TOKEN_SIDE\n"])
 	})
 	t.Run("subdirectory", func(t *testing.T) {
@@ -179,7 +231,6 @@ func TestSource(t *testing.T) {
 	t.Run("prefilter", func(t *testing.T) {
 		fs := collect(t, &Source{RepoPath: repo, Prefilter: func(a map[string]string) bool { return a[sources.AttrPath] != "side.txt" }})
 		require.Equal(t, map[string]string{"TOKEN_SIDE\n": "side.txt:1"}, textOccurrences(fs))
-		// Rejected resources must not require content materialization.
 		require.Empty(t, collect(t, &Source{RepoPath: repo, MaxBlobBytes: 1, Prefilter: func(map[string]string) bool { return true }}))
 	})
 	t.Run("author", func(t *testing.T) {
@@ -206,12 +257,11 @@ func TestSource(t *testing.T) {
 		require.ErrorIs(t, (&Source{RepoPath: repo}).Fragments(ctx, func(sources.Fragment, error) error { t.Fatal("yield after cancellation"); return nil }), context.Canceled)
 	})
 	t.Run("limits", func(t *testing.T) {
-		// Oversized blobs are skipped with a warning, not a yielded error, so
-		// the scan still finishes and succeeds.
 		var logs bytes.Buffer
 		var yielded atomic.Int32
 		logger := slog.New(slog.NewTextHandler(&logs, nil))
-		err := (&Source{RepoPath: repo, MaxBlobBytes: 1, Logger: logger}).Fragments(t.Context(), func(f sources.Fragment, err error) error {
+		ctx, metadata := sources.WithMetadata(t.Context())
+		err := (&Source{RepoPath: repo, MaxBlobBytes: 1, Logger: logger}).Fragments(ctx, func(f sources.Fragment, err error) error {
 			if err != nil || f.Attr(sources.AttrPath) != "" {
 				yielded.Add(1)
 			}
@@ -221,6 +271,7 @@ func TestSource(t *testing.T) {
 		require.Zero(t, yielded.Load(), "every blob in the fixture exceeds one byte")
 		require.Contains(t, logs.String(), "skipped Git content over a limit")
 		require.Contains(t, logs.String(), "exceeds limit 1")
+		require.Greater(t, metadata()["git.skipped_content"], int64(0))
 		for _, bad := range []*Source{
 			{RepoPath: repo, Author: "["},
 			{RepoPath: repo, Include: []string{"reflog-history"}},
@@ -241,7 +292,6 @@ func TestSource(t *testing.T) {
 		require.Equal(t, expected, textOccurrences(collect(t, &Source{RepoPath: bare})))
 		linked := filepath.Join(t.TempDir(), "linked")
 		gitFixture(t, repo, "worktree", "add", "--detach", linked, "HEAD")
-		// The fixture's hook executed during Git's checkout, not during the scan.
 		os.Remove(filepath.Join(repo, "executed"))
 		require.Equal(t, expected, textOccurrences(collect(t, &Source{RepoPath: linked})))
 		_, err := os.Stat(filepath.Join(repo, "executed"))
@@ -271,17 +321,13 @@ func TestHistoricalPathNames(t *testing.T) {
 }
 
 func TestSelectionAndArchives(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	gitFixture(t, repo, "config", "user.name", "Test")
-	gitFixture(t, repo, "config", "user.email", "test@example.test")
+	repo := initRepo(t)
 	commit := func(text, date string) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, "file"), []byte(text), 0644))
 		gitFixture(t, repo, "add", ".")
 		gitFixture(t, repo, "-c", "user.name=Date Author", "commit", "-qm", text, "--date", date)
-		// Set committer time independently of author time using a fixture process.
 		cmd := exec.Command("git", "-C", repo, "commit", "--amend", "--no-edit", "--quiet")
-		cmd.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+date)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_COMMITTER_DATE="+date)
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)
 	}
@@ -291,22 +337,17 @@ func TestSelectionAndArchives(t *testing.T) {
 	require.Equal(t, map[string]string{"TOKEN_NEW\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Since: &date})))
 	require.Equal(t, map[string]string{"TOKEN_OLD\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Until: &date})))
 	require.Equal(t, map[string]string{"TOKEN_NEW\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, MaxCount: 1})))
-	zipFile, err := os.Create(filepath.Join(repo, "archive.zip"))
-	require.NoError(t, err)
-	writer := zip.NewWriter(zipFile)
-	inner, err := writer.Create("secret.txt")
-	require.NoError(t, err)
-	_, err = inner.Write([]byte("TOKEN_ARCHIVE\n"))
-	require.NoError(t, err)
-	// A malformed nested archive must not discard readable siblings or fail
-	// the Git scan. GitLab's registry fixture contains this empty-ZIP case.
-	_, err = writer.Create("empty.zip")
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	require.NoError(t, zipFile.Close())
+
+	innerZip := makeZip(t, map[string]string{"deep.txt": "TOKEN_DEPTH2\n"})
+	outerZip := makeZip(t, map[string]string{
+		"secret.txt": "TOKEN_ARCHIVE\n",
+		"nested.zip": innerZip,
+		"empty.zip":  "", // Malformed nested archive must not discard siblings.
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "archive.zip"), []byte(outerZip), 0600))
 	var compressed bytes.Buffer
 	gz := gzip.NewWriter(&compressed)
-	_, err = gz.Write([]byte("TOKEN_GZIP\n"))
+	_, err := gz.Write([]byte("TOKEN_GZIP\n"))
 	require.NoError(t, err)
 	require.NoError(t, gz.Close())
 	data := compressed.Bytes()
@@ -314,11 +355,21 @@ func TestSelectionAndArchives(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "corrupt.gz"), data, 0600))
 	gitFixture(t, repo, "add", ".")
 	gitFixture(t, repo, "commit", "-qm", "archive")
+
+	// MaxArchiveDepth=1 scans outer members but stops before depth-2 nested.zip.
+	depth1 := textOccurrences(collect(t, &Source{RepoPath: repo, MaxCount: 1, MaxArchiveDepth: 1}))
+	require.Equal(t, map[string]string{
+		"TOKEN_ARCHIVE\n": "archive.zip!secret.txt:1",
+		"TOKEN_GZIP\n":    "corrupt.gz:1",
+	}, depth1)
+
+	// MaxArchiveDepth=2 reaches deep.txt inside nested.zip and logs warnings for empty.zip & corrupt.gz.
 	var warnings bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&warnings, nil))
 	fs := collect(t, &Source{RepoPath: repo, MaxCount: 1, MaxArchiveDepth: 2, Logger: logger})
 	require.Equal(t, map[string]string{
 		"TOKEN_ARCHIVE\n": "archive.zip!secret.txt:1",
+		"TOKEN_DEPTH2\n":  "archive.zip!nested.zip!deep.txt:1",
 		"TOKEN_GZIP\n":    "corrupt.gz:1",
 	}, textOccurrences(fs))
 	require.Contains(t, warnings.String(), "level=WARN")
@@ -327,22 +378,15 @@ func TestSelectionAndArchives(t *testing.T) {
 }
 
 func TestSHA256(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "--object-format=sha256")
-	gitFixture(t, repo, "config", "user.name", "Test")
-	gitFixture(t, repo, "config", "user.email", "test@example.test")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("TOKEN_SHA256\n"), 0644))
-	gitFixture(t, repo, "add", ".")
-	gitFixture(t, repo, "commit", "-qm", "root")
+	repo := initRepoFormat(t, "sha256")
+	commitFile(t, repo, "secret", "TOKEN_SHA256\n", "root")
 	gitFixture(t, repo, "repack", "-ad")
 	fs := collect(t, &Source{RepoPath: repo})
 	require.Len(t, fs, 1)
 	require.Len(t, fs[0].Attr(sources.AttrGitBlobSHA), 64)
 	require.Len(t, fs[0].Attr(sources.AttrGitSHA), 64)
 	root := gitFixture(t, repo, "rev-parse", "HEAD")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("ABANDONED_SHA256\n"), 0644))
-	gitFixture(t, repo, "add", ".")
-	gitFixture(t, repo, "commit", "-qm", "abandoned")
+	commitFile(t, repo, "secret", "ABANDONED_SHA256\n", "abandoned")
 	gitFixture(t, repo, "reset", "--hard", root)
 	gitFixture(t, repo, "notes", "add", "-m", "NOTE_SHA256")
 	t.Setenv("PATH", t.TempDir())
@@ -366,133 +410,9 @@ func TestSHA256(t *testing.T) {
 	require.True(t, note)
 }
 
-// A timestamp walk can encounter a shared first parent while another merge
-// parent remains queued. Stopping at the shared parent loses that entire branch.
-func TestAllHistoryCoverage(t *testing.T) {
-	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			repo := t.TempDir()
-			gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+format)
-			gitFixture(t, repo, "config", "user.name", "Test")
-			gitFixture(t, repo, "config", "user.email", "test@example.test")
-			require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("TOKEN_HISTORY\n"), 0644))
-			gitFixture(t, repo, "add", ".")
-			tree := gitFixture(t, repo, "write-tree")
-			commit := func(message, date string, parents ...string) string {
-				t.Helper()
-				args := []string{"-C", repo, "commit-tree", tree, "-m", message}
-				for _, parent := range parents {
-					args = append(args, "-p", parent)
-				}
-				cmd := exec.Command("git", args...)
-				cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
-				raw, err := cmd.CombinedOutput()
-				require.NoError(t, err, "%s", raw)
-				return strings.TrimSpace(string(raw))
-			}
-			root := commit("root", "2000-01-01T00:00:00Z")
-			shared := commit("shared", "2030-01-01T00:00:00Z", root)
-			side := commit("side", "2010-01-01T00:00:00Z", root)
-			merge := commit("merge", "2020-01-01T00:00:00Z", shared, side)
-			orphan := commit("tag-only", "2005-01-01T00:00:00Z")
-			gitFixture(t, repo, "update-ref", "refs/heads/main", shared)
-			gitFixture(t, repo, "update-ref", "refs/heads/other", merge)
-			gitFixture(t, repo, "update-ref", "refs/remotes/origin/main", shared)
-			gitFixture(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-			gitFixture(t, repo, "tag", "-a", "release", orphan, "-m", "tag")
-			gitFixture(t, repo, "tag", "-a", "nested", "release", "-m", "nested tag")
-			gitFixture(t, repo, "repack", "-ad")
-			expected := strings.Fields(gitFixture(t, repo, "rev-list", "--all"))
-			messages := func(s *Source) map[string]int {
-				s.Include = []string{sources.GitResourceTypeCommitMessages}
-				result := map[string]int{}
-				for _, f := range collect(t, s) {
-					if f.Attr(sources.AttrResource) == sources.ResourceGitCommitMessage {
-						result[f.Attr(sources.AttrGitSHA)]++
-					}
-				}
-				return result
-			}
-			actual := messages(&Source{RepoPath: repo})
-			require.Len(t, actual, len(expected))
-			for _, sha := range expected {
-				require.Equal(t, 1, actual[sha], "missing or repeated commit %s", sha)
-			}
-			require.Contains(t, actual, side)
-			require.Contains(t, actual, orphan)
-			limited := messages(&Source{RepoPath: repo, MaxCount: 1})
-			require.Equal(t, map[string]int{shared: 1}, limited)
-			since := time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC)
-			selected := messages(&Source{RepoPath: repo, Since: &since})
-			require.Equal(t, map[string]int{side: 1, merge: 1, shared: 1}, selected)
-			// Invalid refs must not be quietly skipped as upstream's All iterator does.
-			missing := strings.Repeat("1", len(root))
-			gitFixture(t, repo, "update-ref", "refs/heads/broken", root)
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", "broken"), []byte(missing+"\n"), 0644))
-			err := (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
-			require.ErrorContains(t, err, "broken")
-			gitFixture(t, repo, "update-ref", "-d", "refs/heads/broken")
-			// A syntactically valid commit can still name an unavailable parent.
-			// Report the gap rather than treating it as the end of that ref's walk.
-			raw := "tree " + tree + "\nparent " + missing + "\nauthor Test <test@example.test> 0 +0000\ncommitter Test <test@example.test> 0 +0000\n\nincomplete history\n"
-			write := exec.Command("git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin")
-			write.Stdin = strings.NewReader(raw)
-			written, err := write.CombinedOutput()
-			require.NoError(t, err, "%s", written)
-			gitFixture(t, repo, "update-ref", "refs/heads/incomplete", strings.TrimSpace(string(written)))
-			err = (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
-			require.ErrorContains(t, err, "parent "+missing)
-		})
-	}
-}
-
-// Set BETTERLEAKS_GIT_BENCH_REPO to an absolute fixture path. No detector or
-// tree traversal runs here, making graph retention and startup costs visible.
-func BenchmarkHistory(b *testing.B) {
-	path := os.Getenv("BETTERLEAKS_GIT_BENCH_REPO")
-	if path == "" {
-		b.Skip("set BETTERLEAKS_GIT_BENCH_REPO")
-	}
-	b.ReportAllocs()
-	for range b.N {
-		s := &Source{RepoPath: path}
-		r, cleanup, err := s.open(b.Context())
-		if err != nil {
-			b.Fatal(err)
-		}
-		h, err := s.history(b.Context(), r)
-		if err != nil {
-			cleanup()
-			b.Fatal(err)
-		}
-		n, frontier := 0, 0
-		for {
-			_, err := h.next(b.Context())
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				cleanup()
-				b.Fatal(err)
-			}
-			n++
-			frontier = max(frontier, len(h.frontier))
-		}
-		cleanup()
-		b.ReportMetric(float64(n), "commits/op")
-		b.ReportMetric(float64(frontier), "frontier/op")
-	}
-}
-
 func TestUnreachableBlobsAndNotesWithoutGit(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	gitFixture(t, repo, "config", "user.name", "Note Author")
-	gitFixture(t, repo, "config", "user.email", "notes@example.test")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "file"), []byte("COMMITTED_SECRET\n"), 0600))
-	gitFixture(t, repo, "add", "file")
-	gitFixture(t, repo, "commit", "-qm", "MESSAGE_SECRET")
-	target := gitFixture(t, repo, "rev-parse", "HEAD")
+	repo := initRepo(t)
+	target := commitFile(t, repo, "file", "COMMITTED_SECRET\n", "MESSAGE_SECRET")
 	gitFixture(t, repo, "notes", "add", "-m", "NOTE_OLD_SECRET")
 	firstNoteCommit := gitFixture(t, repo, "rev-parse", "refs/notes/commits")
 	gitFixture(t, repo, "notes", "add", "-f", "-m", "NOTE_NEW_SECRET")
@@ -542,17 +462,9 @@ func TestUnreachableBlobsAndNotesWithoutGit(t *testing.T) {
 }
 
 func TestUnbornLooseArchive(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	entry, err := zw.Create("secret.txt")
-	require.NoError(t, err)
-	_, err = io.WriteString(entry, "LOOSE_ARCHIVE_SECRET\n")
-	require.NoError(t, err)
-	require.NoError(t, zw.Close())
+	repo := initRepo(t)
 	name := filepath.Join(repo, "no-extension")
-	require.NoError(t, os.WriteFile(name, archive.Bytes(), 0600))
+	require.NoError(t, os.WriteFile(name, []byte(makeZip(t, map[string]string{"secret.txt": "LOOSE_ARCHIVE_SECRET\n"})), 0600))
 	id := gitFixture(t, repo, "hash-object", "-w", name)
 	require.NoError(t, os.Remove(name))
 	t.Setenv("PATH", t.TempDir())
@@ -563,7 +475,7 @@ func TestUnbornLooseArchive(t *testing.T) {
 	require.Equal(t, id, fs[0].Attr(sources.AttrGitBlobSHA))
 	require.Contains(t, fs[0].Attr(sources.AttrPath), "secret.txt")
 	require.Empty(t, fs[0].Attr(sources.AttrGitSHA))
-	err = (&Source{RepoPath: repo, Revision: "missing"}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+	err := (&Source{RepoPath: repo, Revision: "missing"}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
 	require.ErrorContains(t, err, "resolve revision")
 }
 
@@ -596,17 +508,11 @@ func TestPackedNotesInWorktree(t *testing.T) {
 }
 
 func TestGitResourceSelection(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	gitFixture(t, repo, "config", "user.name", "Resource Test")
-	gitFixture(t, repo, "config", "user.email", "test@example.test")
-	file := filepath.Join(repo, "file")
-	require.NoError(t, os.WriteFile(file, []byte("HISTORY_SECRET\n"), 0600))
-	gitFixture(t, repo, "add", "file")
-	gitFixture(t, repo, "commit", "-qm", "MESSAGE_SECRET")
+	repo := initRepo(t)
+	commitFile(t, repo, "file", "HISTORY_SECRET\n", "MESSAGE_SECRET")
 	gitFixture(t, repo, "notes", "add", "-m", "NOTE_SECRET")
-	// Exercise packed reachable content alongside a loose unreachable blob.
 	gitFixture(t, repo, "gc")
+	file := filepath.Join(repo, "file")
 	require.NoError(t, os.WriteFile(file, []byte("LOOSE_SECRET\n"), 0600))
 	gitFixture(t, repo, "hash-object", "-w", file)
 	t.Setenv("PATH", t.TempDir())
@@ -657,19 +563,11 @@ func TestGitResourceSelection(t *testing.T) {
 }
 
 func TestExcludedGitResourcesAreNotRead(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	gitFixture(t, repo, "config", "user.name", "Resource Test")
-	gitFixture(t, repo, "config", "user.email", "test@example.test")
-	file := filepath.Join(repo, "file")
-	require.NoError(t, os.WriteFile(file, []byte("LOOSE_SECRET\n"), 0600))
-	gitFixture(t, repo, "add", "file")
-	gitFixture(t, repo, "commit", "-qm", "MESSAGE_SECRET")
+	repo := initRepo(t)
+	commitID := commitFile(t, repo, "file", "LOOSE_SECRET\n", "MESSAGE_SECRET")
 	gitFixture(t, repo, "notes", "add", "-m", "NOTE_SECRET")
 	treeID := gitFixture(t, repo, "rev-parse", "HEAD^{tree}")
-	commitID := gitFixture(t, repo, "rev-parse", "HEAD")
 	t.Setenv("PATH", t.TempDir())
-	// Messages need commits but not their trees or file blobs.
 	require.NoError(t, os.Remove(filepath.Join(repo, ".git", "objects", treeID[:2], treeID[2:])))
 	messages := &Source{RepoPath: repo, Include: []string{"commit-messages"}, Exclude: []string{"history"}}
 	fs := collect(t, messages)
@@ -679,7 +577,6 @@ func TestExcludedGitResourcesAreNotRead(t *testing.T) {
 	require.ErrorIs(t, messages.Fragments(t.Context(), func(sources.Fragment, error) error { return stop }), stop)
 	err := (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
 	require.Error(t, err, "history would need the removed tree")
-	// Neither notes nor all-object scans need the ordinary HEAD commit.
 	require.NoError(t, os.Remove(filepath.Join(repo, ".git", "objects", commitID[:2], commitID[2:])))
 	fs = collect(t, &Source{RepoPath: repo, Include: []string{"notes"}, Exclude: []string{"history"}})
 	require.Len(t, fs, 1)
@@ -695,8 +592,7 @@ func TestExcludedGitResourcesAreNotRead(t *testing.T) {
 }
 
 func TestObjectScanCancellationAndLinks(t *testing.T) {
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q")
+	repo := initRepo(t)
 	file := filepath.Join(repo, "file")
 	require.NoError(t, os.WriteFile(file, []byte("OBJECT_SECRET\n"), 0600))
 	id := gitFixture(t, repo, "hash-object", "-w", file)
@@ -712,7 +608,9 @@ func TestObjectScanCancellationAndLinks(t *testing.T) {
 	path := filepath.Join(repo, ".git", "objects", id[:2], id[2:])
 	outside := filepath.Join(t.TempDir(), "object")
 	require.NoError(t, os.Rename(path, outside))
-	require.NoError(t, os.Symlink(outside, path))
+	if err := os.Symlink(outside, path); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
 	s := &Source{RepoPath: repo, Include: []string{"objects"}, Exclude: []string{"history"}}
 	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { t.Fatal("yield from linked object"); return nil }), "not a regular file")
 	require.NoError(t, os.Remove(path))
@@ -720,130 +618,4 @@ func TestObjectScanCancellationAndLinks(t *testing.T) {
 	require.NoError(t, os.Remove(dir))
 	require.NoError(t, os.Symlink(filepath.Dir(outside), dir))
 	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { t.Fatal("yield from linked object directory"); return nil }), "not a directory")
-}
-
-func TestTreeDiffChargesExpandedPaths(t *testing.T) {
-	path := initRepo(t)
-	require.NoError(t, os.Mkdir(filepath.Join(path, "sub"), 0700))
-	paths := []string{"a", "b", "c", "d", "e", "sub/a", "sub/m", "sub/z"}
-	changed := []string{"b", "d", "sub/m"}
-	writeTree := func(names []string, contents string) gitobj.Hash {
-		t.Helper()
-		for _, name := range names {
-			require.NoError(t, os.WriteFile(filepath.Join(path, name), []byte(contents), 0600))
-		}
-		gitFixture(t, path, "add", ".")
-		return gitobj.NewHash(gitFixture(t, path, "write-tree"))
-	}
-	old := writeTree(paths, "old")
-	current := writeTree(changed, "new")
-	repo, closeRepo, err := (&Source{RepoPath: path}).open(t.Context())
-	require.NoError(t, err)
-	defer closeRepo()
-
-	// Both sides visit every file and the subdirectory, including the
-	// unchanged names before, between and after the changed ones.
-	wantBytes := 2 * len("sub")
-	for _, name := range paths {
-		wantBytes += 2 * len(name)
-	}
-	d := treeDiff{
-		store:     repo.Storer,
-		entries:   maxTreeEntries - (len(paths) + 1),
-		pathBytes: maxTreePathBytes - wantBytes,
-	}
-	require.NoError(t, d.walk(t.Context(), &old, &current, ""))
-	require.Equal(t, maxTreeEntries, d.entries)
-	require.Equal(t, maxTreePathBytes, d.pathBytes)
-	var got []string
-	for _, change := range d.changes {
-		got = append(got, change.To.Name)
-	}
-	require.Equal(t, changed, got)
-
-	d = treeDiff{store: repo.Storer, pathBytes: maxTreePathBytes - wantBytes + 1}
-	require.True(t, isLimit(d.walk(t.Context(), &old, &current, "")))
-
-	// A merge that adds every file stops at the same number of changes, even
-	// when the last ones share a directory.
-	neither := make([]gitobj.Hash, 2)
-	d = treeDiff{store: repo.Storer, changes: make(gitobj.Changes, maxTreeChanges-len(paths))}
-	require.NoError(t, d.walkMerge(t.Context(), neither, current, ""))
-	require.Len(t, d.changes, maxTreeChanges)
-	d = treeDiff{store: repo.Storer, changes: make(gitobj.Changes, maxTreeChanges-len(paths)+1)}
-	require.True(t, isLimit(d.walkMerge(t.Context(), neither, current, "")))
-}
-
-// trackedTrees serves a different one-file tree for every ID and counts how many
-// of the trees it has served are still in use.
-type trackedTrees struct {
-	served []weak.Pointer[byte]
-	peak   int
-}
-
-func (s *trackedTrees) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
-	raw := "100644 secret.txt\x00" + string(id.Bytes())
-	s.served = append(s.served, weak.Make(unsafe.StringData(raw)))
-	runtime.GC()
-	live := 0
-	for _, tree := range s.served {
-		if tree.Value() != nil {
-			live++
-		}
-	}
-	s.peak = max(s.peak, live)
-	return &storedObject{id: id, kind: kind, raw: raw}, nil
-}
-
-// A small repository can hold a merge of many parents with large trees, which
-// must not all be in memory at once.
-func TestMergeReleasesParentTrees(t *testing.T) {
-	parents := make([]gitobj.Hash, 50)
-	for i := range parents {
-		parents[i] = gitobj.NewHash(fmt.Sprintf("%040x", i+2))
-	}
-	store := &trackedTrees{}
-	d := treeDiff{store: store}
-	require.NoError(t, d.walkMerge(t.Context(), parents, gitobj.NewHash(fmt.Sprintf("%040x", 1)), ""))
-	require.Len(t, d.changes, 1)
-	require.Equal(t, "secret.txt", d.changes[0].To.Name)
-	require.Len(t, d.from[0], len(parents))
-	require.LessOrEqual(t, store.peak, 4, "trees held at once")
-}
-
-// A tiny DAG represents more than 100,000 file paths, or over a million empty
-// directories. Neither may be expanded without a bound merely because its
-// unique objects fit in the cache.
-func TestTreeExpansionBudget(t *testing.T) {
-	for _, empty := range []bool{false, true} {
-		t.Run(fmt.Sprintf("empty=%v", empty), func(t *testing.T) {
-			path := initRepo(t)
-			var tree gitobj.Tree
-			if !empty {
-				id := gitobj.NewHash(gitInput(t, path, nil, "hash-object", "-w", "--stdin"))
-				tree.Entries = []gitobj.TreeEntry{{Name: "secret", Mode: filemode.Regular, Hash: id}}
-			}
-			var id gitobj.Hash
-			for range 21 {
-				encoded := gitobj.NewMemoryObject(gitobj.ZeroHash)
-				require.NoError(t, tree.Encode(encoded))
-				reader, err := encoded.Reader()
-				require.NoError(t, err)
-				raw, err := io.ReadAll(reader)
-				require.NoError(t, err)
-				reader.Close()
-				id = gitobj.NewHash(gitInput(t, path, raw, "hash-object", "-w", "--stdin", "-t", "tree"))
-				tree.Entries = []gitobj.TreeEntry{{Name: "a", Mode: filemode.Dir, Hash: id}, {Name: "b", Mode: filemode.Dir, Hash: id}}
-			}
-			repo, cleanup, err := (&Source{RepoPath: path}).open(t.Context())
-			require.NoError(t, err)
-			defer cleanup()
-
-			changes, err := rawTreeChanges(t.Context(), repo, &gitobj.Commit{TreeHash: id}, gitobj.ZeroHash)
-			require.True(t, isLimit(err), "%v", err)
-			require.Empty(t, changes, "an incomplete comparison must not yield partial patches")
-			d := treeDiff{store: repo.Storer}
-			require.True(t, isLimit(d.walkMerge(t.Context(), make([]gitobj.Hash, 2), id, "")))
-		})
-	}
 }

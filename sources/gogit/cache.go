@@ -1,106 +1,72 @@
 package gogit
 
 import (
-	"container/list"
-	"io"
-	"os"
-	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 )
 
-// Keep small objects (trees, small blobs) in 16 dedicated shards so large blobs
-// cannot flush directory trees, and spread larger blobs across 4 GDS shards to
-// reduce lock contention while strictly capping single-object size so multi-MB
-// files cannot evict active delta bases.
-type objectCache struct {
-	small        []*gitobj.ObjectCache
-	large        []*gitobj.ObjectCache
-	maxSmallTree int64
-	maxLargeItem int64
+// shardedCache splits objects into 16 small/tree shards and 4 large shards so
+// multi-MB blobs cannot evict directory trees or active delta bases.
+type shardedCache[K comparable, V any] struct {
+	small, large               []*gitobj.Cache[K, V]
+	maxSmallTree, maxLargeItem int64
 }
 
-const (
-	smallObjectMaxBytes = 8 << 10
-	// maxSmallTreeBytes routes directory trees up to 512 KiB into the dedicated
-	// 16-shard small/tree tier so multi-MB blobs cannot evict large monorepo
-	// directory trees (e.g., db/migrate/).
-	maxSmallTreeBytes = 512 << 10
-	// cacheEntryOverhead accounts for cacheEntry, map slot, and heap queue
-	// metadata so live Go heap stays proportional to the configured budget.
-	cacheEntryOverhead = 160
-	maxCachedObject    = 8 << 20
-)
-
-func newObjectCache(budget gitobj.FileSize) *objectCache {
+func newShardedCache[K comparable, V any](budget gitobj.FileSize) shardedCache[K, V] {
 	if budget < 16<<20 {
-		return &objectCache{
+		return shardedCache[K, V]{
 			small:        nil,
-			large:        []*gitobj.ObjectCache{gitobj.NewObjectCache(budget)},
+			large:        []*gitobj.Cache[K, V]{gitobj.NewCache[K, V](budget)},
 			maxSmallTree: 0,
 			maxLargeItem: int64(budget),
 		}
 	}
 	const smallShards, largeShards = 16, 4
-	smallBudget := min(budget*3/8, 64<<20)
-	smallShard := smallBudget / smallShards
-	small := make([]*gitobj.ObjectCache, smallShards)
-	for i := range small {
-		sh := gitobj.NewObjectCache(smallShard)
-		sh.EntryOverhead = cacheEntryOverhead
-		small[i] = sh
+	smallShard := min(budget*3/8, 64<<20) / smallShards
+	largeShard := (budget - smallShard*smallShards) / largeShards
+	makeShards := func(n int, size gitobj.FileSize) []*gitobj.Cache[K, V] {
+		out := make([]*gitobj.Cache[K, V], n)
+		for i := range out {
+			out[i] = gitobj.NewCache[K, V](size)
+			out[i].EntryOverhead = cacheEntryOverhead
+		}
+		return out
 	}
-	budget -= smallShard * smallShards
-
-	largeShard := budget / largeShards
-	large := make([]*gitobj.ObjectCache, largeShards)
-	for i := range large {
-		sh := gitobj.NewObjectCache(largeShard)
-		sh.EntryOverhead = cacheEntryOverhead
-		large[i] = sh
-	}
-	return &objectCache{
+	small, large := makeShards(smallShards, smallShard), makeShards(largeShards, largeShard)
+	return shardedCache[K, V]{
 		small:        small,
 		large:        large,
-		maxSmallTree: min(int64(small[0].MaxSize)-cacheEntryOverhead, maxSmallTreeBytes),
+		maxSmallTree: min(int64(smallShard)-cacheEntryOverhead, maxSmallTreeBytes),
 		maxLargeItem: min(int64(largeShard)/2, maxCachedObject),
 	}
 }
 
-func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
+func (c *shardedCache[K, V]) get(key K, sIdx, lIdx int) (V, bool) {
 	if len(c.small) > 0 {
-		if o, ok := c.small[int(id.Bytes()[0])%len(c.small)].Get(id); ok {
-			return o, true
+		if v, ok := c.small[sIdx%len(c.small)].Get(key); ok {
+			return v, true
 		}
 	}
 	if len(c.large) > 0 {
-		return c.large[int(id.Bytes()[1])%len(c.large)].Get(id)
+		return c.large[lIdx%len(c.large)].Get(key)
 	}
-	return nil, false
+	var zero V
+	return zero, false
 }
 
-func (c *objectCache) Put(o gitobj.EncodedObject) {
-	id := o.Hash()
-	size := o.Size()
-	work := inflateWork * float64(size)
-	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
-		work = stored.work
-	}
-	if len(c.small) > 0 && (size < smallObjectMaxBytes || (o.Type() == gitobj.TreeObject && size <= c.maxSmallTree)) {
-		c.small[int(id.Bytes()[0])%len(c.small)].Put(o, work)
+func (c *shardedCache[K, V]) put(key K, val V, kind gitobj.ObjectType, size int64, work float64, sIdx, lIdx int) {
+	if len(c.small) > 0 && (size < smallObjectMaxBytes || (kind == gitobj.TreeObject && size <= c.maxSmallTree)) {
+		c.small[sIdx%len(c.small)].Put(key, val, gitobj.FileSize(size), work)
 		return
 	}
 	if len(c.large) > 0 && size <= c.maxLargeItem {
-		c.large[int(id.Bytes()[1])%len(c.large)].Put(o, work)
+		c.large[lIdx%len(c.large)].Put(key, val, gitobj.FileSize(size), work)
 	}
 }
 
-// Reconstruction work is counted in bytes copied. Inflating costs about
-// sixteen times as much per output byte as applying a delta.
-const inflateWork = 16
-
-func (c *objectCache) Clear() {
+func (c *shardedCache[K, V]) clear() {
 	for _, s := range c.small {
 		s.Clear()
 	}
@@ -109,175 +75,96 @@ func (c *objectCache) Clear() {
 	}
 }
 
-// Merge commits and branch histories often compare the same pair of blobs.
-// Cache only the immutable text additions, never commit/path attributes or
-// findings. Each use still passes through the current commit's filtering and
-// scanner callback. Archives retain their ordinary streaming path.
-type patchCache struct {
-	mu      sync.Mutex
-	entries map[patchKey]*list.Element
-	lru     list.List
-	bytes   int
-	hits    uint64
-	misses  uint64
-}
-
-type patchKey struct{ from, to gitobj.Hash }
-type textAddition struct {
-	raw  string
-	line int
-}
-type cachedPatch struct {
-	key       patchKey
-	additions []textAddition
-	bytes     int
+// objectCache keeps packed objects keyed by compact uint64(packIdx<<48|offset)
+// plus a lazily initialized hash-keyed cache for loose objects.
+type objectCache struct {
+	packed      shardedCache[uint64, *storedObject]
+	looseBudget gitobj.FileSize
+	looseOnce   sync.Once
+	hasLoose    atomic.Bool
+	loose       shardedCache[gitobj.Hash, gitobj.EncodedObject]
 }
 
 const (
-	patchCacheBudget = 4 << 20
-	maxCachedPatch   = 256 << 10
-	patchOverhead    = 384 // Key copies, map slots, list node and cachedPatch.
+	smallObjectMaxBytes = 8 << 10
+	// maxSmallTreeBytes routes directory trees up to 512 KiB into the dedicated
+	// 16-shard small/tree tier so multi-MB blobs cannot evict large monorepo
+	// directory trees (e.g., db/migrate/).
+	maxSmallTreeBytes  = 512 << 10
+	cacheEntryOverhead = 160 // Entry, map slot, and heap queue metadata.
+	maxCachedObject    = 8 << 20
+	packKeyMix         = 0x9e3779b97f4a7c15
+	// Reconstruction work is counted in bytes copied; inflating costs ~16x delta apply.
+	inflateWork = 16
 )
 
-func (c *patchCache) get(key patchKey) ([]textAddition, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e := c.entries[key]; e != nil {
-		c.hits++
-		c.lru.MoveToFront(e)
-		return e.Value.(*cachedPatch).additions, true
+func newObjectCacheWithPacks(budget gitobj.FileSize, hasPacks bool) *objectCache {
+	looseBudget := budget
+	if hasPacks {
+		looseBudget = min(budget/4, 16<<20)
 	}
-	c.misses++
-	return nil, false
+	return &objectCache{
+		packed:      newShardedCache[uint64, *storedObject](budget),
+		looseBudget: looseBudget,
+		looseOnce:   sync.Once{},
+		hasLoose:    atomic.Bool{},
+		loose:       shardedCache[gitobj.Hash, gitobj.EncodedObject]{small: nil, large: nil, maxSmallTree: 0, maxLargeItem: 0},
+	}
 }
 
-// put takes ownership of additions. Its slice and strings must remain immutable.
-func (c *patchCache) put(key patchKey, additions []textAddition) {
-	size := patchOverhead + cap(additions)*24
-	for _, a := range additions {
-		size += (len(a.raw) + 15) &^ 15
+func (c *objectCache) GetPacked(packIdx int, offset int64) (*storedObject, bool) {
+	key, ok := packCacheKey(packIdx, offset)
+	if c == nil || !ok {
+		return nil, false
 	}
-	if size > maxCachedPatch {
+	mix := key * packKeyMix
+	return c.packed.get(key, int(mix>>60), int((mix>>58)&3))
+}
+
+func (c *objectCache) PutPacked(packIdx int, offset int64, o *storedObject) {
+	key, ok := packCacheKey(packIdx, offset)
+	if c == nil || !ok {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[patchKey]*list.Element)
+	size, work := o.Size(), o.work
+	if work <= 0 {
+		work = inflateWork * float64(size)
 	}
-	if c.entries[key] != nil {
-		return
-	}
-	c.entries[key] = c.lru.PushFront(&cachedPatch{key, additions, size})
-	c.bytes += size
-	for c.bytes > patchCacheBudget {
-		e := c.lru.Back()
-		value := e.Value.(*cachedPatch)
-		delete(c.entries, value.key)
-		c.bytes -= value.bytes
-		c.lru.Remove(e)
-	}
+	mix := key * packKeyMix
+	c.packed.put(key, o, o.kind, size, work, int(mix>>60), int((mix>>58)&3))
 }
 
-// diskObjectCache is a bounded, scan-local ring of materialized large objects.
-// Deep delta chains can evict their own bases from the RAM cache before the
-// next file uses them. Keeping those bases on disk avoids reconstructing the
-// same multi-megabyte content dozens of times. Readers own their returned bytes;
-// reusing a segment can never change a fragment or an object still in use.
-type diskObjectCache struct {
-	mu          sync.RWMutex
-	file        *os.File
-	failed      bool
-	segmentSize int64
-	segment     int
-	used        int64
-	entries     map[gitobj.Hash]diskObject
-	keys        [8][]gitobj.Hash
+func (c *objectCache) Get(id gitobj.Hash) (gitobj.EncodedObject, bool) {
+	if c == nil || !c.hasLoose.Load() {
+		return nil, false
+	}
+	b := id.Bytes()
+	return c.loose.get(id, int(b[0]), int(b[1]))
 }
 
-type diskObject struct {
-	offset int64
-	size   int64
-	kind   gitobj.ObjectType
-}
-
-func (c *diskObjectCache) get(id gitobj.Hash) (*storedObject, bool) {
+func (c *objectCache) Put(o gitobj.EncodedObject) {
 	if c == nil {
-		return nil, false
+		return
 	}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	e, ok := c.entries[id]
-	if !ok {
-		return nil, false
+	c.looseOnce.Do(func() {
+		c.loose = newShardedCache[gitobj.Hash, gitobj.EncodedObject](c.looseBudget)
+	})
+	id, size := o.Hash(), o.Size()
+	work := inflateWork * float64(size)
+	if stored, ok := o.(*storedObject); ok && stored.work > 0 {
+		work = stored.work
 	}
-	var out strings.Builder
-	out.Grow(int(e.size))
-	buf := diskReadBuffers.Get().(*[256 << 10]byte)
-	defer diskReadBuffers.Put(buf)
-	n, err := io.CopyBuffer(&out, io.NewSectionReader(c.file, e.offset, e.size), buf[:])
-	if err != nil || n != e.size {
-		return nil, false
-	}
-	// The ring may overwrite this copy, so it costs what inflating it would.
-	return &storedObject{id: id, kind: e.kind, raw: out.String(), work: 0}, true
+	b := id.Bytes()
+	c.loose.put(id, o, o.Type(), size, work, int(b[0]), int(b[1]))
+	c.hasLoose.Store(true)
 }
 
-func (c *diskObjectCache) put(o *storedObject) {
-	if c == nil || o.Size() < 1<<20 || o.Size() > c.segmentSize {
+func (c *objectCache) Clear() {
+	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.failed {
-		return
+	c.packed.clear()
+	if c.hasLoose.Load() {
+		c.loose.clear()
 	}
-	if _, ok := c.entries[o.id]; ok {
-		return
-	}
-	if c.file == nil {
-		f, err := os.CreateTemp("", "betterleaks-git-objects-*")
-		if err != nil {
-			c.failed = true
-			return
-		}
-		c.file = f
-		// On Unix, unlink immediately so even an interrupted process releases
-		// the cache. Platforms that forbid unlinking an open file use close's
-		// removal instead. All cache access uses the existing descriptor.
-		_ = os.Remove(f.Name())
-		c.entries = make(map[gitobj.Hash]diskObject)
-	}
-	if c.used+o.Size() > c.segmentSize {
-		c.segment = (c.segment + 1) % len(c.keys)
-		c.used = 0
-		for _, id := range c.keys[c.segment] {
-			delete(c.entries, id)
-		}
-		c.keys[c.segment] = c.keys[c.segment][:0]
-	}
-	offset := int64(c.segment)*c.segmentSize + c.used
-	if _, err := c.file.Seek(offset, io.SeekStart); err != nil {
-		c.failed = true
-		return
-	}
-	n, err := c.file.WriteString(o.raw)
-	if err != nil || n != len(o.raw) {
-		c.failed = true
-		return
-	}
-
-	c.entries[o.id] = diskObject{offset: offset, size: o.Size(), kind: o.kind}
-	c.keys[c.segment] = append(c.keys[c.segment], o.id)
-	c.used += o.Size()
 }
-
-func (c *diskObjectCache) close() {
-	if c == nil || c.file == nil {
-		return
-	}
-	c.file.Close()
-	os.Remove(c.file.Name())
-}
-
-var diskReadBuffers = sync.Pool{New: func() any { return new([256 << 10]byte) }}

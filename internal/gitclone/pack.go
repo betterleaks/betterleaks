@@ -211,7 +211,7 @@ func (w *packWriter) Close() (err error) {
 	}
 	// Resolving reads delta records all over the pack. A read-only mapping
 	// avoids a system call per record where the platform supports it.
-	pack, err := gitfs.New(w.dir, gitfs.WithMmap()).Open("pack")
+	pack, err := gitfs.OpenPath(w.dir, "pack", true)
 	if err == nil {
 		err = indexTable(w.s.ctx, pack, w.table, w.s.limits, out, rev)
 		err = errors.Join(err, pack.Close())

@@ -2,7 +2,6 @@ package gitobj
 
 import (
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -46,21 +45,6 @@ func (r *Reference) Target() ReferenceName { return r.target }
 func (r *Reference) Hash() Hash            { return r.id }
 func (r *Reference) Type() ReferenceType   { return r.kind }
 
-type ReferenceIter struct {
-	refs []*Reference
-	pos  int
-}
-
-func NewReferenceIter(refs []*Reference) *ReferenceIter { return &ReferenceIter{refs: refs, pos: 0} }
-func (*ReferenceIter) Close()                           {}
-func (i *ReferenceIter) Next() (*Reference, error) {
-	if i.pos == len(i.refs) {
-		return nil, io.EOF
-	}
-	r := i.refs[i.pos]
-	i.pos++
-	return r, nil
-}
 func ResolveReference(s interface {
 	Reference(name ReferenceName) (*Reference, error)
 }, name ReferenceName) (*Reference, error) {

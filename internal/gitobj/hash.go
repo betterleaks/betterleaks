@@ -130,11 +130,8 @@ func (h Hasher) Sum() Hash {
 type EncodedObject interface {
 	Hash() Hash
 	Type() ObjectType
-	SetType(kind ObjectType)
 	Size() int64
-	SetSize(size int64)
 	Reader() (io.ReadCloser, error)
-	Writer() (io.WriteCloser, error)
 }
 type ObjectReader interface {
 	EncodedObject(kind ObjectType, id Hash) (EncodedObject, error)

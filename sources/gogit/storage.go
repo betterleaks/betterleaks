@@ -2,150 +2,288 @@ package gogit
 
 import (
 	"bufio"
-	"compress/zlib"
+	"bytes"
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
-	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
+	"golang.org/x/sync/semaphore"
 )
 
-// repositoryFS routes shared metadata to commondir and per-worktree state to
-// gitdir. Both sides are confined independently by os.Root.
-type repositoryFS struct {
-	billy.Filesystem
-	common billy.Filesystem
+// ErrPartialClone reports a missing Git object in a repository configured with
+// a promisor remote or partial clone filter. Local Git scans read only on-disk
+// objects and never fetch omitted objects from a remote.
+var ErrPartialClone = errors.New("partial clone is missing required Git objects")
+
+type missingObjectError struct{}
+
+func (missingObjectError) Error() string { return gitobj.ErrObjectNotFound.Error() }
+func (missingObjectError) Unwrap() error { return gitobj.ErrObjectNotFound }
+
+// objectStorage reads immutable repository metadata and objects through
+// persistent os.Root handles, bounded caches, and lazy pack indexes.
+type objectStorage struct {
+	gitRoot, commonRoot *os.Root
+	gitDir, commonDir   string
+	objectStores        []objectStore // [0] is primary objects dir; [1:] are alternates.
+	cfg                 *config.Config
+	hashSize            int
+	partialClone        bool
+	reftable            bool
+	refsOnce            sync.Once
+	refs                map[gitobj.ReferenceName]*gitobj.Reference
+	refsErr             error
+	packedOnce          sync.Once
+	packedRefs          map[gitobj.ReferenceName]*gitobj.Reference
+	packedErr           error
+	objects             *objectCache
+	loads               [256]loadShard
+	commits             [4096]atomic.Pointer[gitobj.Commit] // Decoded <=4 KiB commits.
+	inflaters           sync.Pool
+	ctx                 context.Context
+	limit               int64
+	packs               []*objectPack
+	shallow             map[gitobj.Hash]struct{}
+	largeSem            *semaphore.Weighted
+	logger              *slog.Logger
 }
 
-func (f repositoryFS) target(name string) billy.Filesystem {
-	if f.common == nil {
-		return f.Filesystem
-	}
-	name = filepath.ToSlash(filepath.Clean(name))
-	if name == "logs/HEAD" || strings.HasPrefix(name, "refs/") && worktreeRef(name+"/") {
-		return f.Filesystem
-	}
-	first, _, _ := strings.Cut(name, "/")
-	switch first {
-	case "objects", "refs", "packed-refs", "config", "branches", "hooks", "info", "remotes", "logs", "shallow", "worktrees":
-		return f.common
-	}
-	return f.Filesystem
+const (
+	deltaSniffMinBytes   = 1 << 20
+	largeObjectGateBytes = 4 << 20
+	hugeObjectGateBytes  = 16 << 20
+)
+
+var errSkippedBinary = errors.New("skipped non-archive binary blob")
+
+type binarySkipPolicy struct {
+	path         string
+	maxBlobBytes int64
+	checkArchive bool
+	enabled      bool
 }
 
-// worktreeRef reports whether every linked worktree has its own version of a
-// ref: root refs such as HEAD, and the refs in three namespaces.
-func worktreeRef(name string) bool {
-	rest, ok := strings.CutPrefix(name, "refs/")
-	namespace, _, nested := strings.Cut(rest, "/")
-	return !ok || nested && (namespace == "bisect" || namespace == "rewritten" || namespace == "worktree")
-}
-func (f repositoryFS) Open(n string) (billy.File, error) { return f.target(n).Open(n) }
-func (f repositoryFS) OpenFile(n string, flags int, mode os.FileMode) (billy.File, error) {
-	return f.target(n).OpenFile(n, flags, mode)
-}
-func (f repositoryFS) Stat(n string) (os.FileInfo, error)  { return f.target(n).Stat(n) }
-func (f repositoryFS) Lstat(n string) (os.FileInfo, error) { return f.target(n).Lstat(n) }
-func (f repositoryFS) ReadDir(n string) ([]os.FileInfo, error) {
-	entries, err := f.target(n).ReadDir(n)
-	if err != nil || f.common == nil || filepath.Clean(n) != "refs" {
-		return entries, err
+//nolint:exhaustruct // Unspecified storage fields and sync primitives start at their zero values.
+func (s *Source) open(ctx context.Context) (*objectStorage, func(), error) {
+	l, err := discover(s.RepoPath)
+	if err != nil {
+		return nil, nil, err
 	}
-	// Listing common refs alone cannot discover namespaces that exist only in
-	// the selected worktree. Replace the common private namespaces with this
-	// worktree's entries, just as target routes subsequent reads.
-	private := func(name string) bool { return worktreeRef("refs/" + name + "/") }
-	entries = slices.DeleteFunc(entries, func(e os.FileInfo) bool { return private(e.Name()) })
-	local, err := f.Filesystem.ReadDir(n)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	for _, entry := range local {
-		if private(entry.Name()) {
-			entries = append(entries, entry)
+	var root string
+	if !s.AllowExternalObjects {
+		if root, err = l.storeRoot(); err != nil {
+			return nil, nil, err
 		}
 	}
-	return entries, nil
-}
-
-// An alternate names an object directory, whose basename need not be objects.
-// Expose only that directory through the scanner's logical objects/ namespace.
-type objectDirectoryFS struct{ billy.Filesystem }
-
-func objectPath(name string) string {
-	name = filepath.ToSlash(filepath.Clean(name))
-	if name == "objects" {
-		return "."
+	store := &objectStorage{
+		gitDir: l.gitDir, commonDir: l.common, hashSize: 20,
+		ctx: ctx, limit: max(s.MaxBlobBytes, defaultMaxBlobBytes),
+		largeSem: semaphore.NewWeighted(2), logger: s.Logger,
 	}
-	if strings.HasPrefix(name, "objects/") {
-		return strings.TrimPrefix(name, "objects/")
+	ok := false
+	defer func() {
+		if !ok {
+			store.close()
+		}
+	}()
+	if store.gitRoot, err = os.OpenRoot(l.gitDir); err != nil {
+		return nil, nil, err
 	}
-	return "../" + name // os.Root rejects access outside the object directory.
-}
-func (f objectDirectoryFS) Open(name string) (billy.File, error) {
-	return f.Filesystem.Open(objectPath(name))
-}
-func (f objectDirectoryFS) OpenFile(name string, flags int, mode os.FileMode) (billy.File, error) {
-	return f.Filesystem.OpenFile(objectPath(name), flags, mode)
-}
-func (f objectDirectoryFS) Stat(name string) (os.FileInfo, error) {
-	return f.Filesystem.Stat(objectPath(name))
-}
-func (f objectDirectoryFS) Lstat(name string) (os.FileInfo, error) {
-	return f.Filesystem.Lstat(objectPath(name))
-}
-func (f objectDirectoryFS) ReadDir(name string) ([]os.FileInfo, error) {
-	return f.Filesystem.ReadDir(objectPath(name))
-}
-func alternateFS(path string) readOnlyFS {
-	return readOnlyFS{Filesystem: objectDirectoryFS{gitfs.New(path)}, objectRoot: path, pool: nil}
+	if l.common == l.gitDir {
+		store.commonRoot = store.gitRoot
+	} else if store.commonRoot, err = os.OpenRoot(l.common); err != nil {
+		return nil, nil, err
+	}
+	if err = store.openObjectStores(l.common, root, s.AllowExternalObjects, gitfs.NewFilePool(ctx, 64)); err != nil {
+		return nil, nil, err
+	}
+	if store.shallow, err = readShallow(store.commonRoot); err != nil {
+		return nil, nil, err
+	}
+	if err = store.loadConfig(); err != nil {
+		return nil, nil, err
+	}
+	if err = store.openPacks(); err != nil {
+		return nil, nil, err
+	}
+	budget := s.CacheMiB
+	if budget == 0 {
+		var total int64
+		for _, p := range store.packs {
+			total += p.end
+		}
+		budget = 64
+		if total > 0 && total <= 24<<20 {
+			budget = 24
+		} else if total > 512<<20 {
+			budget = min(64+int((total-(512<<20))>>24), 224)
+		}
+	}
+	store.objects = newObjectCacheWithPacks(gitobj.FileSize(budget)<<20, len(store.packs) > 0)
+	ok = true
+	return store, store.close, nil
 }
 
-func (s *objectStorage) Filesystem() billy.Filesystem    { return s.fs }
-func (s *objectStorage) Config() (*config.Config, error) { return s.cfg, nil }
-func (s *objectStorage) loadConfig() error {
-	raw, err := readLimited(s.fs, "config", 16<<20)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (s *objectStorage) openObjectStores(common, storeRoot string, allowExternal bool, pool *gitfs.FilePool) error {
+	seen := make(map[string]bool)
+	addStore := func(displayPath, resolved string) ([]string, error) {
+		if info, err := os.Stat(resolved); err != nil {
+			return nil, err
+		} else if !info.IsDir() {
+			return nil, fmt.Errorf("git storage %q is not a directory", displayPath)
+		}
+		root, err := os.OpenRoot(resolved)
+		if err != nil {
+			return nil, err
+		}
+		s.objectStores = append(s.objectStores, objectStore{root: root, pool: pool})
+		seen[resolved] = true
+		return readAlternates(root)
+	}
+
+	var alternates []string
+	objectsPath := filepath.Join(common, "objects")
+	if info, err := os.Lstat(objectsPath); err == nil {
+		isSymlink := info.Mode()&os.ModeSymlink != 0
+		if !isSymlink && !info.IsDir() {
+			return fmt.Errorf("git storage %q is not a directory", objectsPath)
+		}
+		resolved, err := filepath.EvalSymlinks(objectsPath)
+		if err != nil {
+			return err
+		}
+		if isSymlink && !allowExternal && !withinResolved(storeRoot, resolved) {
+			return fmt.Errorf("%w: %s", ErrExternalStore, objectsPath)
+		}
+		if alternates, err = addStore(objectsPath, resolved); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	c, err := parseRepositoryConfig(raw)
+	envDirs, err := objectDirsFromEnv()
 	if err != nil {
 		return err
 	}
-	if err := checkExtensions(c); err != nil {
+	for alternates = append(envDirs, alternates...); len(alternates) > 0; {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		path := alternates[0]
+		alternates = alternates[1:]
+		resolved, err := filepath.EvalSymlinks(path)
+		if !allowExternal && (err != nil || !withinResolved(storeRoot, resolved)) {
+			return errors.Join(err, fmt.Errorf("%w: %s", ErrExternalStore, path))
+		}
+		if err != nil {
+			return err
+		}
+		if seen[resolved] {
+			continue
+		}
+		if len(seen) >= 4096 {
+			return errors.New("git alternate directories exceed 4096")
+		}
+		nested, err := addStore(path, resolved)
+		if err != nil {
+			return err
+		}
+		alternates = append(alternates, nested...)
+	}
+	return nil
+}
+
+func (s *objectStorage) close() {
+	for _, p := range s.packs {
+		p.index.Close()
+		p.file.Close()
+	}
+	s.packs = nil
+	s.drainInflaters()
+	for _, store := range s.objectStores {
+		store.root.Close()
+	}
+	s.objectStores = nil
+	if s.commonRoot != nil && s.commonRoot != s.gitRoot {
+		s.commonRoot.Close()
+	}
+	if s.gitRoot != nil {
+		s.gitRoot.Close()
+	}
+	s.commonRoot, s.gitRoot = nil, nil
+}
+
+func (s *objectStorage) isWorktree() bool {
+	return s.gitRoot != nil && s.commonRoot != nil && s.gitRoot != s.commonRoot
+}
+func (s *objectStorage) objectHashSize() int    { return max(s.hashSize, 20) }
+func (s *objectStorage) Config() *config.Config { return s.cfg }
+
+func readShallow(root *os.Root) (map[gitobj.Hash]struct{}, error) {
+	data, err := readLimitedRoot(root, "shallow", maxShallowBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[gitobj.Hash]struct{})
+	for line := range strings.SplitSeq(data, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if !gitobj.IsHash(line) {
+			return nil, errors.New("malformed Git shallow file")
+		}
+		ids[gitobj.NewHash(line)] = struct{}{}
+	}
+	return ids, nil
+}
+
+func (s *objectStorage) loadConfig() error {
+	raw, err := readLimitedRoot(s.commonRoot, "config", 16<<20)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	worktreeConfig, _ := parseConfigBool(c.Raw.Section("extensions").Option("worktreeconfig"))
-	if worktreeConfig {
-		worktree, err := readLimited(s.fs, "config.worktree", 16<<20)
+	decoded, err := decodeRepositoryConfig(raw)
+	if err != nil {
+		return err
+	}
+	if err := checkRawExtensions(decoded); err != nil {
+		return err
+	}
+	if ok, _ := parseConfigBool(decoded.Section("extensions").Option("worktreeconfig")); ok {
+		worktree, err := readLimitedRoot(s.gitRoot, "config.worktree", 16<<20)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if worktree != "" {
-			overlay, err := parseRepositoryConfig(worktree)
+			overlay, err := decodeRepositoryConfig(worktree)
 			if err != nil {
 				return err
 			}
-			mergeWorktreeConfig(c.Raw, overlay.Raw)
-			c, err = projectRepositoryConfig(c.Raw)
-			if err != nil {
-				return err
-			}
+			mergeWorktreeConfig(decoded, overlay)
 		}
 	}
-	format := strings.ToLower(c.Raw.Section("extensions").Option("objectformat"))
-	switch format {
+	c, err := projectRepositoryConfig(decoded)
+	if err != nil {
+		return err
+	}
+	switch format := strings.ToLower(decoded.Section("extensions").Option("objectformat")); format {
 	case "", "sha1":
 		c.Extensions.ObjectFormat = gitobj.SHA1
 	case "sha256":
@@ -154,440 +292,400 @@ func (s *objectStorage) loadConfig() error {
 		return fmt.Errorf("unsupported Git object format %q", format)
 	}
 	s.cfg = c
+	s.hashSize = gitobj.FromObjectFormat(c.Extensions.ObjectFormat).Size()
 	s.partialClone = hasPartialCloneConfig(c)
-	s.reftable = strings.EqualFold(c.Raw.Section("extensions").Option("refstorage"), "reftable")
+	s.reftable = strings.EqualFold(decoded.Section("extensions").Option("refstorage"), "reftable")
 	return nil
 }
 
-func hasPartialCloneConfig(c *config.Config) bool {
-	if c == nil || c.Raw == nil {
-		return false
-	}
-	if c.Raw.HasSection("extensions") && c.Raw.Section("extensions").Option("partialclone") != "" {
-		return true
-	}
-	if !c.Raw.HasSection("remote") {
-		return false
-	}
-	for _, remote := range c.Raw.Section("remote").Subsections {
-		if value := remote.Options.Get("promisor"); value != "" {
-			if enabled, err := parseConfigBool(value); err == nil && enabled {
-				return true
-			}
-		}
-	}
-	return false
+func (s *objectStorage) EncodedObject(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
+	return s.encodedObject(kind, id, true)
 }
 
-// Preserve the formats accepted by the v6 source. Silently ignoring a future
-// extension could interpret its objects or references incorrectly.
-func checkExtensions(c *config.Config) error {
-	version := c.Raw.Section("core").Option("repositoryformatversion")
-	if version == "" {
-		version = "0"
-	}
-	number, err := strconv.ParseUint(version, 10, 32)
-	if err != nil || number > 1 {
-		return fmt.Errorf("unsupported Git repository format version %q", version)
-	}
-	for _, option := range c.Raw.Section("extensions").Options {
-		name, value := strings.ToLower(option.Key), strings.ToLower(option.Value)
-		switch name {
-		case "noop", "partialclone":
-			continue
-		case "worktreeconfig", "preciousobjects":
-			if _, err := parseConfigBool(value); err == nil {
-				continue
-			}
-		case "noop-v1", "objectformat", "relativeworktrees", "refstorage":
-			if number != 1 {
-				return fmt.Errorf("core.repositoryformatversion does not support extension: %s", name)
-			}
-			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") || name == "refstorage" && (value == "files" || value == "reftable") {
-				continue
-			}
-		}
-		return fmt.Errorf("unknown extension: %s", name)
-	}
-	return nil
+func (s *objectStorage) EncodedObjectUncached(kind gitobj.ObjectType, id gitobj.Hash) (gitobj.EncodedObject, error) {
+	return s.encodedObject(kind, id, false)
 }
 
-func (s *objectStorage) readLoose(id gitobj.Hash, cacheLeaf bool) (*storedObject, error) {
-	hex := id.String()
-	for _, fs := range append([]readOnlyFS{s.fs}, s.alternates...) {
-		f, err := fs.Open("objects/" + hex[:2] + "/" + hex[2:])
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+func (s *objectStorage) encodedObject(kind gitobj.ObjectType, id gitobj.Hash, cacheLeaf bool) (gitobj.EncodedObject, error) {
+	o, err := s.readWithOptions(id, cacheLeaf, binarySkipPolicy{path: "", maxBlobBytes: 0, checkArchive: false, enabled: false})
+	if err != nil {
+		return nil, err
+	}
+	if kind != gitobj.AnyObject && o.kind != kind {
+		return nil, gitobj.ErrObjectNotFound
+	}
+	return o, nil
+}
+
+// ObjectType follows pack delta bases using only record headers.
+func (s *objectStorage) ObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
+	if err := s.ctx.Err(); err != nil {
+		return gitobj.AnyObject, err
+	}
+	pack, offset, err := s.locate(id)
+	if err != nil {
+		return gitobj.AnyObject, err
+	}
+	var input *packInflater
+	defer func() {
+		if input != nil {
+			s.putInflater(input)
 		}
+	}()
+	for range maxDeltaChain + 1 {
+		if err := s.ctx.Err(); err != nil {
+			return gitobj.AnyObject, err
+		}
+		if pack == nil {
+			if cached, ok := s.objects.Get(id); ok {
+				return cached.Type(), nil
+			}
+			return s.looseObjectType(id)
+		}
+		if cached, ok := s.objects.GetPacked(pack.idx, offset); ok {
+			return cached.kind, nil
+		}
+		if offset < 12 || offset >= pack.end {
+			return gitobj.AnyObject, errors.New("git pack offset out of bounds")
+		}
+		if input == nil {
+			input = s.getInflater()
+		}
+		header, err := input.readHeader(pack, offset, math.MaxInt64)
 		if err != nil {
-			return nil, err
+			return gitobj.AnyObject, err
 		}
-		obj, err := s.decodeLoose(f, id)
-		closeErr := f.Close()
-		if err != nil || closeErr != nil {
-			return nil, errors.Join(err, closeErr)
+		switch header.Type {
+		case gitobj.OFSDeltaObject:
+			offset = header.BaseOffset
+		case gitobj.REFDeltaObject:
+			id = header.BaseID
+			if pack, offset, err = s.locate(id); err != nil {
+				return gitobj.AnyObject, err
+			}
+		default:
+			return header.Type, nil
 		}
-		if cacheLeaf && obj.kind != gitobj.CommitObject {
-			s.keep(obj)
+	}
+	return gitobj.AnyObject, limitf("git object type delta chain exceeds %d", maxDeltaChain)
+}
+
+func (s *objectStorage) openLoose(id gitobj.Hash) (*os.File, error) {
+	hexID := id.String()
+	rel := hexID[:2] + "/" + hexID[2:]
+	for _, store := range s.objectStores {
+		if f, _, err := gitfs.OpenRegular(store.root, rel); !errors.Is(err, os.ErrNotExist) {
+			return f, err
 		}
-		return obj, nil
 	}
 	return nil, missingObjectError{}
 }
-func (s *objectStorage) decodeLoose(f io.Reader, id gitobj.Hash) (*storedObject, error) {
-	z, err := zlib.NewReader(contextReader{s.ctx, f})
-	if err != nil {
-		return nil, err
+
+// withZlib runs fn with a pooled packInflater positioned at r's zlib stream.
+func (s *objectStorage) withZlib(r io.Reader, fn func(*packInflater) error) error {
+	inf := s.getInflater()
+	defer s.putInflater(inf)
+	cr := contextReader{ctx: s.ctx, r: r}
+	if inf.br == nil {
+		inf.br = bufio.NewReaderSize(cr, 64<<10)
+	} else {
+		inf.br.Reset(cr)
 	}
-	defer z.Close()
-	r := bufio.NewReader(z)
-	var header strings.Builder
-	terminated := false
-	for range 64 {
-		b, err := r.ReadByte()
-		if err != nil {
-			return nil, err
-		}
-		if b == 0 {
-			terminated = true
-			break
-		}
-		header.WriteByte(b)
+	if err := inf.resetZlib(inf.br); err != nil {
+		return err
 	}
-	kind, size, ok := strings.Cut(header.String(), " ")
-	if !ok || !terminated {
-		return nil, errors.New("invalid loose Git object header")
-	}
-	typ, err := plumbing.ParseObjectType(kind)
-	if err != nil || typ.IsDelta() || typ == plumbing.AnyObject {
-		return nil, errors.New("invalid loose Git object type")
-	}
-	n, err := strconv.ParseInt(size, 10, 64)
-	if err != nil || n < 0 {
-		return nil, errors.New("invalid loose Git object size")
-	}
-	if n > s.limit {
-		return nil, limitf("object size %d exceeds reconstruction limit %d", n, s.limit)
-	}
-	var out strings.Builder
-	out.Grow(int(n))
-	_, err = io.Copy(&out, io.LimitReader(contextReader{s.ctx, r}, n+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(out.Len()) != n {
-		return nil, errors.New("loose Git object size mismatch")
-	}
-	return &storedObject{id: id, kind: typ, raw: out.String(), work: inflateWork * float64(out.Len())}, nil
+	return errors.Join(fn(inf), inf.reader.Close())
 }
 
-func (s *objectStorage) HashesWithPrefix(prefix []byte) ([]gitobj.Hash, error) {
+func (s *objectStorage) looseObjectType(id gitobj.Hash) (gitobj.ObjectType, error) {
+	f, err := s.openLoose(id)
+	if err != nil {
+		return gitobj.AnyObject, err
+	}
+	var kind gitobj.ObjectType
+	err = s.withZlib(f, func(inf *packInflater) error {
+		var hdr [8]byte
+		for have := 0; have < len(hdr); {
+			n, rerr := inf.reader.Read(hdr[have:])
+			have += n
+			if sp := bytes.IndexByte(hdr[:have], ' '); sp >= 0 {
+				var perr error
+				kind, perr = gitobj.ParseObjectType(string(hdr[:sp]))
+				return perr
+			}
+			if rerr != nil {
+				return rerr
+			}
+		}
+		return errors.New("invalid loose Git object type")
+	})
+	return kind, errors.Join(err, f.Close())
+}
+
+func (s *objectStorage) readLoose(id gitobj.Hash, cacheLeaf bool) (*storedObject, error) {
+	f, err := s.openLoose(id)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := s.decodeLoose(f, id)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if cacheLeaf && obj.kind != gitobj.CommitObject {
+		s.objects.Put(obj)
+	}
+	return obj, nil
+}
+
+func (s *objectStorage) decodeLoose(r io.Reader, id gitobj.Hash) (*storedObject, error) {
+	var obj *storedObject
+	err := s.withZlib(r, func(inf *packInflater) error {
+		have, nul, eof := 0, -1, false
+		for nul < 0 && have < 64 && !eof {
+			n, rerr := inf.reader.Read(inf.buffer[have:])
+			have += n
+			nul = bytes.IndexByte(inf.buffer[:min(have, 64)], 0)
+			if rerr == io.EOF {
+				eof = true
+			} else if rerr != nil {
+				return rerr
+			}
+		}
+		kindStr, sizeStr, ok := "", "", false
+		if nul >= 0 {
+			kindStr, sizeStr, ok = strings.Cut(string(inf.buffer[:nul]), " ")
+		}
+		if !ok {
+			return errors.New("invalid loose Git object header")
+		}
+		typ, err := gitobj.ParseObjectType(kindStr)
+		if err != nil {
+			return err
+		}
+		size, err := strconv.ParseInt(sizeStr, 10, 64)
+		if err != nil || size < 0 {
+			return errors.New("invalid loose Git object size")
+		}
+		if size > s.limit {
+			return limitf("object size %d exceeds reconstruction limit %d", size, s.limit)
+		}
+		prefix := inf.buffer[nul+1 : have]
+		if int64(len(prefix)) > size || (eof && int64(len(prefix)) != size) {
+			return errors.New("loose Git object size mismatch")
+		}
+		raw := string(prefix)
+		if !eof {
+			if raw, err = inf.readBody(s.ctx, int(size), prefix); err != nil {
+				return err
+			}
+		}
+		obj = &storedObject{id: id, kind: typ, raw: raw, work: inflateWork * float64(len(raw))}
+		return nil
+	})
+	return obj, err
+}
+
+func (s *objectStorage) parents(c *gitobj.Commit) []gitobj.Hash {
+	if _, ok := s.shallow[c.Hash]; ok {
+		return nil
+	}
+	return c.ParentHashes
+}
+
+func (s *objectStorage) read(id gitobj.Hash) (*storedObject, error) {
+	return s.readWithOptions(id, true, binarySkipPolicy{path: "", maxBlobBytes: 0, checkArchive: false, enabled: false})
+}
+
+func (s *objectStorage) canReuseLoad(load *objectLoad, skip binarySkipPolicy) bool {
+	if errors.Is(load.err, errSkippedBinary) {
+		return skip.enabled && (!skip.checkArchive || (load.skip.checkArchive && load.skip.path == skip.path))
+	}
+	if isLimit(load.err) && load.skip.enabled && load.skip.maxBlobBytes > 0 && load.skip.maxBlobBytes < s.limit {
+		return skip.enabled && skip.maxBlobBytes > 0 && skip.maxBlobBytes <= load.skip.maxBlobBytes
+	}
+	return true
+}
+
+func (s *objectStorage) readWithOptions(id gitobj.Hash, cacheLeaf bool, skip binarySkipPolicy) (*storedObject, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
 	}
-	seen := make(map[gitobj.Hash]struct{})
-	for _, p := range s.packs {
-		ids, err := p.index.HashesWithPrefix(prefix)
-		if err != nil {
+	pack, offset, err := s.locate(id)
+	if err != nil {
+		return nil, err
+	}
+	lookup := func() *storedObject {
+		if pack == nil {
+			if o, ok := s.objects.Get(id); ok {
+				stored, _ := o.(*storedObject)
+				return stored
+			}
+			return nil
+		}
+		if o, ok := s.objects.GetPacked(pack.idx, offset); ok {
+			return o.withID(id)
+		}
+		return nil
+	}
+
+	shard := &s.loads[id.Bytes()[0]]
+	for {
+		if err := s.ctx.Err(); err != nil {
 			return nil, err
 		}
-		for _, id := range ids {
-			seen[id] = struct{}{}
+		if o := lookup(); o != nil {
+			return o, nil
 		}
-	}
-	for _, fs := range append([]readOnlyFS{s.fs}, s.alternates...) {
-		var dirs []string
-		if len(prefix) > 0 {
-			dirs = []string{hex.EncodeToString(prefix[:1])}
-		} else {
-			entries, err := fs.ReadDir("objects")
-			if err != nil {
-				return nil, err
+		shard.mu.Lock()
+		if load := shard.pending[id]; load != nil {
+			if load.done == nil {
+				load.done = make(chan struct{})
 			}
-			for _, e := range entries {
-				if len(e.Name()) == 2 {
-					if _, err := hex.DecodeString(e.Name()); err == nil {
-						dirs = append(dirs, e.Name())
-					}
+			done := load.done
+			shard.mu.Unlock()
+			select {
+			case <-done:
+				if s.canReuseLoad(load, skip) {
+					return load.obj, load.err
 				}
-			}
-		}
-		for _, d := range dirs {
-			entries, err := fs.ReadDir("objects/" + d)
-			if errors.Is(err, os.ErrNotExist) {
 				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			for _, e := range entries {
-				h := d + e.Name()
-				if len(h) == gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size()*2 && gitobj.IsHash(h) && strings.HasPrefix(h, hex.EncodeToString(prefix)) {
-					seen[gitobj.NewHash(h)] = struct{}{}
-				}
+			case <-s.ctx.Done():
+				return nil, s.ctx.Err()
 			}
 		}
+		if o := lookup(); o != nil {
+			shard.mu.Unlock()
+			return o, nil
+		}
+		load := &objectLoad{skip: skip} //nolint:exhaustruct // done, obj, and err are populated on demand.
+		if shard.pending == nil {
+			shard.pending = make(map[gitobj.Hash]*objectLoad)
+		}
+		shard.pending[id] = load
+		shard.mu.Unlock()
+		defer func() {
+			shard.mu.Lock()
+			delete(shard.pending, id)
+			if load.done != nil {
+				close(load.done)
+			}
+			shard.mu.Unlock()
+		}()
+		if pack != nil {
+			load.obj, load.err = s.readPacked(pack, offset, id, cacheLeaf, skip)
+		} else {
+			load.obj, load.err = s.readLoose(id, cacheLeaf)
+		}
+		return load.obj, load.err
 	}
-	ids := make([]gitobj.Hash, 0, len(seen))
-	for id := range seen {
+}
+
+type loadShard struct {
+	mu      sync.Mutex
+	pending map[gitobj.Hash]*objectLoad
+}
+
+type objectLoad struct {
+	done chan struct{}
+	skip binarySkipPolicy
+	obj  *storedObject
+	err  error
+}
+
+func (s *objectStorage) locate(id gitobj.Hash) (*objectPack, int64, error) {
+	for _, p := range s.packs {
+		if offset, err := p.index.FindOffset(id); !errors.Is(err, gitobj.ErrObjectNotFound) {
+			return p, offset, err
+		}
+	}
+	return nil, 0, nil
+}
+
+func (s *objectStorage) bucketHashes(prefix byte) ([]gitobj.Hash, error) {
+	var ids []gitobj.Hash
+	if err := s.ForEachHashWithPrefix(hex.EncodeToString([]byte{prefix}), func(id gitobj.Hash) bool {
 		ids = append(ids, id)
+		return true
+	}); err != nil {
+		return nil, err
+	}
+	if len(ids) > 1 {
+		gitobj.HashesSort(ids)
+		ids = slices.Compact(ids)
 	}
 	return ids, nil
 }
 
-// ForEachHashWithPrefix streams revision candidates. Copies in multiple packs
-// or alternate stores may be visited more than once; the resolver only needs
-// to retain one eligible candidate to detect a second distinct match.
 func (s *objectStorage) ForEachHashWithPrefix(prefix string, yield func(gitobj.Hash) bool) error {
-	stopped := false
-	visit := func(id gitobj.Hash) bool {
-		stopped = !yield(id)
-		return !stopped
-	}
 	for _, pack := range s.packs {
-		if err := pack.index.ForEachHashWithPrefix(prefix, visit); err != nil {
+		stopped := false
+		if err := pack.index.ForEachHashWithPrefix(prefix, func(id gitobj.Hash) bool {
+			stopped = !yield(id)
+			return !stopped
+		}); err != nil || stopped {
 			return err
 		}
-		if stopped {
-			return nil
-		}
 	}
-	var dirs []string
-	if len(prefix) == 1 {
+	size := s.objectHashSize() * 2
+	for _, store := range s.objectStores {
 		for _, digit := range "0123456789abcdef" {
-			dirs = append(dirs, prefix+string(digit))
-		}
-	} else {
-		dirs = []string{prefix[:2]}
-	}
-	size := gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size() * 2
-	for _, fs := range append([]readOnlyFS{s.fs}, s.alternates...) {
-		for _, dir := range dirs {
+			dir := prefix[:min(len(prefix), 2)]
+			if len(prefix) == 1 {
+				dir = prefix + string(digit)
+			}
 			if err := s.ctx.Err(); err != nil {
 				return err
 			}
-			entries, err := fs.ReadDir("objects/" + dir)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
+			entries, err := store.readFanoutDir(dir)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 			for _, entry := range entries {
 				if err := s.ctx.Err(); err != nil {
 					return err
 				}
-				id := dir + entry.Name()
-				if len(id) == size && strings.HasPrefix(id, prefix) && gitobj.IsHash(id) && !visit(gitobj.NewHash(id)) {
+				if id := dir + entry.Name(); len(id) == size && strings.HasPrefix(id, prefix) && gitobj.IsHash(id) && !yield(gitobj.NewHash(id)) {
 					return nil
 				}
 			}
+			if len(prefix) != 1 {
+				break
+			}
 		}
 	}
 	return nil
 }
 
-func (s *objectStorage) loadRefs() error {
-	s.refsOnce.Do(func() { s.refsErr = s.readRefs() })
-	return s.refsErr
-}
-func (s *objectStorage) loadPackedRefs() error {
-	s.packedOnce.Do(func() { s.packedErr = s.readPackedRefs() })
-	return s.packedErr
-}
-func (s *objectStorage) readPackedRefs() error {
-	if s.reftable {
-		return s.readReftableRefs()
-	}
-	s.packedRefs = make(map[gitobj.ReferenceName]*gitobj.Reference)
-	if f, err := s.fs.Open("packed-refs"); err == nil {
-		defer f.Close()
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 4096), 1<<20)
-		for scanner.Scan() {
-			if err := s.ctx.Err(); err != nil {
-				return err
-			}
-			line := scanner.Text()
-			if line == "" || line[0] == '#' || line[0] == '^' {
-				continue
-			}
-			id, name, ok := strings.Cut(line, " ")
-			if !ok {
-				return errors.New("malformed packed Git reference")
-			}
-			ref, err := s.parseRef(name, id)
-			if err != nil {
-				return err
-			}
-			s.packedRefs[ref.Name()] = ref
-		}
-		if err := scanner.Err(); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+type storedObject struct {
+	id   gitobj.Hash
+	kind gitobj.ObjectType
+	raw  string
+	work float64
 }
 
-// readReftableRefs fills in for packed-refs, with no loose refs to override it.
-// A linked worktree has a stack of its own beside the shared one.
-func (s *objectStorage) readReftableRefs() error {
-	read := func(root string) (map[gitobj.ReferenceName]*gitobj.Reference, error) {
-		stack, err := openReftables(s.ctx, storageFS(root), "reftable", gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size())
-		if err != nil {
-			return nil, err
-		}
-		return stack.readRefs(s.ctx)
+func (o *storedObject) withID(id gitobj.Hash) *storedObject {
+	if o.id == id {
+		return o
 	}
-	refs, err := read(s.fs.objectRoot)
-	if err != nil {
-		return err
-	}
-	if s.fs.Root() != s.fs.objectRoot {
-		local, err := read(s.fs.Root())
-		if err != nil {
-			return err
-		}
-		maps.DeleteFunc(refs, func(name gitobj.ReferenceName, _ *gitobj.Reference) bool { return worktreeRef(name.String()) })
-		maps.Copy(refs, local)
-	}
-	s.packedRefs = refs
-	return nil
+	return &storedObject{id: id, kind: o.kind, raw: o.raw, work: o.work}
 }
-func (s *objectStorage) readRefs() error {
-	if err := s.loadPackedRefs(); err != nil {
-		return err
-	}
-	s.refs = maps.Clone(s.packedRefs)
-	if s.reftable {
-		// Root refs such as ORIG_HEAD resolve by name but are not history roots.
-		maps.DeleteFunc(s.refs, func(name gitobj.ReferenceName, _ *gitobj.Reference) bool {
-			return name != gitobj.HEAD && !strings.HasPrefix(name.String(), "refs/")
-		})
-		return nil
-	}
-	var walk func(string, int) error
-	walk = func(path string, depth int) error {
-		if err := s.ctx.Err(); err != nil {
-			return err
-		}
-		if depth > 128 {
-			return errors.New("git reference nesting exceeds 128")
-		}
-		entries, err := s.fs.ReadDir(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			name := path + "/" + e.Name()
-			if e.IsDir() {
-				if err := walk(name, depth+1); err != nil {
-					return err
-				}
-				continue
-			}
-			raw, err := readLimited(s.fs, name, 1<<20)
-			if errors.Is(err, os.ErrNotExist) {
-				continue // A ref can disappear between listing and opening it.
-			}
-			if err != nil {
-				return err
-			}
-			ref, err := s.parseRef(name, strings.TrimSpace(raw))
-			if err != nil {
-				return err
-			}
-			s.refs[ref.Name()] = ref
-		}
-		return nil
-	}
-	if err := walk("refs", 0); err != nil {
-		return err
-	}
-	raw, err := readLimited(s.fs, "HEAD", 1<<20)
-	if err != nil {
-		return err
-	}
-	ref, err := s.parseRef("HEAD", strings.TrimSpace(raw))
-	if err != nil {
-		return err
-	}
-	s.refs[ref.Name()] = ref
-	return nil
+
+func (o *storedObject) Hash() gitobj.Hash       { return o.id }
+func (o *storedObject) Type() gitobj.ObjectType { return o.kind }
+func (o *storedObject) Size() int64             { return int64(len(o.raw)) }
+func (o *storedObject) Text() string            { return o.raw }
+func (o *storedObject) Reader() (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(o.raw)), nil
 }
-func (s *objectStorage) parseRef(name, value string) (*gitobj.Reference, error) {
-	n := gitobj.ReferenceName(name)
-	// Existing refs can have names (for example refs/heads/-r) which v5's
-	// creation validator rejects. Storage safety is the relevant constraint.
-	if !n.IsSafe() {
-		return nil, fmt.Errorf("unsafe Git reference name %q", name)
-	}
-	if target, ok := strings.CutPrefix(value, "ref: "); ok {
-		t := gitobj.ReferenceName(target)
-		if !t.IsSafe() {
-			return nil, fmt.Errorf("unsafe Git symbolic reference target %q", target)
-		}
-		return gitobj.NewSymbolicReference(n, t), nil
-	}
-	// Git ignores what follows the ID, such as FETCH_HEAD's description.
-	if end := strings.IndexAny(value, " \t\r\n"); end > 0 {
-		value = value[:end]
-	}
-	if !gitobj.IsHash(value) || len(value) != gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size()*2 {
-		return nil, fmt.Errorf("invalid Git ref %s", name)
-	}
-	return gitobj.NewHashReference(n, gitobj.NewHash(value)), nil
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
 }
-func (s *objectStorage) Reference(name gitobj.ReferenceName) (*gitobj.Reference, error) {
-	if err := s.ctx.Err(); err != nil {
-		return nil, err
+
+func (r contextReader) Read(b []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
 	}
-	if !name.IsSafe() {
-		return nil, gitobj.ErrReferenceNotFound
-	}
-	if s.reftable && name != "FETCH_HEAD" && name != "MERGE_HEAD" {
-		return s.packedRef(name) // Git keeps only those two as files.
-	}
-	// Resolve only the requested ref. An unrelated broken ref or an in-flight
-	// lock file must not prevent an explicitly selected history scan. This also
-	// admits root pseudorefs such as ORIG_HEAD, which are not history roots.
-	info, err := s.fs.Stat(name.String())
-	if err == nil && !info.IsDir() {
-		raw, err := readLimited(s.fs, name.String(), 1<<20)
-		if err == nil && len(raw) > 0 {
-			return s.parseRef(name.String(), strings.TrimSpace(raw))
-		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	return s.packedRef(name)
-}
-func (s *objectStorage) packedRef(name gitobj.ReferenceName) (*gitobj.Reference, error) {
-	if err := s.loadPackedRefs(); err != nil {
-		return nil, err
-	}
-	r := s.packedRefs[name]
-	if r == nil {
-		return nil, gitobj.ErrReferenceNotFound
-	}
-	return r, nil
-}
-func (s *objectStorage) IterReferences() (*gitobj.ReferenceIter, error) {
-	if err := s.loadRefs(); err != nil {
-		return nil, err
-	}
-	refs := make([]*gitobj.Reference, 0, len(s.refs))
-	for _, r := range s.refs {
-		refs = append(refs, r)
-	}
-	slices.SortFunc(refs, func(a, b *gitobj.Reference) int { return strings.Compare(a.Name().String(), b.Name().String()) })
-	return gitobj.NewReferenceIter(refs), nil
+	return r.r.Read(b)
 }

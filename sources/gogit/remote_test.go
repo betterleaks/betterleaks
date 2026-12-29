@@ -57,10 +57,9 @@ func TestRemotePackScanParity(t *testing.T) {
 	require.ErrorIs(t, err, gitobj.ErrReferenceNotFound)
 	require.ErrorContains(t, err, "--clone-ref=refs/...")
 	require.NoError(t, gitclone.CloneToTempDir(t.Context(), remote, "", "", gitclone.CloneOptions{}, func(path string) error {
-		r, cleanup, err := (&Source{RepoPath: path}).open(t.Context())
+		store, cleanup, err := (&Source{RepoPath: path}).open(t.Context())
 		require.NoError(t, err)
 		defer cleanup()
-		store := r.Storer.(*objectStorage)
 		require.Len(t, store.packs, 1, "the fetched reverse index enables the fast pack reader")
 		p := store.packs[0]
 		iter, err := p.index.Entries()

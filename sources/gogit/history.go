@@ -12,27 +12,65 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 )
 
-// history walks commits newest first by committer time from a set of roots,
-// visiting each commit once. go-git's All iterator materializes every commit in
-// a linked list, and stops a ref walk at the first shared commit even when
-// other merge ancestry is pending. This keeps one visited set and a frontier of
-// IDs and timestamps instead. Decoded commits (and their retained pack readers)
-// live only while a worker needs them.
+// commitSet uses compact 20-byte map keys for SHA-1 and full gitobj.Hash for SHA-256.
+type commitSet struct {
+	sha256 bool
+	s1     map[[20]byte]struct{}
+	s256   map[gitobj.Hash]struct{}
+}
+
+func newCommitSet(sha256 bool) commitSet {
+	if sha256 {
+		return commitSet{sha256: true, s1: nil, s256: make(map[gitobj.Hash]struct{})}
+	}
+	return commitSet{sha256: false, s1: make(map[[20]byte]struct{}), s256: nil}
+}
+
+func sha1Key(id gitobj.Hash) [20]byte {
+	var k [20]byte
+	copy(k[:], id.Bytes())
+	return k
+}
+
+func (s *commitSet) has(id gitobj.Hash) bool {
+	if s.sha256 {
+		_, ok := s.s256[id]
+		return ok
+	}
+	_, ok := s.s1[sha1Key(id)]
+	return ok
+}
+
+func (s *commitSet) add(id gitobj.Hash) bool {
+	if s.sha256 {
+		if _, ok := s.s256[id]; ok {
+			return false
+		}
+		s.s256[id] = struct{}{}
+		return true
+	}
+	k := sha1Key(id)
+	if _, ok := s.s1[k]; ok {
+		return false
+	}
+	s.s1[k] = struct{}{}
+	return true
+}
+
 type history struct {
-	r           *repository
 	store       *objectStorage
-	seen        map[gitobj.Hash]struct{}
+	seen        commitSet
 	frontier    commitHeap
 	sequence    uint64
 	excluded    *gitobj.Commit
 	skipParents bool
-	// stashes holds the commits git stash created. They have several parents but
-	// hold uncommitted changes that no other commit has.
-	stashes map[gitobj.Hash]struct{}
+	stashes     map[gitobj.Hash]struct{}
 }
 
-// stashRef names the latest stash. Its reflog records the older ones.
-const stashRef = "refs/stash"
+const (
+	stashRef       = "refs/stash"
+	rangeClockSlop = 5
+)
 
 type commitPosition struct {
 	id       gitobj.Hash
@@ -58,18 +96,55 @@ func (h *commitHeap) Pop() any {
 }
 
 //nolint:exhaustruct // An empty frontier and sequence start at zero.
-func newWalk(r *repository) *history {
-	return &history{r: r, store: r.Storer.(*objectStorage), seen: make(map[gitobj.Hash]struct{}), stashes: make(map[gitobj.Hash]struct{})}
+func newWalk(store *objectStorage) *history {
+	cfg := store.Config()
+	return &history{
+		store:   store,
+		seen:    newCommitSet(cfg != nil && cfg.Extensions.ObjectFormat == gitobj.SHA256),
+		stashes: make(map[gitobj.Hash]struct{}),
+	}
 }
 
-// history starts at Revision when set, otherwise at HEAD and every ref except
-// notes. A range A..B starts at B and excludes everything reachable from A.
-// Commits, when set, are the only commits visited.
-func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
-	h := newWalk(r)
-	// A damaged stash ref must not fail a selection that never reads it. Scans
-	// that do read it report the error when they resolve it below.
-	if stash, err := gitobj.ResolveReference(r.Storer, stashRef); err == nil {
+// forEachRef invokes fn for HEAD and every resolved ref in store, skipping
+// refs/notes/* when skipNotes is true.
+func forEachRef(ctx context.Context, store *objectStorage, skipNotes bool, fn func(ref *gitobj.Reference, fromHEAD bool) error) error {
+	if head, err := gitobj.ResolveReference(store, gitobj.HEAD); err == nil {
+		if err := fn(head, true); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, gitobj.ErrReferenceNotFound) {
+		return err
+	}
+	refs, err := store.references()
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if skipNotes && strings.HasPrefix(ref.Name().String(), "refs/notes/") {
+			continue
+		}
+		if ref.Type() == gitobj.SymbolicReference {
+			name := ref.Name()
+			if ref, err = gitobj.ResolveReference(store, name); err != nil {
+				if name == gitobj.HEAD && errors.Is(err, gitobj.ErrReferenceNotFound) {
+					continue
+				}
+				return fmt.Errorf("resolve ref %s: %w", name, err)
+			}
+		}
+		if err := fn(ref, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Source) history(ctx context.Context, store *objectStorage) (*history, error) {
+	h := newWalk(store)
+	if stash, err := gitobj.ResolveReference(store, stashRef); err == nil {
 		h.stashes[stash.Hash()] = struct{}{}
 	}
 	if s.Commits != nil {
@@ -77,7 +152,6 @@ func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 		for _, id := range s.Commits {
 			c, err := h.peel(ctx, gitobj.NewHash(id))
 			if errors.Is(err, gitobj.ErrObjectNotFound) {
-				// A missing user-selected ID is not a partial-clone gap.
 				return nil, fmt.Errorf("read history tip %s: %w", id, gitobj.ErrObjectNotFound)
 			}
 			if err != nil {
@@ -86,8 +160,8 @@ func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 			if c == nil {
 				return nil, fmt.Errorf("%s is not a commit", id)
 			}
-			if _, ok := h.seen[c.Hash]; !ok {
-				h.enqueue(c)
+			if h.seen.add(c.Hash) {
+				h.push(c)
 			}
 		}
 		return h, nil
@@ -95,148 +169,104 @@ func (s *Source) history(ctx context.Context, r *repository) (*history, error) {
 	if s.Revision == "" {
 		return h, h.refs(ctx)
 	}
-	revision := s.Revision
-	if from, to, isRange := strings.Cut(revision, ".."); isRange {
-		if from == "" {
-			from = "HEAD"
+	resolve := func(rev string) (*gitobj.Commit, error) {
+		if rev == "" {
+			rev = "HEAD"
 		}
-		if to == "" {
-			to = "HEAD"
-		}
-		fromID, err := r.ResolveRevision(gitobj.Revision(from))
+		c, err := store.resolveCommit(ctx, gitobj.Revision(rev))
 		if err != nil {
-			return nil, fmt.Errorf("resolve revision %q: %w", from, err)
+			return nil, fmt.Errorf("resolve revision %q: %w", rev, err)
 		}
-		fromCommit, err := h.peel(ctx, *fromID)
-		if err != nil {
+		return c, nil
+	}
+	target := s.Revision
+	if from, to, isRange := strings.Cut(s.Revision, ".."); isRange {
+		var err error
+		if h.excluded, err = resolve(from); err != nil {
 			return nil, err
 		}
-		toID, err := r.ResolveRevision(gitobj.Revision(to))
-		if err != nil {
-			return nil, fmt.Errorf("resolve revision %q: %w", to, err)
-		}
-		h.excluded = fromCommit
-		return h, h.tip(ctx, *toID)
+		target = to
 	}
-	id, err := r.ResolveRevision(gitobj.Revision(revision))
+	c, err := resolve(target)
 	if err != nil {
-		return nil, fmt.Errorf("resolve revision %q: %w", revision, err)
+		return nil, err
 	}
-	return h, h.tip(ctx, *id)
+	if h.seen.add(c.Hash) {
+		h.push(c)
+	}
+	return h, nil
 }
 
 func (h *history) refs(ctx context.Context) error {
-	head, err := h.r.Head()
-	if err == nil {
-		if err = h.tip(ctx, head.Hash()); err != nil {
-			return err
+	if err := forEachRef(ctx, h.store, true, func(ref *gitobj.Reference, fromHEAD bool) error {
+		if err := h.tip(ctx, ref.Hash()); err != nil {
+			if fromHEAD {
+				return err
+			}
+			return fmt.Errorf("ref %s: %w", ref.Name(), err)
 		}
-	} else if !errors.Is(err, gitobj.ErrReferenceNotFound) {
+		return nil
+	}); err != nil {
 		return err
 	}
-	refs, err := h.r.Storer.IterReferences()
+	heads, err := h.store.worktreeHeads(ctx)
 	if err != nil {
 		return err
 	}
-	defer refs.Close()
-	for {
-		if err := ctx.Err(); err != nil {
+	for _, id := range heads {
+		if err := h.tip(ctx, id); err != nil {
 			return err
 		}
-		ref, err := refs.Next()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if strings.HasPrefix(ref.Name().String(), "refs/notes/") {
-			continue
-		}
-		// IterReferences can include symbolic remote HEADs. Resolve them rather than
-		// interpreting their zero hash as an object ID.
-		if ref.Type() == gitobj.SymbolicReference {
-			name := ref.Name()
-			ref, err = gitobj.ResolveReference(h.r.Storer, name)
-			if err != nil {
-				if name == gitobj.HEAD && errors.Is(err, gitobj.ErrReferenceNotFound) {
-					continue // Unborn HEAD; there may still be notes or loose blobs.
-				}
-				return fmt.Errorf("resolve ref %s: %w", name, err)
-			}
-		}
-		if err = h.tip(ctx, ref.Hash()); err != nil {
-			return fmt.Errorf("ref %s: %w", ref.Name(), err)
-		}
-	}
-}
-
-// tip adds a root. Annotated tags are peeled; tags naming trees or blobs have no
-// commit ancestry and add nothing.
-func (h *history) tip(ctx context.Context, id gitobj.Hash) error {
-	c, err := h.peel(ctx, id)
-	if err != nil || c == nil {
-		return err
-	}
-	if _, ok := h.seen[c.Hash]; !ok {
-		h.enqueue(c)
 	}
 	return nil
 }
 
-// rangeClockSlop matches Git's revision.c SLOP heuristic: after all queued
-// interesting commits have been popped or painted uninteresting, keep advancing
-// uninteresting commits for a few extra pops so minor committer-date clock skew
-// still paints shared ancestors before emitting results.
-const rangeClockSlop = 5
+func (h *history) tip(ctx context.Context, id gitobj.Hash) error {
+	c, err := h.peel(ctx, id)
+	if err == nil && c != nil && h.seen.add(c.Hash) {
+		h.push(c)
+	}
+	return err
+}
 
-// limitRange computes the commits reachable from the queued roots and not
-// reachable from excluded using Git's painted committer-time priority queue,
-// avoiding an eager walk of all ancestors of excluded to the repository root.
+// limitRange computes commits reachable from the queued roots and not from
+// excluded using Git's painted committer-time priority queue.
 func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error {
 	roots := h.frontier
-	h.frontier = nil
-	h.seen = nil
-	h.skipParents = true
+	h.frontier, h.seen, h.skipParents = nil, commitSet{}, true //nolint:exhaustruct // Release seen map before range painting.
 	if len(roots) == 0 {
 		return nil
 	}
-
 	const (
-		seenBit          uint8 = 1 << iota
-		uninterestingBit       // reachable from excluded
-		inQueueBit             // currently present in queue
+		seenBit uint8 = 1 << iota
+		uninterestingBit
+		inQueueBit
 	)
 	flags := make(map[gitobj.Hash]uint8, len(roots)+16)
 	keptParents := make(map[gitobj.Hash][]gitobj.Hash, 16)
 	queue := make(commitHeap, 0, len(roots)+1)
 	var kept []commitPosition
-
-	flags[excluded.Hash] = seenBit | uninterestingBit | inQueueBit
-	queue = append(queue, commitPosition{excluded.Hash, excluded.Committer.When.Unix(), h.sequence})
-	h.sequence++
-
-	interestingInQueue := 0
+	enqueue := func(id gitobj.Hash, when int64, f uint8) {
+		flags[id] = f
+		heap.Push(&queue, commitPosition{id: id, when: when, sequence: h.sequence})
+		h.sequence++
+	}
+	enqueue(excluded.Hash, excluded.Committer.When.Unix(), seenBit|uninterestingBit|inQueueBit)
+	interestingInQueue, keptInteresting := 0, 0
 	for _, r := range roots {
-		if r.id == excluded.Hash {
-			continue
+		if r.id != excluded.Hash {
+			flags[r.id] = seenBit | inQueueBit
+			queue = append(queue, r)
+			interestingInQueue++
 		}
-		flags[r.id] = seenBit | inQueueBit
-		queue = append(queue, r)
-		interestingInQueue++
 	}
 	if interestingInQueue == 0 {
 		return nil
 	}
 	heap.Init(&queue)
 
-	keptInteresting := 0
 	markUninteresting := func(root gitobj.Hash) {
-		if flags[root]&seenBit == 0 || flags[root]&uninterestingBit != 0 {
-			return
-		}
-		stack := []gitobj.Hash{root}
-		for len(stack) > 0 {
+		for stack := []gitobj.Hash{root}; len(stack) > 0; {
 			id := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
 			f := flags[id]
@@ -248,29 +278,24 @@ func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error
 				interestingInQueue--
 			} else {
 				keptInteresting--
-				parents := keptParents[id]
+				stack = append(stack, keptParents[id]...)
 				delete(keptParents, id)
-				stack = append(stack, parents...)
 			}
 		}
 	}
 
-	slop := rangeClockSlop
-	minInterestingWhen := int64(math.MaxInt64)
+	slop, minInterestingWhen := rangeClockSlop, int64(math.MaxInt64)
 	for len(queue) > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if interestingInQueue == 0 {
-			if keptInteresting == 0 {
+			if keptInteresting == 0 || (queue[0].when < minInterestingWhen && slop == 0) {
 				break
 			}
 			if queue[0].when >= minInterestingWhen {
 				slop = rangeClockSlop
 			} else {
-				if slop == 0 {
-					break
-				}
 				slop--
 			}
 		} else {
@@ -283,11 +308,9 @@ func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error
 			interestingInQueue--
 			keptInteresting++
 			kept = append(kept, p)
-			if p.when < minInterestingWhen {
-				minInterestingWhen = p.when
-			}
+			minInterestingWhen = min(minInterestingWhen, p.when)
 		}
-		c, err := h.r.CommitObject(p.id)
+		c, err := h.store.CommitObject(p.id)
 		if err != nil {
 			if uninteresting {
 				return fmt.Errorf("excluded commit %s: %w", p.id, err)
@@ -305,24 +328,22 @@ func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error
 			if flags[pid]&seenBit != 0 {
 				continue
 			}
-			parent, err := h.r.CommitObject(pid)
+			parent, err := h.store.CommitObject(pid)
 			if err != nil {
 				if uninteresting {
 					return fmt.Errorf("excluded commit %s: %w", pid, err)
 				}
 				return fmt.Errorf("parent %s of %s: %w", pid, p.id, err)
 			}
+			f := seenBit | inQueueBit
 			if uninteresting {
-				flags[pid] = seenBit | uninterestingBit | inQueueBit
+				f |= uninterestingBit
 			} else {
-				flags[pid] = seenBit | inQueueBit
 				interestingInQueue++
 			}
-			heap.Push(&queue, commitPosition{pid, parent.Committer.When.Unix(), h.sequence})
-			h.sequence++
+			enqueue(pid, parent.Committer.When.Unix(), f)
 		}
 	}
-
 	for _, p := range kept {
 		if flags[p.id]&uninterestingBit == 0 {
 			h.frontier = append(h.frontier, p)
@@ -333,35 +354,15 @@ func (h *history) limitRange(ctx context.Context, excluded *gitobj.Commit) error
 }
 
 func (h *history) peel(ctx context.Context, id gitobj.Hash) (*gitobj.Commit, error) {
-	for range maxTagNesting {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		obj, err := h.r.Storer.EncodedObject(gitobj.AnyObject, id)
-		if err != nil {
-			return nil, fmt.Errorf("read history tip %s: %w", id, err)
-		}
-		switch obj.Type() {
-		case gitobj.CommitObject:
-			return gitobj.DecodeCommit(h.r.Storer, obj)
-		case gitobj.TagObject:
-			tag, err := gitobj.DecodeTag(h.r.Storer, obj)
-			if err != nil {
-				return nil, err
-			}
-			id = tag.Target
-		case gitobj.BlobObject, gitobj.TreeObject:
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("invalid history tip type %s", obj.Type())
-		}
+	c, err := h.store.peelCommit(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read history tip %s: %w", id, err)
 	}
-	return nil, fmt.Errorf("annotated tag nesting exceeds %d levels", maxTagNesting)
+	return c, nil
 }
 
-func (h *history) enqueue(c *gitobj.Commit) {
-	h.seen[c.Hash] = struct{}{}
-	heap.Push(&h.frontier, commitPosition{c.Hash, c.Committer.When.Unix(), h.sequence})
+func (h *history) push(c *gitobj.Commit) {
+	heap.Push(&h.frontier, commitPosition{id: c.Hash, when: c.Committer.When.Unix(), sequence: h.sequence})
 	h.sequence++
 }
 
@@ -380,25 +381,24 @@ func (h *history) next(ctx context.Context) (*gitobj.Commit, error) {
 		return nil, io.EOF
 	}
 	p := heap.Pop(&h.frontier).(commitPosition)
-	c, err := h.r.CommitObject(p.id)
-	if err != nil {
-		return nil, err
-	}
-	if h.skipParents {
-		return c, nil
+	c, err := h.store.CommitObject(p.id)
+	if err != nil || h.skipParents {
+		return c, err
 	}
 	for _, id := range h.store.parents(c) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, ok := h.seen[id]; ok {
+		if h.seen.has(id) {
 			continue
 		}
-		parent, err := h.r.CommitObject(id)
+		parent, err := h.store.CommitObject(id)
 		if err != nil {
 			return nil, fmt.Errorf("parent %s of %s: %w", id, c.Hash, err)
 		}
-		h.enqueue(parent)
+		if h.seen.add(parent.Hash) {
+			h.push(parent)
+		}
 	}
 	return c, nil
 }

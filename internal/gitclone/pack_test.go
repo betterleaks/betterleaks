@@ -20,7 +20,6 @@ import (
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
-	"github.com/go-git/go-billy/v5"
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
@@ -443,14 +442,12 @@ func FuzzIndexPack(f *testing.F) {
 }
 
 // openBenchPack maps an existing pack the way a fetch does before resolving it.
-func openBenchPack(tb testing.TB, path string) (billy.File, int64) {
+func openBenchPack(tb testing.TB, path string) (*gitfs.File, int64) {
 	tb.Helper()
-	f, err := gitfs.New(filepath.Dir(path), gitfs.WithMmap()).Open(filepath.Base(path))
+	f, err := gitfs.OpenPath(filepath.Dir(path), filepath.Base(path), true)
 	require.NoError(tb, err)
 	tb.Cleanup(func() { f.Close() })
-	info, err := f.(interface{ Stat() (os.FileInfo, error) }).Stat()
-	require.NoError(tb, err)
-	return f, info.Size()
+	return f, f.Size()
 }
 
 // Check a real repository pack without copying it or printing its contents.

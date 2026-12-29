@@ -4,111 +4,140 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"golang.org/x/sync/errgroup"
 )
 
-// Enumerate by hash prefix so an all-object scan does not retain an inventory
-// of the entire repository. The storage reader includes packs and alternates
-// and deduplicates IDs present in multiple locations.
-func objectIDs(ctx context.Context, store *objectStorage, yield func(gitobj.Hash) error) error {
-	for prefix := 0; prefix < 256; prefix++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		ids, err := store.HashesWithPrefix([]byte{byte(prefix)})
-		if err != nil {
-			return err
-		}
-		gitobj.HashesSort(ids)
-		for _, id := range ids {
+func (s *Source) blobs(ctx context.Context, store *objectStorage, unreachable bool, yield sources.FragmentsFunc) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var unreachableIDs []gitobj.Hash
+	if unreachable {
+		var ids []gitobj.Hash
+		for prefix := range 256 {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := yield(id); err != nil {
+			bucket, err := store.bucketHashes(byte(prefix))
+			if err != nil {
 				return err
 			}
+			if len(ids)+len(bucket) > maxUnreachableObjects {
+				return fmt.Errorf("unreachable-object inventory exceeds %d objects; use objects to scan all blobs without reachability classification", maxUnreachableObjects)
+			}
+			ids = append(ids, bucket...)
+		}
+		reached, err := reachableObjects(ctx, store, ids)
+		if err != nil {
+			return fmt.Errorf("classify unreachable objects: %w", err)
+		}
+		unreachableIDs = ids[:0]
+		for i, id := range ids {
+			if reached[i] == 0 {
+				unreachableIDs = append(unreachableIDs, id)
+			}
+		}
+		if len(unreachableIDs) == 0 {
+			return ctx.Err()
 		}
 	}
-	return ctx.Err()
-}
 
-func (s *Source) blobs(ctx context.Context, r *repository, unreachable bool, yield sources.FragmentsFunc) error {
-	store := r.Storer.(*objectStorage)
-	emit := func(id gitobj.Hash) error {
+	emit := func(workCtx context.Context, id gitobj.Hash) error {
+		if err := workCtx.Err(); err != nil {
+			return err
+		}
 		attrs := map[string]string{sources.AttrResource: sources.ResourceGitBlob, sources.AttrGitBlobSHA: id.String()}
 		if s.Prefilter != nil && s.Prefilter(attrs) {
 			return nil
 		}
-		obj, err := store.EncodedObject(gitobj.AnyObject, id)
-		if isLimit(err) {
-			s.skip(ctx, err, "object %s", id)
-			return nil
-		}
+		kind, err := store.ObjectType(id)
 		if err != nil {
+			if isLimit(err) {
+				s.skip(workCtx, err, "object %s", id)
+				return nil
+			}
 			return fmt.Errorf("object %s: %w", id, err)
 		}
-		if obj.Type() != gitobj.BlobObject {
+		if kind != gitobj.BlobObject {
 			return nil
 		}
+		obj, err := store.EncodedObjectUncached(gitobj.BlobObject, id)
+		if err != nil {
+			if isLimit(err) {
+				s.skip(workCtx, err, "object %s", id)
+				return nil
+			}
+			return fmt.Errorf("object %s: %w", id, err)
+		}
 		if err := s.checkBlobSize(id, obj.Size()); err != nil {
-			s.skip(ctx, err, "object %s", id)
+			s.skip(workCtx, err, "object %s", id)
 			return nil
 		}
 		reader, err := obj.Reader()
 		if err != nil {
 			return err
 		}
-		// A blob has no intrinsic filename. Archive detection uses magic bytes.
-		file := &filesystem.File{Path: "", Symlink: "", DetectArchive: true, StrictArchives: false, BuiltinArchiveFormats: s.BuiltinArchiveFormats, Content: reader, Attributes: attrs, MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger}
-		err = file.Fragments(ctx, yield)
-		closeErr := reader.Close()
-		return errors.Join(err, closeErr)
+		file := &filesystem.File{
+			Path: "", Symlink: "", DetectArchive: true, StrictArchives: false,
+			BuiltinArchiveFormats: s.BuiltinArchiveFormats, Content: reader, Attributes: attrs,
+			MaxArchiveDepth: s.MaxArchiveDepth, Prefilter: s.Prefilter, Logger: s.Logger,
+		}
+		return errors.Join(file.Fragments(workCtx, yield), reader.Close())
+	}
+
+	var next atomic.Int64
+	runWorkers := func(nextBatch func(context.Context) ([]gitobj.Hash, error)) error {
+		group, workCtx := errgroup.WithContext(ctx)
+		for range s.workerCount() {
+			group.Go(func() error {
+				for {
+					ids, err := nextBatch(workCtx)
+					if err != nil || ids == nil {
+						return err
+					}
+					for _, id := range ids {
+						if err := emit(workCtx, id); err != nil {
+							return err
+						}
+					}
+				}
+			})
+		}
+		return group.Wait()
 	}
 	if !unreachable {
-		return objectIDs(ctx, store, emit)
-	}
-	// This optional pass retains compact IDs and one traversal byte per object,
-	// not decoded objects or a commit-to-path reverse index. Fail explicitly at
-	// the bound instead of producing a partial classification without warning.
-	var ids []gitobj.Hash
-	if err := objectIDs(ctx, store, func(id gitobj.Hash) error {
-		if len(ids) == maxUnreachableObjects {
-			return fmt.Errorf("unreachable-object inventory exceeds %d objects; use objects to scan all blobs without reachability classification", maxUnreachableObjects)
-		}
-		ids = append(ids, id)
-		return nil
-	}); err != nil {
-		return err
-	}
-	reached, err := reachableObjects(ctx, r, ids)
-	if err != nil {
-		return fmt.Errorf("classify unreachable objects: %w", err)
-	}
-	for i, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if reached[i] == 0 {
-			if err := emit(id); err != nil {
-				return err
+		return runWorkers(func(workCtx context.Context) ([]gitobj.Hash, error) {
+			prefix := int(next.Add(1) - 1)
+			if prefix >= 256 || workCtx.Err() != nil {
+				return nil, workCtx.Err()
 			}
-		}
+			ids, err := store.bucketHashes(byte(prefix))
+			if err == nil && ids == nil {
+				return []gitobj.Hash{}, nil
+			}
+			return ids, err
+		})
 	}
-	return nil
+	const chunkSize = 64
+	return runWorkers(func(_ context.Context) ([]gitobj.Hash, error) {
+		start := int(next.Add(chunkSize) - chunkSize)
+		if start >= len(unreachableIDs) {
+			return nil, nil
+		}
+		return unreachableIDs[start:min(start+chunkSize, len(unreachableIDs))], nil
+	})
 }
 
-// Reachability always uses HEAD and every ref, including notes and tags pointing
-// directly to trees or blobs. Reflogs, the index, and scan selection are not roots.
-// Blob edges are marked without decompressing their contents. Gitlinks refer to
-// a different repository and must not be followed.
-func reachableObjects(ctx context.Context, r *repository, ids []gitobj.Hash) ([]byte, error) {
-	store := r.Storer.(*objectStorage)
+// reachableObjects marks every object reachable from HEAD, linked worktree
+// HEADs, and every ref (including notes and tags pointing to trees or blobs).
+func reachableObjects(ctx context.Context, store *objectStorage, ids []gitobj.Hash) ([]byte, error) {
 	reached := make([]byte, len(ids))
 	type edge struct {
 		id   gitobj.Hash
@@ -120,50 +149,25 @@ func reachableObjects(ctx context.Context, r *repository, ids []gitobj.Hash) ([]
 		if !found {
 			return fmt.Errorf("reachable object %s is missing from object inventory: %w", id, missingObjectError{})
 		}
-		if reached[i] != 0 {
-			return nil
-		}
-		reached[i] = 1
-		if kind != gitobj.BlobObject {
-			pending = append(pending, edge{id, kind})
+		if reached[i] == 0 {
+			reached[i] = 1
+			if kind != gitobj.BlobObject {
+				pending = append(pending, edge{id: id, kind: kind})
+			}
 		}
 		return nil
 	}
-	refs, err := r.Storer.IterReferences()
+	if err := forEachRef(ctx, store, false, func(ref *gitobj.Reference, _ bool) error {
+		return add(ref.Hash(), gitobj.AnyObject)
+	}); err != nil {
+		return nil, err
+	}
+	heads, err := store.worktreeHeads(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer refs.Close()
-	head, err := r.Head()
-	if err == nil {
-		if err := add(head.Hash(), gitobj.AnyObject); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, gitobj.ErrReferenceNotFound) {
-		return nil, err
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		ref, err := refs.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if ref.Type() == gitobj.SymbolicReference {
-			name := ref.Name()
-			ref, err = gitobj.ResolveReference(r.Storer, name)
-			if err != nil {
-				if name == gitobj.HEAD && errors.Is(err, gitobj.ErrReferenceNotFound) {
-					continue // An unborn repository can still contain stored blobs.
-				}
-				return nil, err
-			}
-		}
-		if err := add(ref.Hash(), gitobj.AnyObject); err != nil {
+	for _, id := range heads {
+		if err := add(id, gitobj.AnyObject); err != nil {
 			return nil, err
 		}
 	}
@@ -173,42 +177,69 @@ func reachableObjects(ctx context.Context, r *repository, ids []gitobj.Hash) ([]
 		}
 		e := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		obj, err := r.Object(e.kind, e.id)
-		if err != nil {
-			return nil, err
+		kind := e.kind
+		if kind == gitobj.AnyObject {
+			if kind, err = store.ObjectType(e.id); err != nil || kind == gitobj.BlobObject {
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
 		}
-		switch obj := obj.(type) {
-		case *gitobj.Commit:
-			for _, parent := range store.parents(obj) {
+		switch kind {
+		case gitobj.CommitObject:
+			c, err := store.CommitObject(e.id)
+			if err != nil {
+				return nil, err
+			}
+			for _, parent := range store.parents(c) {
 				if err := add(parent, gitobj.CommitObject); err != nil {
 					return nil, err
 				}
 			}
-			if err := add(obj.TreeHash, gitobj.TreeObject); err != nil {
+			if err := add(c.TreeHash, gitobj.TreeObject); err != nil {
 				return nil, err
 			}
-		case *gitobj.Tree:
-			for _, entry := range obj.Entries {
+		case gitobj.TreeObject:
+			o, err := store.EncodedObject(gitobj.TreeObject, e.id)
+			if err != nil {
+				return nil, err
+			}
+			tree, raw, err := gitobj.OpenTree(store, o)
+			if err != nil {
+				return nil, err
+			}
+			for len(raw) > 0 {
 				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				var entry gitobj.TreeEntry
+				if entry, raw, err = tree.ParseEntry(raw); err != nil {
 					return nil, err
 				}
 				if entry.Mode == filemode.Submodule {
 					continue
 				}
-				kind := gitobj.BlobObject
+				entryKind := gitobj.BlobObject
 				if entry.Mode == filemode.Dir {
-					kind = gitobj.TreeObject
+					entryKind = gitobj.TreeObject
 				}
-				if err := add(entry.Hash, kind); err != nil {
+				if err := add(entry.Hash, entryKind); err != nil {
 					return nil, err
 				}
 			}
-		case *gitobj.Tag:
-			if err := add(obj.Target, obj.TargetType); err != nil {
+		case gitobj.TagObject:
+			o, err := store.EncodedObject(gitobj.TagObject, e.id)
+			if err != nil {
 				return nil, err
 			}
-		case *gitobj.Blob:
-			// A ref can point directly to a blob.
+			tag, err := gitobj.DecodeTag(store, o)
+			if err != nil {
+				return nil, err
+			}
+			if err := add(tag.Target, tag.TargetType); err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("unsupported reachable object %s", e.id)
 		}

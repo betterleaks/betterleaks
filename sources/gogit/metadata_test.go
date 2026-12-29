@@ -154,7 +154,9 @@ func TestReflogErrorsAndCancellation(t *testing.T) {
 	require.NoError(t, os.Remove(logPath))
 	outside := filepath.Join(t.TempDir(), "journal")
 	require.NoError(t, os.WriteFile(outside, []byte(entry), 0600))
-	require.NoError(t, os.Symlink(outside, logPath))
+	if err := os.Symlink(outside, logPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
 	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { return nil }), "not a regular file")
 }
 
