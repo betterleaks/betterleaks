@@ -295,6 +295,88 @@ func TestPoolAnalyzesValidCredential(t *testing.T) {
 	assert.Equal(t, uint64(1), misses)
 }
 
+func TestPoolPassesResponseJSONToAnalysis(t *testing.T) {
+	const get = `let r = http.get("https://acme.example/me", {}); {"result": "valid"}`
+	for _, tc := range []struct {
+		name       string
+		validation string
+		body       string
+		wantID     string
+		wantError  bool
+	}{
+		{"object", get, `{"user": {"id": "u1"}, "refresh_token": "do-not-report"}`, "u1", false},
+		{"missing field", get, `{}`, "", false},
+		{"not JSON", get, `<html>`, "", false},
+		{"list", get, `["do-not-report"]`, "", true},
+		{"no request", `{"result": "valid"}`, "", "", false},
+		{
+			"last of several requests",
+			`let a = http.get("https://acme.example/first", {}); let b = http.get("https://acme.example/me", {}); {"result": "valid"}`,
+			`{"user": {"id": "second"}}`, "second", false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime, err := exprruntime.New(&http.Client{Transport: validationRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := tc.body
+				if req.URL.Path == "/first" {
+					body = `{"user": {"id": "first"}}`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})})
+			require.NoError(t, err)
+			validationProgram, err := runtime.CompileValidation(tc.validation)
+			require.NoError(t, err)
+			analysisProgram, err := runtime.CompileAnalysis(`{"identity": {"id": validation.json?.user?.id}}`)
+			require.NoError(t, err)
+
+			pool := NewPoolContext(t.Context(), 1, runtime)
+			results := make(chan report.Finding, 1)
+			pool.Emit = func(finding report.Finding) { results <- finding }
+			finding := report.Finding{RuleID: "test-rule", Match: report.Match{Value: "secret-value"}}
+			require.NoError(t, pool.SubmitWithAnalysisContext(t.Context(), finding, validationProgram, analysisProgram))
+			pool.Close()
+
+			result := <-results
+			assert.Equal(t, report.ValidationStatusValid, result.Analysis.Status)
+			if tc.wantID == "" {
+				assert.Nil(t, result.Analysis.Identity)
+			} else {
+				require.NotNil(t, result.Analysis.Identity)
+				assert.Equal(t, tc.wantID, result.Analysis.Identity.ID)
+			}
+			assert.Equal(t, tc.wantError, result.Analysis.Metadata["analysis_error"] != nil)
+			reported, err := json.Marshal(result)
+			require.NoError(t, err)
+			assert.NotContains(t, string(reported), "do-not-report")
+		})
+	}
+}
+
+func TestPoolKeepsResponseJSONOnlyForAnalysis(t *testing.T) {
+	runtime, err := exprruntime.New(&http.Client{Transport: validationRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id": 1}`))}, nil
+	})})
+	require.NoError(t, err)
+	pool := NewPoolContext(t.Context(), 1, runtime)
+	defer pool.Close()
+	for _, tc := range []struct {
+		status   string
+		keepJSON bool
+		want     any
+	}{
+		{"valid", true, map[string]any{"id": float64(1)}},
+		{"valid", false, nil},
+		{"invalid", true, nil},
+	} {
+		program, err := runtime.CompileValidation(`let r = http.get("https://acme.example/me", {}); {"result": "` + tc.status + `"}`)
+		require.NoError(t, err)
+		key := fmt.Sprint(tc.status, tc.keepJSON)
+		result, err := pool.evalWithCacheKey(key, program, map[string]string{"secret": "s"}, nil, nil, nil, tc.keepJSON)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, result.JSON, key)
+	}
+}
+
 func TestPoolSkipsAnalysisWhenValidationIsNotValid(t *testing.T) {
 	runtime, err := exprruntime.New(nil)
 	require.NoError(t, err)

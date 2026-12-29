@@ -317,7 +317,7 @@ r.json?.login ?? ""
 | `attributes` | prefilter, filter | Source metadata. Common keys include `path`, `git.sha`, `git.author_name`, `git.author_email`, `git.date`, `git.message`, `git.remote_url`, `git.platform`, `fs.symlink`, and the read-only `fs.first_fragment` (`"true"` for a file's first chunk and `"false"` thereafter; omitted from reports). |
 | `finding` | filter, validate, analyze, revoke | Primary match data. `finding.secret` is its selected value and `finding.captures` contains its named regex groups. Provider programs can read only `secret`, `captures`, and `rule_id`. Filters also receive `match`, `line`, `description`, `confidence`, `entropy` (as a string), `context`, `fragment_raw`, and offsets. |
 | `components` | validate, analyze, revoke | One combination of component matches, keyed by referenced rule ID. Each has `secret` and `captures` fields. Absent optional components have no entry. |
-| `validation` | analyze | This combination's validation `status`, `reason`, public `metadata`, and private `analysis` handoff data. |
+| `validation` | analyze | This combination's validation `status`, `reason`, public `metadata`, private `analysis` handoff data, and `json`, the private JSON response. |
 
 Use these canonical paths in rule expressions:
 
@@ -614,7 +614,8 @@ The report keeps the credential check and the enrichment results separate.
 | `analysis.debug` | [HTTP diagnostics](scanning.md#validate-and-analyze) for each stage when `--provider-debug` is enabled. |
 
 Both metadata maps survive even when they contain the same key. The private
-`validation.analysis` handoff never appears in reports.
+`validation.json` and `validation.analysis` values never appear in reports unless
+the analysis expression returns them.
 
 Analyzers return only `identity`, `capabilities`, and `metadata`, all optional.
 Use `metadata.notes` for useful caveats; omit routine success messages and generic
@@ -632,9 +633,22 @@ Analysis expressions can use the same pure matching helpers, such as
 | `analysis.capabilities(conditions)` | Converts a map of capability names to boolean predicates into the canonical positive-only capability list. Unknown names and non-boolean values fail evaluation. |
 
 The successful validation result remains available through `validation`.
-Validation expressions can place provider evidence in the reserved `analysis`
-object. Analysis expressions read that private, cached value through
-`validation.analysis`; it is never included in reports.
+`validation.json` is the JSON response validation received: `r.json` of its last
+`http.get` or `http.post`, or `nil` if it made no such request.
+
+```expr
+{"identity": {"id": validation.json?.user?.id, "email": validation.json?.user?.email}}
+```
+
+Identity fields must be strings, and `nil` fields are omitted. Convert a numeric ID
+with `string(int(id))`; `string(id)` alone writes 1140645 as `1.140645e+06`. The
+response is private, but it can contain tokens, so return only the fields you need.
+If the response isn't the expected shape, such as a list, the expression fails with
+`metadata.analysis_error` and the validation result stands.
+
+Validation expressions can place other evidence, such as a response header, in the
+reserved `analysis` object. Analysis expressions read that private, cached value
+through `validation.analysis`.
 Providers that return a delimited scope header can normalize it once in their
 validation expression with `strings.splitTrim(value, separator)`.
 
@@ -643,7 +657,7 @@ secret, captures, and component credentials. Each expression can make multiple
 requests. `--provider-debug` bypasses both caches.
 
 Rule authors should target five or fewer analysis requests per credential and
-reuse `validation.analysis` whenever possible. Prefer `GET` for validation;
+reuse `validation.json` or `validation.analysis` whenever possible. Prefer `GET` for validation;
 use `POST` only when it cannot create or modify provider resources. See the
 [rule contribution safety requirements](../.github/CONTRIBUTING.md#provider-safety-for-validation-and-analysis).
 
@@ -772,7 +786,7 @@ can call `setConfidence`.
 | :--- | :--- |
 | `r.status` | HTTP status code as an integer. |
 | `r.body` | First 1 MiB of the response body as a string. |
-| `r.json` | Parsed JSON value from `r.body`, or an empty object if parsing fails. |
+| `r.json` | Parsed JSON value from `r.body`, or an empty object if parsing fails. Every JSON number is a float. |
 | `r.headers` | Response headers with lowercased keys. |
 
 Example:

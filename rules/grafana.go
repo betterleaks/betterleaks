@@ -19,13 +19,21 @@ var _ = rulebuilder.Add(config.Rule{
 })
 
 var _ = rulebuilder.Add(config.Rule{
-	ID:           "grafana-cloud-api-token",
-	Confidence:   "high",
-	Description:  "Found a Grafana cloud API token, risking unauthorized access to cloud-based monitoring services and data exposure.",
-	Regex:        rulebuilder.Token(`glc_[A-Za-z0-9+/]{40,150}={0,2}`),
-	Keywords:     []string{"glc_"},
-	ValidateExpr: rulebuilder.BearerGetValidationExpr("https://grafana.com/api/stack-regions", "true"),
-	FilterExpr:   rulebuilder.MinEntropy(3.0),
+	ID:          "grafana-cloud-api-token",
+	Confidence:  "high",
+	Description: "Found a Grafana cloud API token, risking unauthorized access to cloud-based monitoring services and data exposure.",
+	Regex:       rulebuilder.Token(`glc_[A-Za-z0-9+/]{40,150}={0,2}`),
+	Keywords:    []string{"glc_"},
+	ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+		URL:     "https://grafana.com/api/stack-regions",
+		Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+		Responses: rulebuilder.Responses{
+			200: rulebuilder.Valid,
+			401: rulebuilder.Invalid,
+			403: rulebuilder.Invalid,
+		},
+	}),
+	FilterExpr: rulebuilder.MinEntropy(3.0),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `grafana-cloud-api-tokenToken = "glc_VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"`, "glc_VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"),
 		rulebuilder.Match("true positive 1", `grafana-cloud-api-token_api_token = "glc_VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"`, "glc_VD5v/4tg6Y4jWlMO9JZWDOcGzfjsqrpsPDZAdrxG"),

@@ -116,14 +116,12 @@ confidence = "high"
 keywords = ["abuseipdb"]
 validate = '''
 let r = http.get("https://api.abuseipdb.com/api/v2/check?ipAddress=8.8.8.8&maxAgeInDays=1", {
-    "Key": finding["secret"],
-    "Accept": "application/json"
-  }); r.status == 200 && (r.body contains "\"ipAddress\"") ? {
-    "result": "valid"
-  } : r.status == 401 ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
+  "Accept": "application/json",
+  "Key": finding["secret"]
+});
+r.status == 200 && r.body contains "\"ipAddress\"" ? {"result": "valid"} :
+r.status == 401 ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -2051,14 +2049,16 @@ regex = '''\b(4b1d[A-Za-z0-9]{38})\b'''
 confidence = "high"
 keywords = ["4b1d"]
 validate = '''
+(components["clickhouse-cloud-key-id"]?.secret ?? "") == "" ? {"result": "needs_validation", "reason": "validation needs the clickhouse-cloud-key-id value set beside the secret"} :
+(
 let r = http.get("https://api.clickhouse.cloud/v1/organizations", {
-    "Authorization": "Basic " + base64.encode(bytes((components["clickhouse-cloud-key-id"]?.secret ?? "") + ":" + finding["secret"]))
-  }); r.status == 200 && (r.body contains "\"id\":") && (r.body contains "\"name\":") ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
+  "Accept": "application/json",
+  "Authorization": "Basic " + base64.encode(bytes(components["clickhouse-cloud-key-id"].secret + ":" + finding["secret"]))
+});
+r.status == 200 && r.body contains "\"id\":" && r.body contains "\"name\":" ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
+)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -3174,16 +3174,12 @@ confidence = "high"
 keywords = ["ddp_"]
 validate = '''
 let r = http.get("https://api.deno.com/v1/user", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && ((r.body contains "\"id\"")) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 && r.body contains "\"id\"" ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -3224,16 +3220,12 @@ confidence = "high"
 keywords = ["apk_user_"]
 validate = '''
 let r = http.get("https://api.devin.ai/v1/sessions?limit=1", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && ((r.body contains "\"sessions\"")) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 && r.body contains "\"sessions\"" ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -3250,16 +3242,12 @@ confidence = "high"
 keywords = ["apk_"]
 validate = '''
 let r = http.get("https://api.devin.ai/v1/sessions?limit=1", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && ((r.body contains "\"sessions\"")) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 && r.body contains "\"sessions\"" ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -3313,25 +3301,20 @@ regex = '''\b(doo_v1_[a-f0-9]{64})(?:\\?['"\x60]|[\s;)]|\\[nr]|$|[&@#,|\]}<])'''
 confidence = "high"
 keywords = ["doo_v1_"]
 validate = '''
-let r = http.get("https://api.digitalocean.com/v2/account", {"Authorization": "Bearer " + finding["secret"]});
-(r.status in [200]) ? {
-  "result": "valid",
-  "analysis": {
-    "id": reduce(["account", "uuid"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
-    "email": reduce(["account", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
-    "name": reduce(["account", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
-  }
-} :
-(r.status in [401]) ? {"result": "invalid"} :
+let r = http.get("https://api.digitalocean.com/v2/account", {
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 ? {"result": "valid"} :
+r.status == 401 ? {"result": "invalid", "reason": "Unauthorized"} :
 validate.unknown(r)
 '''
 analyze = '''
-let input = validation.analysis ?? {};
 {
   "identity": {
-    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
-    "name": type(input["name"]) == "string" ? input["name"] : "",
-    "email": type(input["email"]) == "string" ? input["email"] : ""
+    "id": validation.json?.account?.uuid,
+    "email": validation.json?.account?.email,
+    "name": validation.json?.account?.name
   }
 }
 '''
@@ -4821,16 +4804,12 @@ confidence = "high"
 keywords = ["freshbooks"]
 validate = '''
 let r = http.get("https://api.freshbooks.com/auth/api/v1/users/me", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && (true) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
@@ -6608,16 +6587,12 @@ confidence = "high"
 keywords = ["glc_"]
 validate = '''
 let r = http.get("https://grafana.com/api/stack-regions", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && (true) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.0
@@ -10722,16 +10697,12 @@ confidence = "high"
 keywords = ["rnd_"]
 validate = '''
 let r = http.get("https://api.render.com/v1/services?limit=1", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && (true) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5
@@ -10866,20 +10837,17 @@ confidence = "high"
 keywords = ["rubygems_"]
 validate = '''
 let r = http.get("https://rubygems.org/api/v1/gems.json", {
-    "Authorization": finding["secret"],
-    "Accept": "application/json"
-  }); r.status == 200 ? {
-    "result": "valid"
-  } : r.status == 403 && (r.body contains "invalid API key") ? {
-    "result": "revoked",
-    "reason": "API key was deleted"
-  } : r.status == 403 ? {
-    "result": "valid",
-    "reason": "API key lacks the index scope"
-  } : r.status == 401 ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
+  "Accept": "application/json",
+  "Authorization": finding["secret"]
+});
+r.status == 200 ? {"result": "valid"} :
+r.status == 401 ? {"result": "invalid", "reason": "Unauthorized"} :
+r.status == 403 ? (
+  let when1 = r.body contains "invalid API key";
+  when1 ? {"result": "revoked", "reason": "API key was deleted"} :
+  {"result": "valid", "reason": "API key lacks the index scope"}
+) :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) <= 2.0
@@ -11058,16 +11026,12 @@ confidence = "medium"
 keywords = ["searchapi"]
 validate = '''
 let r = http.get("https://www.searchapi.io/api/v1/me", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && (type(r.json?.account) == "map") ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-
+  "Accept": "application/json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+r.status == 200 && type(r.json) == "map" && r.json.account not in [nil, ""] ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 filter = '''
 entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5
@@ -13245,22 +13209,15 @@ confidence = "high"
 keywords = ["vercel"]
 validate = '''
 let r = http.get("https://api.vercel.com/v2/user", {
+  "Accept": "application/json",
   "Authorization": "Bearer " + finding["secret"]
-}); r.status == 200 && (r.json?.user?.id ?? "") != "" ? {
-  "result": "valid",
-  "analysis": {
-    "user_id": r.json?.user?.id ?? "",
-    "email": r.json?.user?.email ?? "",
-    "username": r.json?.user?.username ?? "",
-    "name": r.json?.user?.name ?? ""
-  }
-} : r.status in [401, 403] ? {
-  "result": "invalid",
-  "reason": "Unauthorized"
-} : validate.unknown(r)
+});
+r.status == 200 && type(r.json) == "map" && type(r.json.user) == "map" && r.json.user.id not in [nil, ""] ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 analyze = '''
-let input = validation.analysis;
+let user = validation.json?.user;
 let r = http.get("https://api.vercel.com/v5/user/tokens/current", {
   "Authorization": "Bearer " + finding["secret"],
   "Accept": "application/json"
@@ -13270,10 +13227,10 @@ let token = details_ok ? (r.json?.token ?? {}) : {};
 let scopes = token["scopes"] ?? [];
 {
   "identity": {
-    "id": input["user_id"] ?? "",
-    "email": input["email"] ?? "",
-    "username": input["username"] ?? "",
-    "name": input["name"] ?? "",
+    "id": user?.id,
+    "email": user?.email,
+    "username": user?.username,
+    "name": user?.name,
     "account": len(scopes) == 1 && (scopes[0]?.type ?? "") == "team" ? {
       "id": scopes[0]?.teamId ?? ""
     } : {}
@@ -13384,22 +13341,15 @@ confidence = "high"
 keywords = ["vcp_"]
 validate = '''
 let r = http.get("https://api.vercel.com/v2/user", {
+  "Accept": "application/json",
   "Authorization": "Bearer " + finding["secret"]
-}); r.status == 200 && (r.json?.user?.id ?? "") != "" ? {
-  "result": "valid",
-  "analysis": {
-    "user_id": r.json?.user?.id ?? "",
-    "email": r.json?.user?.email ?? "",
-    "username": r.json?.user?.username ?? "",
-    "name": r.json?.user?.name ?? ""
-  }
-} : r.status in [401, 403] ? {
-  "result": "invalid",
-  "reason": "Unauthorized"
-} : validate.unknown(r)
+});
+r.status == 200 && type(r.json) == "map" && type(r.json.user) == "map" && r.json.user.id not in [nil, ""] ? {"result": "valid"} :
+r.status in [401, 403] ? {"result": "invalid", "reason": "Unauthorized"} :
+validate.unknown(r)
 '''
 analyze = '''
-let input = validation.analysis;
+let user = validation.json?.user;
 let r = http.get("https://api.vercel.com/v5/user/tokens/current", {
   "Authorization": "Bearer " + finding["secret"],
   "Accept": "application/json"
@@ -13409,10 +13359,10 @@ let token = details_ok ? (r.json?.token ?? {}) : {};
 let scopes = token["scopes"] ?? [];
 {
   "identity": {
-    "id": input["user_id"] ?? "",
-    "email": input["email"] ?? "",
-    "username": input["username"] ?? "",
-    "name": input["name"] ?? "",
+    "id": user?.id,
+    "email": user?.email,
+    "username": user?.username,
+    "name": user?.name,
     "account": len(scopes) == 1 && (scopes[0]?.type ?? "") == "team" ? {
       "id": scopes[0]?.teamId ?? ""
     } : {}

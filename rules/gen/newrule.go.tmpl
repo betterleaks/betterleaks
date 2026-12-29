@@ -17,7 +17,15 @@ var _ = rulebuilder.Add(config.Rule{
 	Regex:    rulebuilder.Token(`{{name}}_[A-Za-z0-9]{32}`),
 	Keywords: []string{"{{name}}_"},
 	// TODO: Check the credential against the provider's API, if it is safe to.
-	// ValidateExpr: rulebuilder.BearerGetValidationExpr("https://api.example.com/v1/me", `(r.json?.id ?? "") != ""`),
+	// List only the statuses its docs explain, and link the docs here.
+	// ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+	// 	URL:     "https://api.example.com/v1/me",
+	// 	Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+	// 	Responses: rulebuilder.Responses{
+	// 		200: rulebuilder.Conditions{rulebuilder.JSONHas("id"): rulebuilder.Valid},
+	// 		401: rulebuilder.Invalid,
+	// 	},
+	// }),
 	Tests: []config.RuleTest{
 		rulebuilder.Match("bare key", "{{name}}_Zx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0Lq", "{{name}}_Zx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0Lq"),
 		rulebuilder.NoMatch("too short", "{{name}}_short"),

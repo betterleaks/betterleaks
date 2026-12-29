@@ -61,7 +61,7 @@ func OAuthTokenCheck(auth OAuthAuth, tokenURL string, opts ...OAuthTokenCheckOpt
 	fail := func(format string, args ...any) {
 		panic(fmt.Sprintf("rulebuilder.OAuthTokenCheck(%q): ", tokenURL) + fmt.Sprintf(format, args...))
 	}
-	if err := checkTokenURL(tokenURL); err != nil {
+	if err := checkFixedURL(tokenURL); err != nil {
 		fail("%v", err)
 	}
 	var settings oauthTokenCheckSettings
@@ -133,10 +133,10 @@ func oauthRequest(urlExpr string, post bool) string {
 	return `http.post(` + urlExpr + `, ` + headers + `, ` + body + `)`
 }
 
-// checkTokenURL requires a fixed https URL, so a scanned value can never
+// checkFixedURL requires a fixed https URL, so a scanned value can never
 // choose where a secret is sent. WithBaseURLEnv lets the user running the
 // scan change its host.
-func checkTokenURL(raw string) error {
+func checkFixedURL(raw string) error {
 	if !strings.HasPrefix(raw, "https://") {
 		return fmt.Errorf("must start with https://")
 	}

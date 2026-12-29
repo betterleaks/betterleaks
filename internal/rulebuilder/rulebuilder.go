@@ -96,7 +96,8 @@ func baseConfig() *config.Config {
 // checkRule enforces authoring conventions that config validation does not.
 // A description still starting with TODO is an unfinished `make newrule`
 // scaffold. Keywords match case-insensitively, so each must be written once,
-// in lowercase, for the source to read the same as the generated config.
+// in lowercase, for the source to read the same as the generated config. An
+// HTTPCheck placeholder that isn't a component is usually a typo.
 func checkRule(rule config.Rule) error {
 	if strings.HasPrefix(strings.TrimSpace(rule.Description), "TODO") {
 		return fmt.Errorf("rule %q: description still starts with TODO; finish this make newrule scaffold or delete the file", rule.ID)
@@ -107,6 +108,11 @@ func checkRule(rule config.Rule) error {
 		}
 		if slices.Contains(rule.Keywords[:i], keyword) {
 			return fmt.Errorf("rule %q: duplicate keyword %q", rule.ID, keyword)
+		}
+	}
+	for _, id := range httpCheckComponents[rule.ValidateExpr] {
+		if !slices.ContainsFunc(rule.Components, func(c config.Component) bool { return c.RuleID == id }) {
+			return fmt.Errorf("rule %q: HTTPCheck uses the placeholder {%s}, but Components doesn't list that rule; add it, or use {secret} for this rule's own value", rule.ID, id)
 		}
 	}
 	return nil

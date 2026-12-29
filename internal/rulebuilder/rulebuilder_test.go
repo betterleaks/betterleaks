@@ -1,12 +1,17 @@
 package rulebuilder
 
 import (
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
+	"github.com/betterleaks/betterleaks/v2/internal/provider"
 	"github.com/betterleaks/betterleaks/v2/internal/ruletest"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
@@ -38,6 +43,217 @@ func TestCheckRule(t *testing.T) {
 	require.ErrorContains(t, checkRule(config.Rule{ID: "acme", Description: "TODO: Detected a ..."}), "description still starts with TODO")
 	require.ErrorContains(t, checkRule(config.Rule{ID: "acme", Keywords: []string{"ACME"}}), `keyword "ACME" must be lowercase`)
 	require.ErrorContains(t, checkRule(config.Rule{ID: "acme", Keywords: []string{"acme", "acme"}}), `duplicate keyword "acme"`)
+
+	paired := config.Rule{ID: "acme", ValidateExpr: HTTPCheck(Check{
+		URL: "https://acme.example/me", BasicAuth: "{acme-user}:{secret}", Responses: Responses{200: Valid},
+	})}
+	require.ErrorContains(t, checkRule(paired), "placeholder {acme-user}, but Components doesn't list that rule")
+	paired.Components = []config.Component{{RuleID: "acme-user"}}
+	require.NoError(t, checkRule(paired))
+}
+
+// runHTTPCheck evaluates check against one canned response. It returns the
+// result and the request, which is nil if none was sent.
+func runHTTPCheck(t *testing.T, check Check, components map[string]string, status int, body string) (*provider.Result, *http.Request) {
+	t.Helper()
+	var sent *http.Request
+	runtime, err := exprruntime.New(&http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		require.Nil(t, sent, "more than one request")
+		sent = r
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"X-Plan": {"pro"}}}, nil
+	})})
+	require.NoError(t, err)
+	expr := HTTPCheck(check)
+	program, err := runtime.CompileValidation(expr)
+	require.NoError(t, err, expr)
+	inputs := map[string]any{}
+	for id, value := range components {
+		inputs[id] = map[string]any{"secret": value}
+	}
+	value, err := runtime.EvalValidationWithComponents(t.Context(), program, map[string]string{"rule_id": "acme-key", "secret": "s3 r+t/="}, nil, inputs, nil, exprruntime.EvalOptions{})
+	require.NoError(t, err, expr)
+	return provider.ParseResult(value.Value), sent
+}
+
+func TestHTTPCheckRequest(t *testing.T) {
+	const url = "https://acme.example/v1/me?limit=1"
+	for _, tc := range []struct {
+		name       string
+		check      Check
+		components map[string]string
+		wantURL    string
+		want       map[string]string
+	}{
+		{name: "bearer", check: Check{URL: url, Headers: Headers{"Authorization": "Bearer {secret}"}},
+			wantURL: url, want: map[string]string{"Authorization": "Bearer s3 r+t/=", "Accept": "application/json"}},
+		{name: "custom header and accept", check: Check{URL: url, Headers: Headers{"X-Api-Key": "{secret}", "accept": "text/plain", "X-User": "u-{acme-user}-1"}},
+			components: map[string]string{"acme-user": "bob"},
+			wantURL:    url, want: map[string]string{"X-Api-Key": "s3 r+t/=", "Accept": "text/plain", "X-User": "u-bob-1", "Authorization": ""}},
+		{name: "header with an underscore", check: Check{URL: url, Headers: Headers{"access_token": "{secret}"}},
+			wantURL: url, want: map[string]string{"access_token": "s3 r+t/="}},
+		{name: "accept in its usual case", check: Check{URL: url, Headers: Headers{"Authorization": "{secret}", "Accept": "text/plain"}},
+			wantURL: url, want: map[string]string{"Accept": "text/plain"}},
+		{name: "basic", check: Check{URL: url, BasicAuth: "{acme-user}:{secret}"},
+			components: map[string]string{"acme-user": "bob"},
+			wantURL:    url, want: map[string]string{"Authorization": "Basic Ym9iOnMzIHIrdC89"}},
+		{name: "basic without a password", check: Check{URL: url, BasicAuth: "{secret}:"},
+			wantURL: url, want: map[string]string{"Authorization": "Basic czMgcit0Lz06"}},
+		{name: "url", check: Check{URL: "https://acme.example/{acme-user}/{secret}?a=1&key={secret}"},
+			components: map[string]string{"acme-user": "../b"},
+			wantURL:    "https://acme.example/..%2Fb/s3%20r%2Bt%2F%3D?a=1&key=s3+r%2Bt%2F%3D", want: map[string]string{"Authorization": ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check.Responses = Responses{200: Valid}
+			result, sent := runHTTPCheck(t, tc.check, tc.components, 200, "{}")
+			assert.Equal(t, "valid", string(result.Status))
+			require.NotNil(t, sent)
+			assert.Equal(t, http.MethodGet, sent.Method)
+			assert.Equal(t, tc.wantURL, sent.URL.String())
+			for name, value := range tc.want {
+				assert.Equal(t, value, sent.Header.Get(name), name)
+			}
+
+			if tc.components != nil {
+				result, sent = runHTTPCheck(t, tc.check, nil, 200, "{}")
+				assert.Equal(t, "needs_validation", string(result.Status))
+				assert.Contains(t, result.Reason, "acme-user")
+				assert.Nil(t, sent, "a request was sent without the component")
+			}
+		})
+	}
+}
+
+func TestHTTPCheckResponses(t *testing.T) {
+	check := func(responses Responses) Check {
+		return Check{URL: "https://acme.example/me", Headers: Headers{"Authorization": "{secret}"}, Responses: responses}
+	}
+	const conflict = "Response matched conditions with different outcomes"
+	plain := check(Responses{200: Valid, 401: Invalid, 403: Invalid, 410: Revoked.Because("Key deleted")})
+	body := check(Responses{200: Conditions{BodyContains(`"id":`, `"na\me"`): Valid}})
+	hasID := check(Responses{200: Conditions{JSONHas("user.id"): Valid}, 401: Invalid})
+	hasBoth := check(Responses{200: Conditions{JSONHas("user.id", "user.key-name"): Valid}})
+	number := check(Responses{200: Conditions{JSONEquals("code", 7): Valid, JSONEquals("code", "seven"): Invalid}})
+	fallback := check(Responses{200: Valid, 403: Conditions{
+		BodyContains("invalid API key"): Revoked,
+		Otherwise:                       Valid.Because("Missing scope"),
+	}})
+	overlap := check(Responses{200: Conditions{
+		JSONEquals("active", true):  Valid,
+		JSONEquals("active", false): Invalid.Because("Inactive"),
+		JSONEquals("deleted", true): Revoked,
+		BodyContains("archived"):    Revoked,
+	}})
+
+	for _, tc := range []struct {
+		name   string
+		check  Check
+		status int
+		body   string
+		want   string
+		reason string
+	}{
+		{"status", plain, 200, "", "valid", ""},
+		{"default reason", plain, 401, "", "invalid", "Unauthorized"},
+		{"shared arm", plain, 403, "", "invalid", "Unauthorized"},
+		{"custom reason", plain, 410, "", "revoked", "Key deleted"},
+		{"unlisted status", plain, 500, "", "unknown", "HTTP 500"},
+		{"rate limit", plain, 429, "", "unknown", "rate limited"},
+
+		{"body has every text", body, 200, `"na\me" "id":`, "valid", ""},
+		{"body has one text", body, 200, `"id":`, "unknown", "HTTP 200"},
+
+		{"field set", hasID, 200, `{"user": {"id": "u1"}}`, "valid", ""},
+		{"field is a number", hasID, 200, `{"user": {"id": 0}}`, "valid", ""},
+		{"field is an object", hasID, 200, `{"user": {"id": {}}}`, "valid", ""},
+		{"field is an empty list", hasID, 200, `{"user": {"id": []}}`, "valid", ""},
+		{"field empty", hasID, 200, `{"user": {"id": ""}}`, "unknown", "HTTP 200"},
+		{"field null", hasID, 200, `{"user": {"id": null}}`, "unknown", "HTTP 200"},
+		{"field missing", hasID, 200, `{"user": {}}`, "unknown", "HTTP 200"},
+		{"parent missing", hasID, 200, `{}`, "unknown", "HTTP 200"},
+		{"parent is text", hasID, 200, `{"user": "bob"}`, "unknown", "HTTP 200"},
+		{"parent is a list", hasID, 200, `{"user": [1]}`, "unknown", "HTTP 200"},
+		{"list instead of an object", hasID, 200, `[1]`, "unknown", "HTTP 200"},
+		{"text instead of an object", hasID, 200, `"hi"`, "unknown", "HTTP 200"},
+		{"null", hasID, 200, `null`, "unknown", "HTTP 200"},
+		{"html", hasID, 200, `<html>`, "unknown", "HTTP 200"},
+		{"condition on another status", hasID, 401, `{"user": {"id": "u1"}}`, "invalid", "Unauthorized"},
+		{"every field", hasBoth, 200, `{"user": {"id": "u1", "key-name": "k"}}`, "valid", ""},
+		{"one of the fields", hasBoth, 200, `{"user": {"id": "u1"}}`, "unknown", "HTTP 200"},
+
+		{"equal number", number, 200, `{"code": 7}`, "valid", ""},
+		{"equal text", number, 200, `{"code": "seven"}`, "invalid", "Unauthorized"},
+		{"number as text", number, 200, `{"code": "7"}`, "unknown", "HTTP 200"},
+		{"compared field is an object", number, 200, `{"code": {}}`, "unknown", "HTTP 200"},
+		{"compared field in a list", number, 200, `[7]`, "unknown", "HTTP 200"},
+
+		{"condition over otherwise", fallback, 403, "invalid API key", "revoked", ""},
+		{"otherwise", fallback, 403, "no index scope", "valid", "Missing scope"},
+		{"otherwise on another status", fallback, 500, "", "unknown", "HTTP 500"},
+
+		{"first of several", overlap, 200, `{"active": true}`, "valid", ""},
+		{"second of several", overlap, 200, `{"active": false}`, "invalid", "Inactive"},
+		{"conflict", overlap, 200, `{"active": true, "deleted": true}`, "unknown", conflict},
+		{"conflict with a later condition", overlap, 200, `{"active": false, "note": "archived"}`, "unknown", conflict},
+		{"same outcome twice", overlap, 200, `{"deleted": true, "note": "archived"}`, "revoked", ""},
+		{"no condition", overlap, 200, `{}`, "unknown", "HTTP 200"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, _ := runHTTPCheck(t, tc.check, nil, tc.status, tc.body)
+			assert.Equal(t, tc.want, string(result.Status))
+			assert.Equal(t, tc.reason, result.Reason)
+		})
+	}
+
+	for range 20 {
+		require.Equal(t, HTTPCheck(overlap), HTTPCheck(overlap), "output must not depend on map order")
+	}
+}
+
+func TestHTTPCheckArguments(t *testing.T) {
+	const url = "https://acme.example/me"
+	auth := Headers{"Authorization": "Bearer {secret}"}
+	ok := Responses{200: Valid}
+	for _, tc := range []struct {
+		check Check
+		want  string
+	}{
+		{Check{URL: "http://acme.example/me", Headers: auth, Responses: ok}, "URL must start with https://"},
+		{Check{URL: "https://{acme-domain}/me", Headers: auth, Responses: ok}, "URL must have a fixed host"},
+		{Check{URL: "https://acme.example{acme-domain}?a=b", Headers: auth, Responses: ok}, "URL must have a fixed host"},
+		{Check{URL: "https://bob@acme.example/me", Headers: auth, Responses: ok}, "is not a URL with a host"},
+		{Check{URL: url, Responses: ok}, "nothing sends the secret"},
+		{Check{URL: url, Headers: Headers{"X-Api-Key": "{Secret}"}, Responses: ok}, "unknown placeholder {Secret}"},
+		{Check{URL: url, Headers: Headers{"X-Api-Key": "{secret"}, Responses: ok}, "unmatched brace"},
+		{Check{URL: url, Headers: Headers{"X-Api-Key:": "{secret}"}, Responses: ok}, `"X-Api-Key:" is not a header name`},
+		{Check{URL: url, Headers: Headers{"X Api Key": "{secret}"}, Responses: ok}, `"X Api Key" is not a header name`},
+		{Check{URL: url, Headers: Headers{"X-Api-Key": "{secret}", "x-api-key": "a"}, Responses: ok}, "are the same header"},
+		{Check{URL: url, Headers: auth, BasicAuth: "a:{secret}", Responses: ok}, "BasicAuth sets the Authorization header"},
+		{Check{URL: url, BasicAuth: "{secret}", Responses: ok}, `as in "{secret}:"`},
+		{Check{URL: url, Headers: auth}, "no response is Valid"},
+		{Check{URL: url, Headers: auth, Responses: Responses{401: Invalid}}, "no response is Valid"},
+		{Check{URL: url, Headers: auth, Responses: Responses{20: Valid}}, "20 is not an HTTP status"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: nil}}, "200 has no outcome"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Outcome{}}}, "200 has an empty Outcome"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{}}}, "200 has no conditions"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{Otherwise: Valid}}}, "200 has no conditions"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{nil: Valid}}}, "200 has a nil condition"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{JSONHas("id"): Valid, JSONHas("id"): Invalid}}}, "200 lists the same condition twice"},
+	} {
+		message := panicMessage(t, func() { HTTPCheck(tc.check) })
+		assert.True(t, strings.HasPrefix(message, `rulebuilder.HTTPCheck("`+tc.check.URL+`"): `), message)
+		assert.Contains(t, message, tc.want)
+	}
+
+	for want, build := range map[string]func(){
+		"rulebuilder.BodyContains: needs text":                 func() { BodyContains() },
+		"rulebuilder.BodyContains: needs text to look for":     func() { BodyContains("a", "") },
+		"rulebuilder.JSONHas: needs a path":                    func() { JSONHas() },
+		`rulebuilder.JSONHas: "data.0.id" is not a path`:       func() { JSONHas("data.0.id") },
+		`rulebuilder.JSONEquals: "" is not a path`:             func() { JSONEquals("", true) },
+		`rulebuilder.JSONEquals("id"): value must be a string`: func() { JSONEquals("id", nil) },
+	} {
+		assert.Contains(t, panicMessage(t, build), want)
+	}
 }
 
 // TestTokenContexts checks the shared regex wrappers once across common
