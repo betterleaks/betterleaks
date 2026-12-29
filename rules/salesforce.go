@@ -9,9 +9,11 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "salesforce-instance-url.1",
 	Confidence:  "high",
 	Description: "Salesforce instance host, used as a component of the Salesforce access-token rule.",
-	Regex:       `(?i)(?:^|[^a-z0-9.-])(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,4}\.my\.salesforce\.com|[a-z]{2,8}[0-9]{1,4}\.salesforce\.com))(?:[^a-z0-9.-]|$)`,
+	Regex:       rulebuilder.Subdomain("salesforce.com"),
 	Keywords:    []string{"salesforce.com"},
 	SkipReport:  true,
+	// Keep My Domain hosts and instance hosts such as na123.
+	FilterExpr: `!(finding["secret"] matches "(?i)^(?:.+[.]my|[a-z]{2,8}[0-9]{1,4})[.]salesforce[.]com$")`,
 	Tests: []config.RuleTest{
 		rulebuilder.MatchComponent("true positive 1", "SALESFORCE_INSTANCE_URL=https://example123.my.salesforce.com", "example123.my.salesforce.com"),
 		rulebuilder.MatchComponent("true positive 2", "SALESFORCE_INSTANCE_URL=https://acme--dev.sandbox.my.salesforce.com", "acme--dev.sandbox.my.salesforce.com"),
@@ -19,6 +21,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatchComponent("false positive 1", "SALESFORCE_INSTANCE_URL=https://example.com"),
 		rulebuilder.NoMatchComponent("false positive 2", "SALESFORCE_INSTANCE_URL=https://-invalid.my.salesforce.com"),
 		rulebuilder.NoMatchComponent("false positive 3", "SALESFORCE_INSTANCE_URL=https://my.salesforce.com.evil.example"),
+		rulebuilder.NoMatchComponent("My Domain suffix alone", "SALESFORCE_INSTANCE_URL=https://my.salesforce.com"),
+		rulebuilder.NoMatchComponent("shared login host", "SALESFORCE_LOGIN_URL=https://login.salesforce.com"),
 	},
 })
 

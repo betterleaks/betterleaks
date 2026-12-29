@@ -8,16 +8,17 @@ import (
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "upstash-redis-rest-url.1",
 	Confidence:  "high",
-	Description: "Upstash Redis REST URL, used as a component of the Upstash REST-token composite rule.",
-	Regex:       rulebuilder.Token(`(?i)https://[a-z0-9][a-z0-9-]{2,63}\.upstash\.io`),
+	Description: "Upstash Redis REST host, used as a component of the Upstash REST-token composite rule.",
+	Regex:       rulebuilder.Subdomain("upstash.io"),
 	Keywords:    []string{"upstash.io"},
 	SkipReport:  true,
-	FilterExpr:  `lower(finding.secret) endsWith "-vector.upstash.io"`,
+	FilterExpr:  `finding.secret matches "(?i)[.-]vector[.]upstash[.]io$"`,
 	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "UPSTASH_REDIS_REST_URL=https://steady-cobra-12345.upstash.io", "https://steady-cobra-12345.upstash.io"),
+		rulebuilder.MatchComponent("true positive 1", "UPSTASH_REDIS_REST_URL=https://steady-cobra-12345.upstash.io", "steady-cobra-12345.upstash.io"),
+		rulebuilder.MatchComponent("Redis connection URL", "REDIS_URL=rediss://default:password@steady-cobra-12345.upstash.io:6379", "steady-cobra-12345.upstash.io"),
 		rulebuilder.NoMatchComponent("false positive 1", "UPSTASH_REDIS_REST_URL=https://example.com"),
-		rulebuilder.NoMatchComponent("false positive 2", "UPSTASH_REDIS_REST_URL=http://steady-cobra-12345.upstash.io"),
 		rulebuilder.NoMatchComponent("Vector URL", "UPSTASH_VECTOR_REST_URL=https://fresh-pika-12345-us1-vector.upstash.io"),
+		rulebuilder.NoMatchComponent("Vector subdomain", "UPSTASH_VECTOR_REST_URL=https://index.vector.upstash.io"),
 	},
 })
 
@@ -233,7 +234,7 @@ var _ = rulebuilder.Add(config.Rule{
 const upstashValidationResult = `r.status == 200 && type(r.json) == "array" ? {"result": "valid"} :
   r.status == 401 ? {"result": "invalid", "reason": "Unauthorized"} : validate.unknown(r)`
 
-// The URL component is restricted to an HTTPS hostname under upstash.io,
+// The host component is restricted to upstash.io and always called over HTTPS,
 // preventing arbitrary-host validation while supporting per-database URLs.
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "upstash-redis-rest-token.1",
@@ -248,7 +249,7 @@ var _ = rulebuilder.Add(config.Rule{
 		{RuleID: "upstash-redis-rest-url.1", Within: "5L"},
 	},
 	ValidateExpr: `let endpoint = (components["upstash-redis-rest-url.1"]?.secret ?? "");
-let r = http.get(endpoint + "/ping", {
+let r = http.get("https://" + endpoint + "/ping", {
   "Authorization": "Bearer " + finding["secret"],
   "Accept": "application/json"
 }); r.status == 200 && (r.body contains "PONG") ? {
@@ -263,20 +264,20 @@ let r = http.get(endpoint + "/ping", {
 			Name:  "true positive 1",
 			Input: "UPSTASH_REDIS_REST_TOKEN=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k\nUPSTASH_REDIS_REST_URL=https://steady-cobra-12345.upstash.io",
 			Expect: []config.ExpectedFinding{
-				{Secret: "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "https://steady-cobra-12345.upstash.io"}}},
+				{Secret: "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "steady-cobra-12345.upstash.io"}}},
 			},
 		},
 		{
 			Name:  "true positive 2",
 			Input: "upstash redis token: \"AYNgASKfnhAi4kP3Npo8Vkl2bZb+T76pjPL6pF2Kxefvfi=\"\nUPSTASH_REDIS_REST_URL=https://steady-cobra-12345.upstash.io",
 			Expect: []config.ExpectedFinding{
-				{Secret: "AYNgASKfnhAi4kP3Npo8Vkl2bZb+T76pjPL6pF2Kxefvfi=", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "https://steady-cobra-12345.upstash.io"}}},
+				{Secret: "AYNgASKfnhAi4kP3Npo8Vkl2bZb+T76pjPL6pF2Kxefvfi=", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "steady-cobra-12345.upstash.io"}}},
 			},
 		},
 		rulebuilder.NoMatch("false positive 1", "REDIS_REST_TOKEN=RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575k"),
 		rulebuilder.NoMatch("false positive 2", "UPSTASH_REDIS_REST_TOKEN=short"),
 		rulebuilder.NoMatch("false positive 3", "UPSTASH_REDIS_REST_TOKEN=0000000000000000000000000000000000000000"),
 		rulebuilder.NoMatch("Vector token and URL", "UPSTASH_VECTOR_REST_URL="+upstashVectorURL+"\nUPSTASH_VECTOR_REST_TOKEN="+upstashVectorAdminFixture[:96]+"\n"+upstashVectorAdminFixture[96:]),
-		config.RuleTest{Name: "upstash-redis-rest-token.2 shape 1", Input: "upstash = \"PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-\"\nendpoint = \"https://MlgBT5EeN2V4ZEDpa8.upstash.io\"", Expect: []config.ExpectedFinding{{Secret: "PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "https://MlgBT5EeN2V4ZEDpa8.upstash.io"}}}}},
+		config.RuleTest{Name: "upstash-redis-rest-token.2 shape 1", Input: "upstash = \"PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-\"\nendpoint = \"https://MlgBT5EeN2V4ZEDpa8.upstash.io\"", Expect: []config.ExpectedFinding{{Secret: "PAPI99dElFjmZUGsPpNQafnO4JE9ObJfMtYvw6W1S-2eUuOwBk5KRJu9ZsrT0eNediRjYa9WTpP0rP9bueQqgnv0pNS-", ComponentSets: []map[string]string{{"upstash-redis-rest-url.1": "MlgBT5EeN2V4ZEDpa8.upstash.io"}}}}},
 	},
 })
