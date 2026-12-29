@@ -107,6 +107,7 @@ func TestDefaultConfigPrecedence(t *testing.T) {
 // rule reports in the full config, keyed by "rule/test" and valued by the
 // winning rule.
 var intendedOverrides = map[string]string{
+	"bearer-auth-header/curl overlap":        "curl-auth-header",
 	"generic-api-key/assignment":             "clojars-api-token",
 	"generic-credential-uri/true positive 8": "mongodb-connection-string",
 	// Specificity -50 defers to the dedicated token rule.
