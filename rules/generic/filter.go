@@ -62,7 +62,9 @@ var genericAPIKeyStopWords = []string{
 var genericAPIKeyFilter = buildGenericAPIKeyFilter()
 
 func buildGenericAPIKeyFilter() string {
-	return `matchesAny(finding["secret"], [` + "`^[a-zA-Z_.-]+$`" + `, ` + "`^(?:ecdh|ecdsa)-sha2-nistp\\d+$`" + `])
+	return `matchesAny(genericMatchContext, [` + "`(?i)(?:page|continuation|next|resume|cursor)[_.-]?token\\b|key[_.-]?marker\\b|(?:resource|form)[_.-]?key\\b`" + `])
+|| matchesAny(finding["match"], [` + "`,[ \\t]*[^=\\s]*\\)$`" + `])
+|| matchesAny(finding["secret"], [` + "`^[a-zA-Z_.-]+$`" + `, ` + "`^(?:ecdh|ecdsa)-sha2-nistp\\d+$`" + `])
 || containsAny(finding["secret"], ` + exprStringListInline(genericAPIKeyStopWords) + `)
 || (matchesAny(finding["secret"], [` + "`^C\\.[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`" + `]) && matchesAny(finding["match"], [` + "`=[ \\t]*C\\.`" + `]))
 || matchesAny(genericMatchContext, [` + "`" + genericAPIKeyMatchFilter + "`" + `])
