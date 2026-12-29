@@ -61,6 +61,8 @@ func TestContextGuardGenericAPIKey(t *testing.T) {
 		{"def access_level_for(user)", false},
 		{"user.token_count + 1", false},
 		{"api_key = '" + value + "'", true},
+		{"api_key = b'" + value + "'", true},
+		{"api_key = rb\"" + value + "\"", true},
 		{`"credential": {"value": "` + value + `"}`, true},
 		{"<cfg:API_KEYS>\n<site>" + value + "</site>", true},
 		{"secret\n\t= " + value, true},

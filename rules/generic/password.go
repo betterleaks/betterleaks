@@ -8,10 +8,10 @@ import (
 var _ = rulebuilder.Add(genericPassword())
 
 func genericPassword() config.Rule {
-	quotedPassword := `"((?:\\.|[^"\\\r\n]){5,250})"`
+	quotedPassword := rulebuilder.PythonBytesPrefix + `?"((?:\\.|[^"\\\r\n]){5,250})"`
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
-	passwordLiteral := structuredValuePrefix + `(?:` + quotedPassword + `|'((?:\\.|[^'\\\r\n]){5,250})'|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
+	passwordLiteral := structuredValuePrefix + `(?:` + rulebuilder.PythonBytesPrefix + `?(?:"((?:\\.|[^"\\\r\n]){5,250})"|'((?:\\.|[^'\\\r\n]){5,250})')|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
 	passwordAssignmentRegex := `(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:` + passwordLiteral + `)|,` + jsonRecordValue + quotedPassword + `)(?:[ \t]*[,;)}\]\x60\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])`
 	// Require an opening tag as well as a closing tag, so URLs ending in
 	// "password>" cannot lend context to HTML link text.
@@ -19,7 +19,7 @@ func genericPassword() config.Rule {
 	// spaces remain part of the literal, preserving existing inline passwords.
 	cdataPadding := `(?:[ \t]*\r?\n[ \t]*)?`
 	xmlPasswordRegex := `<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b` + xmlOpeningTagEnd + structuredValuePrefix + `(?:<!\[CDATA\[` + cdataPadding + `([^\r\n]{5,250}?)` + cdataPadding + `\]\]>|([^<\r\n]{5,250}?))` + jsonRecordSpace + xmlClosingTag
-	authArgumentRegex := `\b(?:login|log_in|authenticate)\b[ \t]*\([ \t]*[^,()\r\n]{1,250}[ \t]*,[ \t]*(?:"((?:\\.|[^"\\\r\n]){4,250})"|'((?:\\.|[^'\\\r\n]){4,250})'|\x60((?:\\.|[^\x60\\\r\n]){4,250})\x60)[ \t]*\)`
+	authArgumentRegex := `\b(?:login|log_in|authenticate)\b[ \t]*\([ \t]*[^,()\r\n]{1,250}[ \t]*,[ \t]*(?:` + rulebuilder.PythonBytesPrefix + `?(?:"((?:\\.|[^"\\\r\n]){4,250})"|'((?:\\.|[^'\\\r\n]){4,250})')|\x60((?:\\.|[^\x60\\\r\n]){4,250})\x60)[ \t]*\)`
 	metadataField := structuredFieldPattern(`type|returnType|asyncCallableType|shape|c2jName|name|description|documentation|title|ref|reference|id|guid|version|format|pattern|allowedPattern`)
 	// Start at the assignment, so JSON-like password text and CDATA remain literals.
 	metadataPrefix := `(?i)^(?:(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)|<[\w.:-]{0,64}(?:passw(?:or)?d|psw|[_.-]pw)\b` + xmlOpeningTagEnd + `)` + structuredValuePrefix
@@ -113,7 +113,7 @@ let isCodeFile = matchesAny(attributes["path"], [
 let isUnquotedAssignment = matchesAny(finding["match"], [
   ` + "`^(?i:passw(?:or)?d|psw|[_.-]pw)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
 ]) && !matchesAny(finding["match"], [
-  ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)` + structuredValuePrefix + `[\x22\x27\x60]` + "`" + `
+  ` + "`" + `^(?i:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)` + structuredValuePrefix + `(?:` + rulebuilder.PythonBytesPrefix + `?[\x22\x27]|\x60)` + "`" + `
 ]);
 let isUnquotedCodeValue = isCodeFile && isUnquotedAssignment;
 let isUnquotedExpression = isUnquotedAssignment && matchesAny(finding["secret"], [
@@ -310,6 +310,24 @@ matchesAny(finding["secret"], [
 		rulebuilder.Match("true positive 32", "`VNC_PASSWORD: fQ3zX9qL2pVw7TnK`", "fQ3zX9qL2pVw7TnK"),
 		rulebuilder.Match("true positive 33", "Set `VNC_PASSWORD: fQ3zX9qL2pVw7TnK`", "fQ3zX9qL2pVw7TnK"),
 		rulebuilder.Match("true positive 34", "Set `stringData.VNC_PASSWORD: fQ3zX9qL2pVw7TnK` in the chart.", "fQ3zX9qL2pVw7TnK"),
+		rulebuilder.Match("python bytes", `password = b"hunter2"`, "hunter2"),
+		rulebuilder.Match("python raw bytes rb", `password = rb"p@ss\word123"`, `p@ss\word123`),
+		rulebuilder.Match("python raw bytes br", `password = br'hunter2'`, "hunter2"),
+		rulebuilder.Match("python bytes login argument", `smtp.login(username, b"hunter2")`, "hunter2"),
+		{
+			Name:       "python bytes credentials in code file",
+			Input:      "credentials = {\n  \"username\": b\"alice\",\n  \"password\": b\"hunter2\",\n}",
+			Attributes: map[string]string{"path": "auth.py"},
+			Expect: []config.ExpectedFinding{
+				{Secret: "hunter2", ComponentSets: []map[string]string{{"generic-username": "alice"}}},
+			},
+		},
+		{
+			Name:       "unquoted python variable starting with b",
+			Input:      "password = bytes_secret",
+			Attributes: map[string]string{"path": "auth.py"},
+			Expect:     []config.ExpectedFinding{},
+		},
 		rulebuilder.NoMatch("false positive 33", "Set `password: string` in the config."),
 		rulebuilder.NoMatch("false positive 34", "Set `password = process.env.PASSWORD` in the config."),
 		rulebuilder.NoMatch("false positive 35", "Set `password = undefined` in the config."),
@@ -321,7 +339,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "generic-username",
 	Confidence:  "low",
 	Description: "Detected a username-like value used as a component of the generic-password rule.",
-	Regex:       `(?m)(?:^|[^a-zA-Z0-9])(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]{0,5}(?:"((?:\\.|[^"\\\r\n]){3,250})"|'((?:\\.|[^'\\\r\n]){3,250})'|\x60((?:\\.|[^\x60\\\r\n]){3,250})\x60|([^:=\s'"\x60,;][^\s'"\x60,;]{2,249}))(?:[ \t]*[,;)}\]\r\n]|[ \t]*$|\\[nr])`,
+	Regex:       `(?m)(?:^|[^a-zA-Z0-9])(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]{0,5}(?:` + rulebuilder.PythonBytesPrefix + `?(?:"((?:\\.|[^"\\\r\n]){3,250})"|'((?:\\.|[^'\\\r\n]){3,250})')|\x60((?:\\.|[^\x60\\\r\n]){3,250})\x60|([^:=\s'"\x60,;][^\s'"\x60,;]{2,249}))(?:[ \t]*[,;)}\]\r\n]|[ \t]*$|\\[nr])`,
 	Keywords: []string{
 		"user",
 		"login",
@@ -336,8 +354,8 @@ var _ = rulebuilder.Add(config.Rule{
 let isCodeFile = matchesAny(attributes["path"], [
   ` + "`(?i)\\.(?:c|cc|cpp|cxx|h|hh|hpp|cs|dart|ex|exs|fs|fsx|go|gemspec|groovy|java|js|jsx|mjs|cjs|kt|kts|lua|m|mm|php|pl|pm|py|pyw|r|rake|rb|rs|scala|sql|swift|tf|tfvars|ts|tsx|vb|vue)(?:\\.(?:example|sample|template))?$`" + `
 ]);
-let isUnquotedCodeValue = isCodeFile && matchesAny(finding["match"], [
-  ` + "`^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\\b[ \\t'\"\\\\]{0,3}(?:=>|:=|=|:)[ \\t]*[^\\x22\\x27\\x60 \\t\\r\\n]`" + `
+let isUnquotedCodeValue = isCodeFile && !matchesAny(finding["match"], [
+  ` + "`" + `^(?:[^a-zA-Z0-9])?(?i:username|user|login(?:[_.-]?name)?|email(?:[_.-]?address)?|uid|account(?:[_.-]?name)?|client(?:[_.-]?(?:id|name))?)\b[ \t'"\\]{0,3}(?:=>|:=|=|:)[ \t]*(?:` + rulebuilder.PythonBytesPrefix + `?[\x22\x27]|\x60)` + "`" + `
 ]);
 
 isUnquotedCodeValue
@@ -367,6 +385,8 @@ isUnquotedCodeValue
 		rulebuilder.MatchComponent("true positive 2", `login = "alice@example.com"`, "alice@example.com"),
 		rulebuilder.MatchComponent("true positive 3", "client_id: service-client", "service-client"),
 		rulebuilder.MatchComponent("true positive 4", "clientId: service-client", "service-client"),
+		rulebuilder.MatchComponent("python bytes", `username = b"alice"`, "alice"),
+		rulebuilder.MatchComponent("python raw bytes", `username = rb'alice'`, "alice"),
 		rulebuilder.NoMatchComponent("false positive 1", "user: me"),
 		rulebuilder.NoMatchComponent("false positive 2", "username = process.env.USERNAME"),
 		rulebuilder.NoMatchComponent("false positive 3", `username = "your_username"`),
