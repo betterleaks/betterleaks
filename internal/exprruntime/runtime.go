@@ -510,6 +510,7 @@ func (e *Runtime) validationBindings(ctx context.Context, finding, captures map[
 	b["aws"] = awsNamespace(rt)
 	b["gcp"] = gcpNamespace(rt)
 	b["azure"] = azureNamespace(rt)
+	b["cloudflare"] = cloudflareNamespace(rt)
 	return b
 }
 

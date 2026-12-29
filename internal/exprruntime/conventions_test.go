@@ -26,7 +26,7 @@ func TestProjectFunctionNamesFollowConvention(t *testing.T) {
 				"strings.splitTrim", "strings.urlQueryEscape", "validate.unknown",
 				"crypto.md5", "crypto.sha1", "crypto.sha256", "crypto.hmacSha1",
 				"crypto.hmacSha256", "hex.encode", "time.nowUnix",
-				"time.nowRFC3339", "aws.validate", "gcp.validate",
+				"time.nowRFC3339", "aws.validate", "gcp.validate", "cloudflare.validateR2",
 				"base64.encode", "base64.decode", "matchesAny",
 				"containsAny", "startsWithAny", "intersects",
 			},

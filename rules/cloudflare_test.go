@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -268,6 +269,138 @@ func TestCloudflareAPIKeyAnalysis(t *testing.T) {
 				require.NotNil(t, result.Identity.Account)
 				assert.Equal(t, test.wantAccountID, result.Identity.Account.ID)
 			}
+		})
+	}
+}
+
+func TestCloudflareR2Validation(t *testing.T) {
+	const (
+		accessKeyID = "0650dd45bb052bf2b39dcb189f96c0fd"
+		secret      = "6942f9da4454af6ee2d3b754365f3baf13c6623526869b8102809de6d0e24113"
+		accountID   = "52c62a33673be67db1c44e6ea3e2cd4e"
+	)
+	withSecret := func(extra map[string]any) map[string]any {
+		components := map[string]any{"cloudflare-r2-secret-access-key": map[string]any{"secret": secret}}
+		for id, value := range extra {
+			components[id] = value
+		}
+		return components
+	}
+	tests := []struct {
+		name             string
+		components       map[string]any
+		statusCode       int
+		body             string
+		wantHost         string
+		wantStatus       report.ValidationStatus
+		wantCapabilities []report.Capability
+		wantBuckets      []any
+		wantNotes        []string
+	}{
+		{
+			name:             "account token lists buckets",
+			components:       withSecret(map[string]any{"cloudflare-account-id.1": map[string]any{"secret": accountID}}),
+			statusCode:       http.StatusOK,
+			body:             `<ListAllMyBucketsResult><Buckets><Bucket><Name>assets</Name></Bucket></Buckets></ListAllMyBucketsResult>`,
+			wantHost:         accountID + ".r2.cloudflarestorage.com",
+			wantStatus:       report.ValidationStatusValid,
+			wantCapabilities: []report.Capability{report.CapabilityRead},
+			wantBuckets:      []any{"assets"},
+		},
+		{
+			name:             "bucket-scoped token",
+			components:       withSecret(map[string]any{"cloudflare-r2-endpoint": map[string]any{"secret": accountID + ".eu.r2.cloudflarestorage.com"}}),
+			statusCode:       http.StatusForbidden,
+			body:             `<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`,
+			wantHost:         accountID + ".eu.r2.cloudflarestorage.com",
+			wantStatus:       report.ValidationStatusValid,
+			wantCapabilities: []report.Capability{},
+			wantBuckets:      []any{},
+			wantNotes:        []string{"R2 credentials authenticated but cannot list buckets; they are likely scoped to specific buckets"},
+		},
+		{
+			name:       "wrong secret",
+			components: withSecret(map[string]any{"cloudflare-account-id.1": map[string]any{"secret": accountID}}),
+			statusCode: http.StatusForbidden,
+			body:       `<Error><Code>SignatureDoesNotMatch</Code><Message>bad signature</Message></Error>`,
+			wantHost:   accountID + ".r2.cloudflarestorage.com",
+			wantStatus: report.ValidationStatusInvalid,
+		},
+		{
+			name:       "transport error",
+			components: withSecret(map[string]any{"cloudflare-account-id.1": map[string]any{"secret": accountID}}),
+			wantHost:   accountID + ".r2.cloudflarestorage.com",
+			wantStatus: report.ValidationStatusUnknown,
+		},
+		{
+			name:       "missing secret",
+			components: map[string]any{"cloudflare-account-id.1": map[string]any{"secret": accountID}},
+			wantStatus: report.ValidationStatusNeedsValidation,
+		},
+		{
+			name:       "missing account",
+			components: withSecret(nil),
+			wantStatus: report.ValidationStatusNeedsValidation,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: cloudflareFixtureTransport(func(request *http.Request) (*http.Response, error) {
+				requests++
+				assert.Equal(t, test.wantHost, request.URL.Host)
+				assert.Contains(t, request.Header.Get("Authorization"), "Credential="+accessKeyID+"/")
+				if test.wantStatus == report.ValidationStatusUnknown {
+					return nil, errors.New("remote error: tls: handshake failure")
+				}
+				return cloudflareResponse(test.statusCode, test.body), nil
+			})})
+			require.NoError(t, err)
+
+			program, err := runtime.CompileValidation(cloudflareR2ValidateExpr)
+			require.NoError(t, err)
+			value, err := runtime.EvalValidationWithComponents(
+				t.Context(), program,
+				map[string]string{"rule_id": "cloudflare-r2-access-key-id", "secret": accessKeyID},
+				nil, test.components, nil, exprruntime.EvalOptions{},
+			)
+			require.NoError(t, err)
+			result := provider.ParseResult(value.Value)
+			assert.Equal(t, test.wantStatus, result.Status, result.Reason)
+			if test.wantStatus == report.ValidationStatusNeedsValidation {
+				assert.Zero(t, requests)
+				return
+			}
+			assert.Equal(t, 1, requests)
+			if test.wantStatus == report.ValidationStatusUnknown {
+				assert.Contains(t, result.Reason, "tls: handshake failure")
+				return
+			}
+			if test.wantStatus != report.ValidationStatusValid {
+				assert.Equal(t, "SignatureDoesNotMatch", result.Metadata["error_code"])
+				return
+			}
+
+			analysisProgram, err := runtime.CompileAnalysis(cloudflareR2AnalyzeExpr)
+			require.NoError(t, err)
+			analysisValue, err := runtime.EvalAnalysisWithComponents(
+				t.Context(), analysisProgram,
+				map[string]string{"rule_id": "cloudflare-r2-access-key-id", "secret": accessKeyID},
+				nil, nil, nil,
+				map[string]any{"status": "valid", "reason": "", "metadata": map[string]any{}, "analysis": result.Analysis},
+				exprruntime.EvalOptions{},
+			)
+			require.NoError(t, err)
+			analysis, err := analyze.ParseResult(analysisValue.Value)
+			require.NoError(t, err)
+			require.NotNil(t, analysis.Identity)
+			require.NotNil(t, analysis.Identity.Account)
+			assert.Equal(t, accountID, analysis.Identity.Account.ID)
+			assert.Equal(t, test.wantCapabilities, analysis.Capabilities)
+			assert.Equal(t, test.wantBuckets, analysis.Metadata["buckets"])
+			notes, _ := analysis.Metadata["notes"].([]string)
+			assert.Equal(t, test.wantNotes, notes)
 		})
 	}
 }
