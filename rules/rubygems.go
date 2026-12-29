@@ -23,8 +23,8 @@ var _ = rulebuilder.Add(config.Rule{
 			200: rulebuilder.Valid,
 			401: rulebuilder.Invalid,
 			403: rulebuilder.Conditions{
-				rulebuilder.BodyContains("invalid API key"): rulebuilder.Revoked.Because("API key was deleted"),
-				rulebuilder.Otherwise:                       rulebuilder.Valid.Because("API key lacks the index scope"),
+				rulebuilder.BodyHas("invalid API key"): rulebuilder.Revoked.Because("API key was deleted"),
+				rulebuilder.Otherwise:                  rulebuilder.Valid.Because("API key lacks the index scope"),
 			},
 		},
 	}),

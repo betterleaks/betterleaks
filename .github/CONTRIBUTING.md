@@ -179,8 +179,8 @@ from them.
            200: rulebuilder.Conditions{rulebuilder.JSONHas("user.id"): rulebuilder.Valid},
            401: rulebuilder.Invalid,
            403: rulebuilder.Conditions{
-               rulebuilder.BodyContains("key deleted"):   rulebuilder.Revoked,
-               rulebuilder.BodyContains("missing scope"): rulebuilder.Valid.Because("Key lacks the profile scope"),
+               rulebuilder.BodyHas("key deleted"):   rulebuilder.Revoked,
+               rulebuilder.BodyHas("missing scope"): rulebuilder.Valid.Because("Key lacks the profile scope"),
            },
        },
    }),
@@ -281,14 +281,14 @@ an outcome:
 
 | Condition | Matches when |
 | --- | --- |
-| `BodyContains("missing scope")` | The body contains the text, matching case. With several texts, it must contain all of them. For text with quotes, use backticks: `` BodyContains(`"user_id"`) ``. |
+| `BodyHas("missing scope")` | The body contains the text, matching case. With several texts, it must contain all of them. For text with quotes, use backticks: `` BodyHas(`"user_id"`) ``. |
 | `JSONHas("user.id")` | The JSON field exists and has a value. `null` and empty text (`""`) don't count. An empty list does, because a working key may simply have no projects. With several paths, all of them must have a value. |
 | `JSONEquals("active", true)` | The JSON field is exactly this value: text, a number, `true` or `false`. Here, `false` doesn't match, and neither does the text `"true"`. |
 | `Otherwise` | No other condition matches. |
 
 - You're looking for evidence that the key works, not checking the response's
   format. `JSONHas("projects")` is enough for an endpoint that lists projects, even
-  if the list is empty, and `BodyContains("Unauthenticated")` is enough for an error
+  if the list is empty, and `BodyHas("Unauthenticated")` is enough for an error
   inside a list. Don't write the Expr by hand to check types.
 - Separate conditions are alternatives: any one of them gives its outcome. To
   require several things, pass them to one condition, as in

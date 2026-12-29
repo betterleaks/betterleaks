@@ -129,19 +129,19 @@ func TestHTTPCheckResponses(t *testing.T) {
 	}
 	const conflict = "Response matched conditions with different outcomes"
 	plain := check(Responses{200: Valid, 401: Invalid, 403: Invalid, 410: Revoked.Because("Key deleted")})
-	body := check(Responses{200: Conditions{BodyContains(`"id":`, `"na\me"`): Valid}})
+	body := check(Responses{200: Conditions{BodyHas(`"id":`, `"na\me"`): Valid}})
 	hasID := check(Responses{200: Conditions{JSONHas("user.id"): Valid}, 401: Invalid})
 	hasBoth := check(Responses{200: Conditions{JSONHas("user.id", "user.key-name"): Valid}})
 	number := check(Responses{200: Conditions{JSONEquals("code", 7): Valid, JSONEquals("code", "seven"): Invalid}})
 	fallback := check(Responses{200: Valid, 403: Conditions{
-		BodyContains("invalid API key"): Revoked,
-		Otherwise:                       Valid.Because("Missing scope"),
+		BodyHas("invalid API key"): Revoked,
+		Otherwise:                  Valid.Because("Missing scope"),
 	}})
 	overlap := check(Responses{200: Conditions{
 		JSONEquals("active", true):  Valid,
 		JSONEquals("active", false): Invalid.Because("Inactive"),
 		JSONEquals("deleted", true): Revoked,
-		BodyContains("archived"):    Revoked,
+		BodyHas("archived"):         Revoked,
 	}})
 
 	for _, tc := range []struct {
@@ -245,8 +245,8 @@ func TestHTTPCheckArguments(t *testing.T) {
 	}
 
 	for want, build := range map[string]func(){
-		"rulebuilder.BodyContains: needs text":                 func() { BodyContains() },
-		"rulebuilder.BodyContains: needs text to look for":     func() { BodyContains("a", "") },
+		"rulebuilder.BodyHas: needs text":                      func() { BodyHas() },
+		"rulebuilder.BodyHas: needs text to look for":          func() { BodyHas("a", "") },
 		"rulebuilder.JSONHas: needs a path":                    func() { JSONHas() },
 		`rulebuilder.JSONHas: "data.0.id" is not a path`:       func() { JSONHas("data.0.id") },
 		`rulebuilder.JSONEquals: "" is not a path`:             func() { JSONEquals("", true) },

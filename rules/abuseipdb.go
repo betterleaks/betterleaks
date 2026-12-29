@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 		URL:     "https://api.abuseipdb.com/api/v2/check?ipAddress=8.8.8.8&maxAgeInDays=1",
 		Headers: rulebuilder.Headers{"Key": "{secret}"},
 		Responses: rulebuilder.Responses{
-			200: rulebuilder.Conditions{rulebuilder.BodyContains(`"ipAddress"`): rulebuilder.Valid},
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"ipAddress"`): rulebuilder.Valid},
 			401: rulebuilder.Invalid,
 		},
 	}),

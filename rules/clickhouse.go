@@ -20,7 +20,7 @@ var _ = rulebuilder.Add(config.Rule{
 		URL:       "https://api.clickhouse.cloud/v1/organizations",
 		BasicAuth: "{clickhouse-cloud-key-id}:{secret}",
 		Responses: rulebuilder.Responses{
-			200: rulebuilder.Conditions{rulebuilder.BodyContains(`"id":`, `"name":`): rulebuilder.Valid},
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"id":`, `"name":`): rulebuilder.Valid},
 			401: rulebuilder.Invalid,
 			403: rulebuilder.Invalid,
 		},

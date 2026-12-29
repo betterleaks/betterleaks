@@ -15,7 +15,7 @@ var _ = rulebuilder.Add(config.Rule{
 		URL:     "https://api.deno.com/v1/user",
 		Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
 		Responses: rulebuilder.Responses{
-			200: rulebuilder.Conditions{rulebuilder.BodyContains(`"id"`): rulebuilder.Valid},
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"id"`): rulebuilder.Valid},
 			401: rulebuilder.Invalid,
 			403: rulebuilder.Invalid,
 		},

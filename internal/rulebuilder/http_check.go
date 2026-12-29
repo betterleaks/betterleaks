@@ -62,7 +62,7 @@ func (o Outcome) Because(reason string) Outcome {
 // unknown without one.
 type Conditions map[Condition]Outcome
 
-// Condition is a BodyContains, JSONHas or JSONEquals condition, or Otherwise.
+// Condition is a BodyHas, JSONHas or JSONEquals condition, or Otherwise.
 type Condition interface {
 	expr() string
 }
@@ -85,10 +85,10 @@ func (o otherwise) expr() string { return string(o) }
 // leave it out unless the status alone supports its outcome.
 const Otherwise otherwise = "otherwise"
 
-// BodyContains matches a response body that contains every text, matching case.
-func BodyContains(texts ...string) Condition {
+// BodyHas matches a response body that contains every text, matching case.
+func BodyHas(texts ...string) Condition {
 	if len(texts) == 0 || slices.Contains(texts, "") {
-		panic("rulebuilder.BodyContains: needs text to look for")
+		panic("rulebuilder.BodyHas: needs text to look for")
 	}
 	terms := make([]string, len(texts))
 	for i, text := range texts {

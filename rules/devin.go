@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 		URL:     "https://api.devin.ai/v1/sessions?limit=1",
 		Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
 		Responses: rulebuilder.Responses{
-			200: rulebuilder.Conditions{rulebuilder.BodyContains(`"sessions"`): rulebuilder.Valid},
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"sessions"`): rulebuilder.Valid},
 			401: rulebuilder.Invalid,
 			403: rulebuilder.Invalid,
 		},
@@ -60,7 +60,7 @@ var _ = rulebuilder.Add(config.Rule{
 		URL:     "https://api.devin.ai/v1/sessions?limit=1",
 		Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
 		Responses: rulebuilder.Responses{
-			200: rulebuilder.Conditions{rulebuilder.BodyContains(`"sessions"`): rulebuilder.Valid},
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"sessions"`): rulebuilder.Valid},
 			401: rulebuilder.Invalid,
 			403: rulebuilder.Invalid,
 		},
