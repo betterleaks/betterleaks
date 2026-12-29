@@ -39,6 +39,13 @@ type compiledProgram struct {
 	tokenCounterProvider func() *tokenizer.Counter
 	bindings             bindings
 	attributeMatch       func(map[string]string) (bool, error)
+	readsResponseJSON    bool
+}
+
+// ReadsResponseJSON reports whether an analysis program may read
+// validation.json, so callers can drop the response when nothing will.
+func (prg *compiledProgram) ReadsResponseJSON() bool {
+	return prg != nil && prg.readsResponseJSON
 }
 
 var emptyStringMap = map[string]string{}
@@ -239,6 +246,9 @@ func (e *Runtime) compile(mode compileMode, expression string, counter *tokenize
 	}
 	if mode == modePrefilter {
 		prg.attributeMatch = e.compileAttributeMatch(vmPrg.Node())
+	}
+	if mode == modeAnalysis {
+		prg.readsResponseJSON = readsResponseJSON(vmPrg.Node())
 	}
 
 	e.mu.Lock()

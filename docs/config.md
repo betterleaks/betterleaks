@@ -634,7 +634,8 @@ Analysis expressions can use the same pure matching helpers, such as
 
 The successful validation result remains available through `validation`.
 `validation.json` is the JSON response validation received: `r.json` of its last
-`http.get` or `http.post`, or `nil` if it made no such request.
+`http.get` or `http.post`, or `nil` if it made no such request. Betterleaks keeps it
+only if the analysis expression reads it.
 
 ```expr
 {"identity": {"id": validation.json?.user?.id, "email": validation.json?.user?.email}}

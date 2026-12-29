@@ -186,7 +186,7 @@ func (p *Pool) resolveAnalysis(key string, job validationJob, finding, attribute
 	validation := validationResults[key]
 	if validation == nil {
 		var err error
-		validation, err = p.evalWithCacheKey(key, job.program, finding, job.captures, components, attributes, job.analysisProgram != nil)
+		validation, err = p.evalWithCacheKey(key, job.program, finding, job.captures, components, attributes, job.analysisProgram.ReadsResponseJSON())
 		if err != nil {
 			validation = &Result{Status: report.ValidationStatusError, Reason: err.Error()}
 		}

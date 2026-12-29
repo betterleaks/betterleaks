@@ -352,28 +352,41 @@ func TestPoolPassesResponseJSONToAnalysis(t *testing.T) {
 	}
 }
 
-func TestPoolKeepsResponseJSONOnlyForAnalysis(t *testing.T) {
+func TestPoolKeepsResponseJSONOnlyWhenRead(t *testing.T) {
 	runtime, err := exprruntime.New(&http.Client{Transport: validationRoundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id": 1}`))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"id": "1"}`))}, nil
 	})})
 	require.NoError(t, err)
-	pool := NewPoolContext(t.Context(), 1, runtime)
-	defer pool.Close()
 	for _, tc := range []struct {
+		name     string
 		status   string
-		keepJSON bool
+		analysis string
 		want     any
 	}{
-		{"valid", true, map[string]any{"id": float64(1)}},
-		{"valid", false, nil},
-		{"invalid", true, nil},
+		{"read", "valid", `{"identity": {"id": validation.json?.id}}`, map[string]any{"id": "1"}},
+		{"not read", "valid", `{"identity": {"id": validation.analysis?.id}}`, nil},
+		{"no analysis", "valid", "", nil},
+		{"not valid", "invalid", `{"identity": {"id": validation.json?.id}}`, nil},
 	} {
-		program, err := runtime.CompileValidation(`let r = http.get("https://acme.example/me", {}); {"result": "` + tc.status + `"}`)
-		require.NoError(t, err)
-		key := fmt.Sprint(tc.status, tc.keepJSON)
-		result, err := pool.evalWithCacheKey(key, program, map[string]string{"secret": "s"}, nil, nil, nil, tc.keepJSON)
-		require.NoError(t, err)
-		assert.Equal(t, tc.want, result.JSON, key)
+		t.Run(tc.name, func(t *testing.T) {
+			validationProgram, err := runtime.CompileValidation(`let r = http.get("https://acme.example/me", {}); {"result": "` + tc.status + `"}`)
+			require.NoError(t, err)
+			var analysisProgram exprruntime.Program
+			if tc.analysis != "" {
+				analysisProgram, err = runtime.CompileAnalysis(tc.analysis)
+				require.NoError(t, err)
+			}
+			pool := NewPoolContext(t.Context(), 1, runtime)
+			finding := report.Finding{RuleID: "test-rule", Match: report.Match{Value: "secret-value"}}
+			require.NoError(t, pool.SubmitWithAnalysisContext(t.Context(), finding, validationProgram, analysisProgram))
+			pool.Close()
+
+			cached, err := pool.cache.GetOrDo(CacheKey("test-rule", "secret-value", nil, nil), func() (*Result, error) {
+				return nil, errors.New("result was not cached")
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cached.JSON)
+		})
 	}
 }
 
