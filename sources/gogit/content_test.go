@@ -241,17 +241,49 @@ func TestExpensiveDiffBudget(t *testing.T) {
 		fmt.Fprintf(&src, "line %d\n", i)
 		fmt.Fprintf(&dst, "line %d\n", lines-1-i)
 	}
+	srcText, dstText := src.String(), dst.String()
 	t.Run("budget", func(t *testing.T) {
 		// An exhausted search scans the whole file instead of an approximate patch.
+		// Use a zero budget rather than a sub-millisecond duration so coarse clocks
+		// (e.g., Windows' ~15ms timer tick) cannot complete Patience before expiry.
 		defer func(timeout time.Duration) { diffTimeout = timeout }(diffTimeout)
-		diffTimeout = time.Nanosecond
+		diffTimeout = 0
 		var additions []string
-		require.NoError(t, lineAdditions(t.Context(), src.String(), dst.String(), func(raw string, line int) error {
+		require.NoError(t, lineAdditions(t.Context(), srcText, dstText, func(raw string, line int) error {
 			require.Equal(t, 1, line)
 			additions = append(additions, raw)
 			return nil
 		}))
-		require.Equal(t, []string{dst.String()}, additions)
+		require.Len(t, additions, 1)
+		require.True(t, additions[0] == dstText, "expected full destination (%d bytes), got %d bytes", len(dstText), len(additions[0]))
+	})
+	t.Run("budget-mid-search", func(t *testing.T) {
+		// Expire the search deadline mid-loop on the same goroutine to exercise
+		// partial-state cleanup and full-file fallback without relying on wall clock.
+		var d lineDiffer
+		var expired bool
+		ctx := diffCancelContext{Context: t.Context(), onCheck: func() {
+			if !expired && d.search.ctx != nil && len(d.search.posA) > 1 && d.search.posA[1] != 0 {
+				expired = true
+				d.search.deadline = time.Now().Add(-time.Second)
+			}
+		}}
+		var additions []string
+		require.NoError(t, d.additions(ctx, srcText, dstText, func(raw string, line int) error {
+			require.Equal(t, 1, line)
+			additions = append(additions, raw)
+			return nil
+		}))
+		require.True(t, expired, "must expire deadline during search")
+		require.Len(t, additions, 1)
+		require.True(t, additions[0] == dstText, "expected full destination (%d bytes), got %d bytes", len(dstText), len(additions[0]))
+		// Verify the lineDiffer remains reusable after mid-search cleanup.
+		var reused []lineRun
+		require.NoError(t, d.additions(t.Context(), "a\nb\n", "a\nc\nb\n", func(raw string, line int) error {
+			reused = append(reused, lineRun{raw: raw, line: line})
+			return nil
+		}))
+		require.Equal(t, []lineRun{{raw: "c\n", line: 2}}, reused)
 	})
 	for _, cancelDuringSearch := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%v", cancelDuringSearch), func(t *testing.T) {
