@@ -3,8 +3,19 @@ package gogit
 import (
 	"testing"
 
+	"github.com/go-git/go-git/v5/config"
 	"github.com/stretchr/testify/require"
 )
+
+func parseRepositoryConfig(raw string) (*config.Config, error) {
+	decoded, err := decodeRepositoryConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	return projectRepositoryConfig(decoded)
+}
+
+func checkExtensions(c *config.Config) error { return checkRawExtensions(c.Raw) }
 
 func TestRepositoryConfigMergeValues(t *testing.T) {
 	raw := `[core]

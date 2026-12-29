@@ -2,6 +2,7 @@ package gogit
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,22 +13,12 @@ import (
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
-// parseRepositoryConfig projects the settings used by the read-only source
-// onto v5's config types. Its general-purpose decoder has quadratic section
-// lookup and incompatible branch/URL semantics, so use stable gcfg's syntax
-// parser with indexed section lookup. This configuration is never written.
-func parseRepositoryConfig(raw string) (*config.Config, error) {
-	decoded, err := decodeRepositoryConfig(raw)
-	if err != nil {
-		return nil, err
-	}
-	return projectRepositoryConfig(decoded)
-}
-
+// projectRepositoryConfig projects read-only repo settings onto go-git's config
+// types without using go-git's O(N^2) general decoder, and preserves validation
+// of pack.window, protocol.version, branch/refspec, and url.*.insteadOf rules.
 func projectRepositoryConfig(decoded *format.Config) (*config.Config, error) {
 	c := config.NewConfig()
 	c.Raw = decoded
-	// Retain main's validation of settings outside the scanner's projection.
 	if window := decoded.Section("pack").Option("window"); window != "" {
 		if _, err := strconv.ParseUint(window, 10, 32); err != nil {
 			return nil, err
@@ -54,7 +45,12 @@ func projectRepositoryConfig(decoded *format.Config) (*config.Config, error) {
 		c.Branches[b.Name] = b
 	}
 	for _, remote := range decoded.Section("remote").Subsections {
-		r := &config.RemoteConfig{Name: remote.Name, URLs: append(remote.Options.GetAll("url"), remote.Options.GetAll("pushurl")...), Mirror: remote.Options.Get("mirror") == "true", Fetch: nil}
+		r := &config.RemoteConfig{
+			Name:   remote.Name,
+			URLs:   append(remote.Options.GetAll("url"), remote.Options.GetAll("pushurl")...),
+			Mirror: remote.Options.Get("mirror") == "true",
+			Fetch:  nil,
+		}
 		for _, value := range remote.Options.GetAll("fetch") {
 			spec := config.RefSpec(value)
 			if err := spec.Validate(); err != nil {
@@ -68,22 +64,15 @@ func projectRepositoryConfig(decoded *format.Config) (*config.Config, error) {
 	return c, nil
 }
 
-// Worktree settings override individual shared keys, not whole remote/branch
-// entries. Retain every value for an overriding key and project URL rewrites
-// only after merging. Storage format and extension requirements remain shared.
+// mergeWorktreeConfig overrides individual shared keys in remote/branch/url
+// sections before URL rewrite rules are applied; format/extension settings stay shared.
 func mergeWorktreeConfig(shared, worktree *format.Config) {
 	mergeOptions := func(base, overlay format.Options) format.Options {
 		keys := make(map[string]bool, len(overlay))
-		for _, option := range overlay {
-			keys[strings.ToLower(option.Key)] = true
+		for _, opt := range overlay {
+			keys[strings.ToLower(opt.Key)] = true
 		}
-		merged := base[:0]
-		for _, option := range base {
-			if !keys[strings.ToLower(option.Key)] {
-				merged = append(merged, option)
-			}
-		}
-		return append(merged, overlay...)
+		return append(slices.DeleteFunc(base, func(opt *format.Option) bool { return keys[strings.ToLower(opt.Key)] }), overlay...)
 	}
 	for _, name := range []string{"remote", "branch", "url"} {
 		if !worktree.HasSection(name) {
@@ -106,6 +95,8 @@ func mergeWorktreeConfig(shared, worktree *format.Config) {
 	}
 }
 
+// decodeRepositoryConfig indexes sections and subsections in O(N) via gcfg so
+// repositories with thousands of branches do not suffer quadratic lookup cost.
 func decodeRepositoryConfig(raw string) (*format.Config, error) {
 	c := format.New()
 	sections := make(map[string]*format.Section)
@@ -114,11 +105,9 @@ func decodeRepositoryConfig(raw string) (*format.Config, error) {
 	var section *format.Section
 	var subsection *format.Subsection
 	err := gcfg.ReadWithCallback(strings.NewReader(raw), func(name, sub, key, value string, _ bool) error {
-		// Repeated options in a long-named section must not rehash its name.
 		if section == nil || name != lastName || sub != lastSub {
 			folded := strings.ToLower(name)
-			section = sections[folded]
-			if section == nil {
+			if section = sections[folded]; section == nil {
 				section = &format.Section{Name: name, Options: nil, Subsections: nil}
 				sections[folded] = section
 				c.Sections = append(c.Sections, section)
@@ -130,8 +119,7 @@ func decodeRepositoryConfig(raw string) (*format.Config, error) {
 					byName = make(map[string]*format.Subsection)
 					subsections[section] = byName
 				}
-				subsection = byName[sub]
-				if subsection == nil {
+				if subsection = byName[sub]; subsection == nil {
 					subsection = &format.Subsection{Name: sub, Options: nil}
 					byName[sub] = subsection
 					section.Subsections = append(section.Subsections, subsection)
@@ -152,9 +140,6 @@ func decodeRepositoryConfig(raw string) (*format.Config, error) {
 	return c, err
 }
 
-// Worktree config accepts Git's textual and numeric boolean spellings. In
-// particular, v6 loads overlays enabled by 1, yes, or on even though its
-// extension checker rejects those spellings when no overlay file exists.
 func parseConfigBool(value string) (bool, error) {
 	switch strings.ToLower(value) {
 	case "true", "yes", "on":
@@ -166,10 +151,8 @@ func parseConfigBool(value string) (bool, error) {
 	return n != 0, err
 }
 
-// v5 keeps only the last insteadOf value and chooses equal-length matches in
-// map iteration order. Recompute from the raw remote URLs with Git/v6's
-// multiple-value, longest-match, first-tie semantics. Empty prefixes and
-// pushInsteadOf do not rewrite fetch URLs. This config is never written back.
+// applyRepositoryURLRules applies Git's multiple-value, longest-match,
+// first-tie url.*.insteadOf rewrite semantics (ignoring pushInsteadOf).
 func applyRepositoryURLRules(c *config.Config) {
 	if !c.Raw.HasSection("url") {
 		return
@@ -188,4 +171,52 @@ func applyRepositoryURLRules(c *config.Config) {
 			}
 		}
 	}
+}
+
+// checkRawExtensions rejects unknown repository extensions and unsupported
+// format versions so a future format is never misinterpreted silently.
+func checkRawExtensions(raw *format.Config) error {
+	version := raw.Section("core").Option("repositoryformatversion")
+	if version == "" {
+		version = "0"
+	}
+	number, err := strconv.ParseUint(version, 10, 32)
+	if err != nil || number > 1 {
+		return fmt.Errorf("unsupported Git repository format version %q", version)
+	}
+	for _, option := range raw.Section("extensions").Options {
+		name, value := strings.ToLower(option.Key), strings.ToLower(option.Value)
+		switch name {
+		case "noop", "partialclone":
+			continue
+		case "worktreeconfig", "preciousobjects":
+			if _, err := parseConfigBool(value); err == nil {
+				continue
+			}
+		case "noop-v1", "objectformat", "relativeworktrees", "refstorage":
+			if number != 1 {
+				return fmt.Errorf("core.repositoryformatversion does not support extension: %s", name)
+			}
+			if name == "noop-v1" || name == "objectformat" && (value == "" || value == "sha1" || value == "sha256") || name == "relativeworktrees" && (value == "true" || value == "false") || name == "refstorage" && (value == "files" || value == "reftable") {
+				continue
+			}
+		}
+		return fmt.Errorf("unknown extension: %s", name)
+	}
+	return nil
+}
+
+func hasPartialCloneConfig(c *config.Config) bool {
+	if c == nil || c.Raw == nil {
+		return false
+	}
+	if c.Raw.Section("extensions").Option("partialclone") != "" {
+		return true
+	}
+	for _, remote := range c.Raw.Section("remote").Subsections {
+		if ok, err := parseConfigBool(remote.Options.Get("promisor")); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }

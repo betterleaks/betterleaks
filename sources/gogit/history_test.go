@@ -7,10 +7,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/betterleaks/betterleaks/v2/sources"
+	"github.com/betterleaks/betterleaks/v2/sources/gitpatch"
 	"github.com/stretchr/testify/require"
 )
 
@@ -248,4 +255,386 @@ func TestRevisionRangeWithReflogs(t *testing.T) {
 	require.Equal(t, map[string]string{
 		"TOKEN_REFLOG_ONLY\n": "dangling.txt:1",
 	}, gotSame)
+}
+
+func TestRevisionRange(t *testing.T) {
+	repo := newHistory(t)
+	t.Setenv("PATH", t.TempDir())
+	onMain := map[string]string{"TOKEN_CHANGED\n": "file.txt:2"}
+	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main"})))
+	require.Equal(t, map[string]string{"TOKEN_CHANGED\n": "file.txt:2", "TOKEN_SIDE\n": "side.txt:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main", Include: []string{"merges"}})))
+	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side..main", Include: []string{"merge-edits"}})))
+	require.Equal(t, onMain, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "side.."})))
+	require.Empty(t, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "main..side"})))
+	require.ErrorContains(t, (&Source{RepoPath: repo, Revision: "missing..main"}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil }), "missing")
+}
+
+func TestCommitList(t *testing.T) {
+	repo := newHistory(t)
+	gitFixture(t, repo, "tag", "-a", "-m", "modify", "modify", "main~3")
+	id := func(rev string) string { return gitFixture(t, repo, "rev-parse", rev) }
+	root, modify, merge, side, tag := id("main~4"), id("main~3"), id("main~1"), id("side"), id("modify")
+	tree, blob, missing := id("main^{tree}"), id("main:renamed.txt"), strings.Repeat("a", 40)
+	t.Setenv("PATH", t.TempDir())
+	changed := map[string]string{"TOKEN_CHANGED\n": "file.txt:2"}
+	for _, tc := range []struct {
+		name   string
+		source Source
+		want   map[string]string
+	}{
+		{"no ancestors", Source{Commits: []string{modify}}, changed},
+		{"annotated tag", Source{Commits: []string{tag}}, changed},
+		{"duplicates", Source{Commits: []string{modify, modify, tag}}, changed},
+		{"separate branches", Source{Commits: []string{side, modify}}, map[string]string{"TOKEN_SIDE\n": "side.txt:1", "TOKEN_CHANGED\n": "file.txt:2"}},
+		{"root commit", Source{Commits: []string{root}}, map[string]string{"first\nTOKEN_ROOT\nlast\n": "file.txt:1"}},
+		{"empty list", Source{Commits: []string{}}, map[string]string{}},
+		{"merge excluded", Source{Commits: []string{merge}}, map[string]string{}},
+		{"merge included", Source{Commits: []string{merge}, Include: []string{"merges"}}, map[string]string{"TOKEN_SIDE\n": "side.txt:1"}},
+		{"merge edits included", Source{Commits: []string{merge}, Include: []string{"merge-edits"}}, map[string]string{}},
+		{"merges cover merge edits", Source{Commits: []string{merge}, Include: []string{"merge-edits", "merges"}}, map[string]string{"TOKEN_SIDE\n": "side.txt:1"}},
+		{"filtered list", Source{Commits: []string{side, modify}, Author: "modify <", MaxCount: 1}, changed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.source.RepoPath = repo
+			fragments := collect(t, &tc.source)
+			require.Equal(t, tc.want, textOccurrences(fragments))
+			require.Len(t, fragments, len(tc.want))
+		})
+	}
+	t.Run("commit messages", func(t *testing.T) {
+		fragments := collect(t, &Source{
+			RepoPath: repo, Commits: []string{modify, side},
+			Include: []string{"commit-messages"}, Exclude: []string{"history"},
+		})
+		var commits []string
+		for _, fragment := range fragments {
+			require.Equal(t, sources.ResourceGitCommitMessage, fragment.Attr(sources.AttrResource))
+			commits = append(commits, fragment.Attr(sources.AttrGitSHA))
+		}
+		require.ElementsMatch(t, []string{modify, side}, commits)
+	})
+	for name, bad := range map[string]string{"tree": tree, "blob": blob, "missing": missing} {
+		t.Run(name, func(t *testing.T) {
+			source := &Source{RepoPath: repo, Commits: []string{modify, bad}}
+			err := source.Fragments(t.Context(), func(sources.Fragment, error) error {
+				t.Error("invalid commit list must fail before yielding fragments")
+				return nil
+			})
+			require.ErrorContains(t, err, bad)
+		})
+	}
+}
+
+func TestMatchesGitLog(t *testing.T) {
+	repo := initRepo(t)
+	commitFile(t, repo, "a.txt", "a1\na2\na3\na4\na5\na6\na7\na8\n", "add a")
+	commitFile(t, repo, "b.txt", "b1\nb2\n", "add b")
+	root := gitFixture(t, repo, "rev-parse", "HEAD")
+	commitFile(t, repo, "a.txt", "a1\na2\nA3\na4\na5\na6\na7\na8\na9\n", "modify a")
+	gitFixture(t, repo, "rm", "-q", "b.txt")
+	commitFile(t, repo, "c.txt", "c1\nc2", "delete b, add unterminated c")
+	commitFile(t, repo, "c.txt", "c1\nc2c3", "extend unterminated line")
+	require.NoError(t, os.Mkdir(filepath.Join(repo, "dir"), 0700))
+	gitFixture(t, repo, "mv", "a.txt", "dir/d.txt")
+	commitFile(t, repo, "dir/d.txt", "a1\na2\nA3\na4\na5\na6\na7\na8\na9\nd10\n", "rename a with an edit")
+	require.NoError(t, os.Chmod(filepath.Join(repo, "c.txt"), 0700))
+	gitFixture(t, repo, "update-index", "--chmod=+x", "c.txt")
+	gitFixture(t, repo, "commit", "-qm", "mode only")
+	gitFixture(t, repo, "checkout", "-qb", "side", root)
+	commitFile(t, repo, "s.txt", "s1\ns2\n", "side")
+	gitFixture(t, repo, "checkout", "-q", "main")
+	gitFixture(t, repo, "merge", "-q", "--no-ff", "side", "-m", "merge side")
+	commitFile(t, repo, "e.txt", "e1\n", "after merge")
+
+	type line struct {
+		sha, path, text string
+		number          int
+	}
+	lines := func(fs []sources.Fragment) map[line]int {
+		result := map[line]int{}
+		for _, f := range fs {
+			for i, text := range strings.SplitAfter(f.Raw, "\n") {
+				if text != "" {
+					result[line{f.Attr(sources.AttrGitSHA), f.Attr(sources.AttrPath), text, f.StartLine + i}]++
+				}
+			}
+		}
+		return result
+	}
+	fromGit := func(merges string) map[line]int {
+		patch := gitFixture(t, repo, "log", "-p", "--all", "--diff-merges="+merges, "--no-ext-diff", "--no-textconv",
+			"--no-color", "--format=medium", "--no-abbrev-commit", "--src-prefix=a/", "--dst-prefix=b/", "-U0")
+		var mu sync.Mutex
+		var fragments []sources.Fragment
+		require.NoError(t, (&gitpatch.GitDiff{Content: strings.NewReader(patch + "\n")}).Fragments(t.Context(), func(f sources.Fragment, err error) error {
+			require.NoError(t, err)
+			mu.Lock()
+			defer mu.Unlock()
+			fragments = append(fragments, f)
+			return nil
+		}))
+		return lines(fragments)
+	}
+	withoutMerges, withMerges := fromGit("off"), fromGit("first-parent")
+	require.NotEqual(t, withoutMerges, withMerges, "the fixture's merge must add lines")
+	t.Setenv("PATH", t.TempDir())
+	require.Equal(t, withoutMerges, lines(collect(t, &Source{RepoPath: repo})))
+	require.Equal(t, withMerges, lines(collect(t, &Source{RepoPath: repo, Include: []string{"merges"}})))
+}
+
+// A stash commit records HEAD and the index as parents, so it looks like a merge.
+func TestStash(t *testing.T) {
+	repo := initRepo(t)
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0600))
+	}
+	commitFile(t, repo, "f", "base\n", "base")
+	gitFixture(t, repo, "checkout", "-qb", "side")
+	commitFile(t, repo, "side", "side\n", "side")
+	gitFixture(t, repo, "checkout", "-q", "main")
+	gitFixture(t, repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+	write("edit", "merge edit\n")
+	gitFixture(t, repo, "add", "edit")
+	gitFixture(t, repo, "commit", "-qm", "merge")
+
+	write("f", "base\nolder\n")
+	gitFixture(t, repo, "stash", "-q")
+	write("f", "base\nstaged\n")
+	gitFixture(t, repo, "add", "f")
+	write("f", "base\nstaged\nunstaged\n")
+	write("new", "untracked\n")
+	gitFixture(t, repo, "stash", "-q", "--include-untracked")
+	stash := gitFixture(t, repo, "rev-parse", "stash")
+
+	history := []string{"base\n", "side\n"}
+	latest := []string{"staged\n", "unstaged\n", "untracked\n"}
+	for _, tc := range []struct {
+		name   string
+		source Source
+		want   []string
+	}{
+		{"default", Source{}, slices.Concat(history, latest)},
+		{"revision", Source{Revision: "stash"}, slices.Concat(history, latest)},
+		{"commit list", Source{Commits: []string{stash}}, []string{"unstaged\n"}},
+		{"reflogs", Source{Include: []string{"reflogs"}}, slices.Concat(history, latest, []string{"older\n"})},
+		{"merge edits", Source{Include: []string{"merge-edits"}}, slices.Concat(history, latest, []string{"merge edit\n"})},
+		{"messages only", Source{Include: []string{"commit-messages"}, Exclude: []string{"history"}}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.source.RepoPath = repo
+			var got []string
+			for _, f := range collect(t, &tc.source) {
+				if f.Attr(sources.AttrResource) == sources.ResourceGitPatchContent {
+					got = append(got, f.Raw)
+				}
+			}
+			require.ElementsMatch(t, tc.want, got)
+		})
+	}
+
+	// Damaged loose refs/stash check applies to the files backend only.
+	if _, err := os.Stat(filepath.Join(repo, ".git", "reftable")); os.IsNotExist(err) {
+		write(filepath.Join(".git", "refs", "stash"), "damaged\n")
+		ignore := func(sources.Fragment, error) error { return nil }
+		require.Error(t, (&Source{RepoPath: repo}).Fragments(t.Context(), ignore))
+		require.NoError(t, (&Source{RepoPath: repo, Revision: "HEAD"}).Fragments(t.Context(), ignore))
+	}
+}
+
+// A timestamp walk can encounter a shared first parent while another merge
+// parent remains queued. Stopping at the shared parent loses that entire branch.
+func TestAllHistoryCoverage(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			repo := initRepoFormat(t, format)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, "secret"), []byte("TOKEN_HISTORY\n"), 0644))
+			gitFixture(t, repo, "add", ".")
+			tree := gitFixture(t, repo, "write-tree")
+			commit := func(message, date string, parents ...string) string {
+				t.Helper()
+				args := []string{"-C", repo, "commit-tree", tree, "-m", message}
+				for _, parent := range parents {
+					args = append(args, "-p", parent)
+				}
+				cmd := exec.Command("git", args...)
+				cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+				raw, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", raw)
+				return strings.TrimSpace(string(raw))
+			}
+			root := commit("root", "2000-01-01T00:00:00Z")
+			shared := commit("shared", "2030-01-01T00:00:00Z", root)
+			side := commit("side", "2010-01-01T00:00:00Z", root)
+			merge := commit("merge", "2020-01-01T00:00:00Z", shared, side)
+			orphan := commit("tag-only", "2005-01-01T00:00:00Z")
+			gitFixture(t, repo, "update-ref", "refs/heads/main", shared)
+			gitFixture(t, repo, "update-ref", "refs/heads/other", merge)
+			gitFixture(t, repo, "update-ref", "refs/remotes/origin/main", shared)
+			gitFixture(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			gitFixture(t, repo, "tag", "-a", "release", orphan, "-m", "tag")
+			gitFixture(t, repo, "tag", "-a", "nested", "release", "-m", "nested tag")
+			gitFixture(t, repo, "repack", "-ad")
+			expected := strings.Fields(gitFixture(t, repo, "rev-list", "--all"))
+			messages := func(s *Source) map[string]int {
+				s.Include = []string{sources.GitResourceTypeCommitMessages}
+				result := map[string]int{}
+				for _, f := range collect(t, s) {
+					if f.Attr(sources.AttrResource) == sources.ResourceGitCommitMessage {
+						result[f.Attr(sources.AttrGitSHA)]++
+					}
+				}
+				return result
+			}
+			actual := messages(&Source{RepoPath: repo})
+			require.Len(t, actual, len(expected))
+			for _, sha := range expected {
+				require.Equal(t, 1, actual[sha], "missing or repeated commit %s", sha)
+			}
+			require.Contains(t, actual, side)
+			require.Contains(t, actual, orphan)
+			require.Equal(t, map[string]int{shared: 1}, messages(&Source{RepoPath: repo, MaxCount: 1}))
+			since := time.Date(2009, 1, 1, 0, 0, 0, 0, time.UTC)
+			require.Equal(t, map[string]int{side: 1, merge: 1, shared: 1}, messages(&Source{RepoPath: repo, Since: &since}))
+			missing := strings.Repeat("1", len(root))
+			gitFixture(t, repo, "update-ref", "refs/heads/broken", root)
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", "broken"), []byte(missing+"\n"), 0644))
+			err := (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+			require.ErrorContains(t, err, "broken")
+			gitFixture(t, repo, "update-ref", "-d", "refs/heads/broken")
+			raw := "tree " + tree + "\nparent " + missing + "\nauthor Test <test@example.test> 0 +0000\ncommitter Test <test@example.test> 0 +0000\n\nincomplete history\n"
+			written := gitInput(t, repo, []byte(raw), "hash-object", "-t", "commit", "-w", "--stdin")
+			gitFixture(t, repo, "update-ref", "refs/heads/incomplete", written)
+			err = (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+			require.ErrorContains(t, err, "parent "+missing)
+		})
+	}
+}
+
+// TestLinkedWorktreeDetachedHeadEndToEnd verifies Issue #734 end-to-end across
+// files and reftable backends (via TestReftableBackend): default scans from
+// main, linked, and bare layouts include commits reachable from every linked
+// worktree's detached HEAD, unreachable-objects treats those blobs as reachable,
+// and Revision: "HEAD" remains strictly isolated to the selected worktree.
+func TestLinkedWorktreeDetachedHeadEndToEnd(t *testing.T) {
+	t.Run("main-and-linked-detached", func(t *testing.T) {
+		repo := initRepo(t)
+		base := commitFile(t, repo, "base.txt", "TOKEN_BASE\n", "base")
+		linked := filepath.Join(t.TempDir(), "linked")
+		gitFixture(t, repo, "worktree", "add", "-q", "--detach", linked, base)
+		detached := commitFile(t, linked, "linked.txt", "TOKEN_LINKED_DETACHED\n", "linked detached")
+		detachedBlob := gitFixture(t, linked, "rev-parse", detached+":linked.txt")
+
+		// Detach main on its own commit too.
+		gitFixture(t, repo, "checkout", "-q", "--detach", base)
+		mainDetached := commitFile(t, repo, "main.txt", "TOKEN_MAIN_DETACHED\n", "main detached")
+		mainDetachedBlob := gitFixture(t, repo, "rev-parse", mainDetached+":main.txt")
+
+		// Add an genuinely unreachable blob to confirm unreachable-objects still works.
+		lostPath := filepath.Join(repo, "lost.txt")
+		require.NoError(t, os.WriteFile(lostPath, []byte("TOKEN_UNREACHABLE\n"), 0600))
+		lostBlob := gitFixture(t, repo, "hash-object", "-w", lostPath)
+		require.NoError(t, os.Remove(lostPath))
+
+		// Pruned/empty worktree directory must be tolerated during scans.
+		require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git", "worktrees", "removed"), 0700))
+
+		t.Setenv("PATH", t.TempDir())
+		wantAll := map[string]string{
+			"TOKEN_BASE\n":            "base.txt:1",
+			"TOKEN_MAIN_DETACHED\n":   "main.txt:1",
+			"TOKEN_LINKED_DETACHED\n": "linked.txt:1",
+		}
+		for _, path := range []string{repo, linked} {
+			// Default scan covers both main's and linked's detached HEADs.
+			require.Equal(t, wantAll, textOccurrences(collect(t, &Source{RepoPath: path})), "default scan path=%s", path)
+
+			// unreachable-objects must NOT report blobs reachable from any worktree's detached HEAD.
+			var unreachableBlobs []string
+			for _, f := range collect(t, &Source{RepoPath: path, Include: []string{"unreachable-objects"}, Exclude: []string{"history"}}) {
+				unreachableBlobs = append(unreachableBlobs, f.Attr(sources.AttrGitBlobSHA))
+			}
+			require.Equal(t, []string{lostBlob}, unreachableBlobs, "path=%s", path)
+			require.NotContains(t, unreachableBlobs, detachedBlob)
+			require.NotContains(t, unreachableBlobs, mainDetachedBlob)
+		}
+
+		// Revision: "HEAD" remains strictly isolated to the selected worktree.
+		require.Equal(t, map[string]string{"TOKEN_BASE\n": "base.txt:1", "TOKEN_MAIN_DETACHED\n": "main.txt:1"},
+			textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "HEAD"})))
+		require.Equal(t, map[string]string{"TOKEN_BASE\n": "base.txt:1", "TOKEN_LINKED_DETACHED\n": "linked.txt:1"},
+			textOccurrences(collect(t, &Source{RepoPath: linked, Revision: "HEAD"})))
+	})
+
+	t.Run("bare-scans-linked-detached", func(t *testing.T) {
+		src := initRepo(t)
+		base := commitFile(t, src, "base.txt", "TOKEN_BASE\n", "base")
+		bare := filepath.Join(t.TempDir(), "bare.git")
+		gitFixture(t, src, "clone", "-q", "--bare", src, bare)
+		linked := filepath.Join(t.TempDir(), "linked")
+		gitFixture(t, bare, "worktree", "add", "-q", "--detach", linked, base)
+		gitFixture(t, linked, "config", "user.name", "Coverage")
+		gitFixture(t, linked, "config", "user.email", "coverage@example.test")
+		commitFile(t, linked, "bare-linked.txt", "TOKEN_BARE_DETACHED\n", "detached from bare")
+
+		t.Setenv("PATH", t.TempDir())
+		require.Equal(t, map[string]string{
+			"TOKEN_BASE\n":          "base.txt:1",
+			"TOKEN_BARE_DETACHED\n": "bare-linked.txt:1",
+		}, textOccurrences(collect(t, &Source{RepoPath: bare})))
+	})
+
+	t.Run("symlinked-worktrees-rejected-in-scan", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation can require privileges on Windows")
+		}
+		repo := initRepo(t)
+		commitFile(t, repo, "base.txt", "TOKEN_BASE\n", "base")
+		outside := filepath.Join(t.TempDir(), "outside-wt")
+		require.NoError(t, os.MkdirAll(outside, 0700))
+		if err := os.Symlink(outside, filepath.Join(repo, ".git", "worktrees")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		err := (&Source{RepoPath: repo}).Fragments(t.Context(), func(sources.Fragment, error) error { return nil })
+		require.Error(t, err)
+		require.ErrorContains(t, err, "escapes")
+	})
+}
+
+// Set BETTERLEAKS_GIT_BENCH_REPO to an absolute fixture path. No detector or
+// tree traversal runs here, making graph retention and startup costs visible.
+func BenchmarkHistory(b *testing.B) {
+	path := os.Getenv("BETTERLEAKS_GIT_BENCH_REPO")
+	if path == "" {
+		b.Skip("set BETTERLEAKS_GIT_BENCH_REPO")
+	}
+	b.ReportAllocs()
+	for range b.N {
+		s := &Source{RepoPath: path}
+		store, cleanup, err := s.open(b.Context())
+		if err != nil {
+			b.Fatal(err)
+		}
+		h, err := s.history(b.Context(), store)
+		if err != nil {
+			cleanup()
+			b.Fatal(err)
+		}
+		n, frontier := 0, 0
+		for {
+			_, err := h.next(b.Context())
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				cleanup()
+				b.Fatal(err)
+			}
+			n++
+			frontier = max(frontier, len(h.frontier))
+		}
+		cleanup()
+		b.ReportMetric(float64(n), "commits/op")
+		b.ReportMetric(float64(frontier), "frontier/op")
+	}
 }

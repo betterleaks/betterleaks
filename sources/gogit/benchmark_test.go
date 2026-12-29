@@ -2,7 +2,10 @@
 package gogit_test
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -11,8 +14,7 @@ import (
 )
 
 // BenchmarkFragments measures the entire Git source, including tree decoding,
-// rename scoring and patches, without the detector or report writer. The same
-// benchmark can be copied unchanged into a baseline checkout for comparison.
+// rename scoring and patches, without the detector or report writer.
 func BenchmarkFragments(b *testing.B) {
 	path := os.Getenv("BETTERLEAKS_GIT_BENCH_REPO")
 	if path == "" {
@@ -34,5 +36,37 @@ func BenchmarkFragments(b *testing.B) {
 		}
 		b.ReportMetric(float64(fragments.Load()), "fragments/op")
 		b.ReportMetric(float64(bytes.Load()), "content-bytes/op")
+	}
+}
+
+// BenchmarkRepositoryConfig measures opening a repository with many tracked
+// branches to catch quadratic config parsing without requiring Git or objects.
+func BenchmarkRepositoryConfig(b *testing.B) {
+	for _, count := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			repo := b.TempDir()
+			for _, dir := range []string{"objects", "refs/heads"} {
+				if err := os.MkdirAll(filepath.Join(repo, ".git", dir), 0700); err != nil {
+					b.Fatal(err)
+				}
+			}
+			var cfg strings.Builder
+			cfg.WriteString("[core]\nrepositoryformatversion = 0\n")
+			for n := range count {
+				fmt.Fprintf(&cfg, "[branch \"branch%d\"]\nremote = origin\nmerge = refs/heads/main\n", n)
+			}
+			for name, data := range map[string]string{"HEAD": "ref: refs/heads/main\n", "config": cfg.String()} {
+				if err := os.WriteFile(filepath.Join(repo, ".git", name), []byte(data), 0600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				s := &gogit.Source{RepoPath: repo}
+				if err := s.Fragments(b.Context(), func(_ sources.Fragment, err error) error { return err }); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

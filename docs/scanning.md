@@ -1018,7 +1018,8 @@ as needed; reopening a replaced or modified file causes an incomplete scan.
 
 ### Storage outside the repository
 
-A `.git` file, `commondir`, or `objects/info/alternates` can point at Git storage
+A `.git` file, `commondir`, symlinked `objects` directory, or
+`objects/info/alternates` can point at Git storage
 anywhere on disk. Git can also name object directories through
 `GIT_OBJECT_DIRECTORY` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`, which a
 `receive-pack` quarantine uses. Betterleaks reads them like alternates, before
@@ -1028,16 +1029,19 @@ and report the secrets of, another repository on the same machine. Linked
 worktrees created with `git worktree add` are allowed because their main
 repository registers them.
 Shared refs come from the common Git directory; `refs/bisect`, `refs/rewritten`,
-and `refs/worktree` come from the selected worktree. Reflog scanning includes
-the journals of all registered worktrees.
+and `refs/worktree` come from the selected worktree. Default history and
+`unreachable-objects` reachability also include the main repository's `HEAD` and
+every registered linked worktree's `HEAD` (including detached worktree `HEAD`s).
+Reflog scanning includes the journals of all registered worktrees.
 When `extensions.worktreeConfig` is enabled, worktree remote and branch
 settings override individual shared settings. Unspecified settings are retained,
 and URL rewrite rules are applied after merging.
 
-Repositories cloned with `--shared` or `--reference`, submodule checkouts
-scanned directly, and directories named by the object-directory environment
-variables need `--allow-external-objects`. Relative alternates are not
-supported.
+Repositories cloned with `--shared` or `--reference`, repositories with a
+symlinked `.git/objects` directory outside the repository (such as Android
+`repo` checkouts), submodule checkouts scanned directly, and directories named
+by the object-directory environment variables need `--allow-external-objects`.
+Relative alternates are not supported.
 
 Symlinks inside Git storage must stay inside it, and storage files must be
 regular files, even with `--allow-external-objects`. A FIFO or device stops the
@@ -1102,10 +1106,10 @@ Platform types and constants come from
 Skipped content is logged as a warning on `Logger`, and the scan continues.
 Storage outside the repository fails with `gogit.ErrExternalStore` unless
 `AllowExternalObjects` is set. The SDK additionally exposes `Workers` (default
-`min(GOMAXPROCS, 16)`, maximum 16) and `CacheMiB` (default 512, maximum 4096).
-`DiskCacheMiB` enables a temporary-file cache of large reconstructed objects for
-repositories with deep delta chains; `0` disables it and the maximum is 4096.
-These three tuning fields have no CLI flags. `RemoteURL` overrides the fetch
+`min(GOMAXPROCS, 16)`, maximum 16) and `CacheMiB` (default repository-aware
+24–224 MiB, maximum 4096). `DiskCacheMiB` is deprecated and ignored (retained
+for Go SDK compatibility; `Validate` still checks `0..4096`).
+These tuning fields have no CLI flags. `RemoteURL` overrides the fetch
 remote used for finding links. Don't change a Source while it is scanning.
 
 `CommitParents(ctx, rev)` returns a commit's parent object IDs, first parent
