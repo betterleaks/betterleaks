@@ -563,6 +563,42 @@ func TestPathOnlyRedactionPreservesEmptyValue(t *testing.T) {
 	require.NotContains(t, wire, "analysis")
 }
 
+func TestRedactDoesNotRewriteLocationPath(t *testing.T) {
+	// Regression test for #696: the secret value ("postgres") also appears in
+	// the file name, and redaction must not rewrite the reported path, or the
+	// report points at a file that does not exist.
+	newFinding := func() Finding {
+		return Finding{
+			RuleID: "generic-credential-uri",
+			Match: Match{
+				Full:  "postgres://postgres:postgres@db.internal:5432/app",
+				Value: "postgres",
+				Line:  `conn = "postgres://postgres:postgres@db.internal:5432/app"`,
+			},
+			Attributes: map[string]string{"note": "uses postgres"},
+			Location:   Location{Path: "postgres_store.py"},
+			ComponentSets: []ComponentSet{{Components: []ComponentFinding{{
+				RuleID:   "component",
+				Match:    Match{Value: "postgres"},
+				Location: Location{Path: "postgres_store.py"},
+			}}}},
+		}
+	}
+
+	finding := newFinding()
+	finding.Redact(100)
+	require.Equal(t, "postgres_store.py", finding.Location.Path)
+	require.Equal(t, "postgres_store.py", finding.ComponentSets[0].Components[0].Location.Path)
+	require.Equal(t, "REDACTED", finding.Match.Value)
+	require.NotContains(t, finding.Match.Full, "postgres")
+
+	findings := []Finding{newFinding()}
+	RedactSourceMetadata(findings, 100)
+	require.Equal(t, "postgres_store.py", findings[0].Location.Path)
+	require.Equal(t, "postgres_store.py", findings[0].ComponentSets[0].Components[0].Location.Path)
+	require.Equal(t, "uses REDACTED", findings[0].Attributes["note"], "attributes must still be masked")
+}
+
 func TestRedactedCopySanitizesSourceAndCaptureMaterial(t *testing.T) {
 	primary, secondary, companion := "private-primary-value", "private-secondary-value", "private-component-value"
 	original := Finding{
@@ -576,8 +612,16 @@ func TestRedactedCopySanitizesSourceAndCaptureMaterial(t *testing.T) {
 	redacted := original.RedactedCopy(100)
 	data, err := json.Marshal(redacted)
 	require.NoError(t, err)
+	// Location paths are not redacted (#696): the report must point at the
+	// real file, even when a secret value appears in the path itself.
+	require.Equal(t, primary+".env", redacted.Location.Path)
+	require.Equal(t, secondary, redacted.ComponentSets[0].Components[0].Location.Path)
+	// Everywhere else, no secret material may survive: check the JSON with
+	// the two (intentionally unredacted) location paths removed.
+	sanitized := strings.ReplaceAll(string(data), `"path":"`+primary+`.env"`, `"path":""`)
+	sanitized = strings.ReplaceAll(sanitized, `"path":"`+secondary+`"`, `"path":""`)
 	for _, value := range []string{primary, secondary, companion} {
-		require.NotContains(t, string(data), value)
+		require.NotContains(t, sanitized, value)
 	}
 	require.Equal(t, "fix "+primary+"\n"+secondary, original.Attributes["git.message"])
 	require.Equal(t, secondary, original.Attributes["custom.attr"])
