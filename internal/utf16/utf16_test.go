@@ -137,6 +137,10 @@ func TestDetectRejectsNonUTF16(t *testing.T) {
 		[]byte("%PDF-1.4\n1 0 obj\n<< /Title (\xFE\xFF\x00T\x00i\x00t\x00l\x00e) >>\nendobj\n"),
 		bytes.Repeat([]byte("2 0 obj\n<< /Type /Page /Contents 3 0 R >>\nendobj\n"), 200)...,
 	)
+	pdfWithJapaneseTitle := append(
+		append([]byte("%PDF-1.4\n1 0 obj\n<< /Title ("), encodeUTF16(strings.Repeat("あいうえお", 5), BigEndian, true)...),
+		append([]byte(") >>\nendobj\n"), bytes.Repeat([]byte("2 0 obj\n<< /Type /Page /Contents 3 0 R >>\nendobj\n"), 200)...)...,
+	)
 
 	// TAR-like header: ASCII filename followed by NUL padding.
 	tarLike := make([]byte, 512)
@@ -160,10 +164,18 @@ func TestDetectRejectsNonUTF16(t *testing.T) {
 		{"png_header", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")},
 		{"tar_header", tarLike},
 		{"pdf_with_utf16be_title", pdfWithTitle},
+		{"pdf_with_japanese_utf16be_title", pdfWithJapaneseTitle},
 		{"tiny_binary_fixture", []byte("\x00TOKEN_BINARY")},
 		{"short_nobom_under_min", []byte{'a', 0, 'b', 0, 'c', 0}},
 		{"bom_plus_nul_byte", []byte{0xFF, 0xFE, 0x00}},
 		{"midfile_empty_bom", []byte("hello\xFF\xFE\x00")},
+		{"midfile_bom_plus_plain_ascii_nul", []byte("hello\n\xFF\xFETOKEN=12345\x00")},
+		{"midfile_bom_plus_plain_ascii_nl_nul", []byte("hello\n\xFF\xFEKEY=12345\n\x00")},
+		{"midfile_bom_plus_plain_ascii_zero_nul", []byte("hello\n\xFF\xFEAPIKEY=01234\x00")},
+		{"bom_plus_plain_ascii_nl", []byte("\xFF\xFEKEY=12345\n")},
+		{"bom_plus_plain_ascii_multiline_16", []byte("\xFF\xFEA=1\nB=2\nC=3\nD=4\n")},
+		{"midfile_random_binary_le_bom", append([]byte("header\n"), randomWithLEBOM...)},
+		{"midfile_random_binary_be_bom", append([]byte("header\n"), randomWithBEBOM...)},
 		{"bom_plus_plain_ascii_long", []byte("\xFF\xFEAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")},
 		{"bom_plus_plain_ascii_short", []byte("\xFF\xFETOKEN=1234")},
 		{"bom_plus_two_nonascii_then_ascii", append([]byte{0xFF, 0xFE, 0x80, 0x81}, bytes.Repeat([]byte("AWS_SECRET=foo\n"), 100)...)},
@@ -411,6 +423,12 @@ func TestAutoReader(t *testing.T) {
 			{"nobom_leading_cjk_long", encodeUTF16(strings.Repeat("日本語秘密", 7)+"\r\n"+strings.Repeat(late, 4), LittleEndian, false), strings.Repeat("日本語秘密", 7) + "\r\n" + strings.Repeat(late, 4)},
 			{"latin1_line1_then_late_12kb_utf16le", append([]byte("# Copyright \xA9 2026\n"+strings.Repeat("FOO=bar\n", 1500)), encodeUTF16(late, LittleEndian, false)...), "# Copyright \xA9 2026\n" + strings.Repeat("FOO=bar\n", 1500) + late},
 			{"nobom_leading_cjk", encodeUTF16("日本語\r\n"+late, LittleEndian, false), "日本語\r\n" + late},
+			{"utf8_prefix_then_nobom_cjk_short", append([]byte("ééé=SECRET\nKEY="), encodeUTF16("日本語\r\n"+late, LittleEndian, false)...), "ééé=SECRET\nKEY=日本語\r\n" + late},
+			{"utf8_prefix_then_nobom_cjk_large", append([]byte("ééé=SECRET\nKEY="), encodeUTF16("日本語\r\n"+strings.Repeat(late, 150), LittleEndian, false)...), "ééé=SECRET\nKEY=日本語\r\n" + strings.Repeat(late, 150)},
+			{"utf8_prefix_then_bom_japanese_8kb", append([]byte("# header\n"), encodeUTF16(strings.Repeat("あいうえおかきくけこ\n", 450)+"TOKEN_LATE=ghp_1234567890abcdef\n", LittleEndian, true)...), "# header\n" + strings.Repeat("あいうえおかきくけこ\n", 450) + "TOKEN_LATE=ghp_1234567890abcdef\n"},
+			{"late_12kb_then_bom_japanese_8kb", append([]byte(prefix), encodeUTF16(strings.Repeat("あいうえおかきくけこ\n", 450)+"TOKEN_LATE=ghp_1234567890abcdef\n", LittleEndian, true)...), prefix + strings.Repeat("あいうえおかきくけこ\n", 450) + "TOKEN_LATE=ghp_1234567890abcdef\n"},
+			{"utf8_prefix_then_bom_cjk_no_nul_over_8kb", append(bytes.Repeat([]byte("a"), 7950), encodeUTF16(strings.Repeat("日本語秘密鍵", 700)+"TOKEN_LATE=ghp_1234567890abcdef\n", LittleEndian, true)...), strings.Repeat("a", 7950) + strings.Repeat("日本語秘密鍵", 700) + "TOKEN_LATE=ghp_1234567890abcdef\n"},
+			{"key_eq_then_bom_utf16le", append([]byte("KEY="), encodeUTF16("ghp_1234567890abcdef", LittleEndian, true)...), "KEY=ghp_1234567890abcdef"},
 		}
 		for _, tc := range cases {
 			for _, step := range []int{0, 8, 1} {
@@ -677,6 +695,75 @@ func TestDecodeMixedEncodings(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, utf8.ValidString(decoded))
 			require.Equal(t, largeCJK, decoded)
+		}
+
+		// A 1-byte non-newline prefix before a UTF-16 BOM must pick the BOM
+		// match at offset 1 rather than flipping to BE at offset 0 and eating
+		// the first secret character.
+		for _, enc := range []Encoding{LittleEndian, BigEndian} {
+			raw := append([]byte("a"), encodeUTF16("ghp_1234567890abcdef", enc, true)...)
+			m = Detect(raw)
+			require.Equal(t, enc, m.Encoding, "enc=%d", enc)
+			require.Equal(t, 1, m.Offset, "enc=%d", enc)
+			require.Equal(t, 2, m.BOMLen, "enc=%d", enc)
+			decoded, err = DecodeString(t.Context(), string(raw), m)
+			require.NoError(t, err)
+			require.Equal(t, "aghp_1234567890abcdef", decoded)
+		}
+
+		// Valid UTF-8 prefixes (even/odd, with/without newline or multi-byte
+		// UTF-8) before BOM-less UTF-16LE starting with non-ASCII runes must
+		// keep Offset at the UTF-16 start instead of jumping to 0 and garbling
+		// the UTF-8 prefix.
+		for _, tc := range []struct {
+			name    string
+			prefix  string
+			trailer string
+		}{
+			{"multibyte_multiline_even", "ééé=SECRET\nKEY=", ""},
+			{"multibyte_multiline_odd_with_trailer", "é=SECRET1\nKEY=", "X"},
+			{"ascii_multiline_even", "A=SECRET_12\nK=", ""},
+			{"ascii_singleline_even", "KEY=SECRET_123", ""},
+			{"ascii_short_key_even", "KEY=", ""},
+		} {
+			body := "日本語\r\n$token = \"ghp_1234567890abcdef\"\r\n"
+			raw := append(append([]byte(tc.prefix), encodeUTF16(body, LittleEndian, false)...), tc.trailer...)
+			m = Detect(raw)
+			require.Equal(t, LittleEndian, m.Encoding, tc.name)
+			require.Equal(t, len(tc.prefix), m.Offset, tc.name)
+			decoded, err = DecodeString(t.Context(), string(raw), m)
+			require.NoError(t, err, tc.name)
+			require.Equal(t, tc.prefix+body+tc.trailer, decoded, tc.name)
+		}
+
+		// UTF-8 prefix followed by a UTF-16 BOM and >8 KB of Japanese or
+		// Chinese lines (low ASCII ratio, streak == 1) must be detected on
+		// both full inputs and truncated 8 KB Git sniff prefixes so secrets
+		// after the CJK body are decoded.
+		for _, enc := range []Encoding{LittleEndian, BigEndian} {
+			for _, tc := range []struct {
+				name   string
+				prefix string
+				cjk    string
+			}{
+				{"japanese_short_prefix", "# header\n", strings.Repeat("あいうえおかきくけこ\n", 450)},
+				{"japanese_12kb_prefix", env12KB, strings.Repeat("あいうえおかきくけこ\n", 450)},
+				{"chinese_short_prefix", "# header\n", strings.Repeat("中文配置说明：包含大本水火和木用白空\n", 300)},
+			} {
+				tail := "TOKEN_LATE=ghp_1234567890abcdef\n"
+				raw := append([]byte(tc.prefix), encodeUTF16(tc.cjk+tail, enc, true)...)
+				m = Detect(raw)
+				require.Equal(t, enc, m.Encoding, "%s enc=%d", tc.name, enc)
+				require.Equal(t, len(tc.prefix), m.Offset, "%s enc=%d", tc.name, enc)
+				require.Equal(t, 2, m.BOMLen, "%s enc=%d", tc.name, enc)
+				if len(tc.prefix) < SniffBytes {
+					mt := DetectPrefix(raw[:SniffBytes], true)
+					require.Equal(t, m, mt, "%s truncated enc=%d", tc.name, enc)
+				}
+				decoded, err = DecodeString(t.Context(), string(raw), m)
+				require.NoError(t, err, "%s enc=%d", tc.name, enc)
+				require.Equal(t, tc.prefix+tc.cjk+tail, decoded, "%s enc=%d", tc.name, enc)
+			}
 		}
 	})
 }

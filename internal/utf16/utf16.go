@@ -117,31 +117,47 @@ func DetectPrefix(data []byte, truncated bool) Match {
 	// mid-file BOMs, binary headers, Latin-1 text, or non-ASCII BOM-less UTF-16.
 	badIdx := findNonUTF8Text(data[:z])
 	if badIdx >= 0 {
-		// If badIdx == 1 and byte 0 is not a newline, a UTF-16 byte pair can
-		// straddle byte 1..2 as FF FE / FE FF (e.g. U+FE41 + U+00FF in LE).
-		// Check whole-file BOM-less UTF-16 at offset 0 before treating byte 1
-		// as a mid-file BOM.
-		var best bomlessCandidate
-		checkedOffset0 := false
-		if badIdx == 1 && z < SniffBytes && data[0] != '\n' {
-			best = detectBOMlessAt(data, 0, truncated)
-			checkedOffset0 = true
-		}
-		if !best.ok {
-			if m, ok := detectMidFileBOM(data, badIdx, z, truncated); ok {
-				return m
+		if m, ok := detectMidFileBOM(data, badIdx, z, truncated); ok {
+			// When badIdx == 1 and byte 0 is not a newline, a leading UTF-16LE
+			// rune pair can straddle byte 1..2 as FE FF (e.g. U+FE41 + U+00FF).
+			// Prefer whole-file BOM-less UTF-16 at offset 0 only when it beats
+			// the mid-file BOM candidate (e.g. higher ASCII count or even
+			// length parity), so a real 1-byte prefix before a BOM still wins.
+			if badIdx == 1 && z < SniffBytes && data[0] != '\n' {
+				if c0 := detectBOMlessAt(data, 0, truncated); c0.ok {
+					bomRem := data[m.Offset+m.BOMLen:]
+					bomTrunc := truncated || len(bomRem) > SniffBytes
+					bomCand := bomlessCandidate{
+						ok:        true,
+						enc:       m.Encoding,
+						offset:    m.Offset,
+						truncated: bomTrunc,
+						even:      len(bomRem)%2 == 0,
+						counts:    inspect(bomRem[:min(len(bomRem), SniffBytes)], m.Encoding, 0, bomTrunc),
+					}
+					if betterCandidate(data, c0, bomCand) {
+						return c0.match()
+					}
+				}
 			}
+			return m
 		}
+		var best bomlessCandidate
 		if z-badIdx < SniffBytes {
-			if cb := detectBOMlessAt(data, badIdx, truncated); cb.ok && (!best.ok || betterCandidate(data, cb, best)) {
+			if cb := detectBOMlessAt(data, badIdx, truncated); cb.ok {
 				best = cb
 			}
 		}
 		// A BOM-less UTF-16 file starting with non-ASCII chars whose first byte
 		// happens to be ASCII (e.g. '日' = 0x65 0xE5 or 'ਅ' = 0x0A 0x85 in BE,
-		// or repeated ASCII-byte Kanji followed by '話' in LE) places badIdx
-		// past byte 0. Compare offset 0 when badIdx is not at a line boundary.
-		if !checkedOffset0 && badIdx > 0 && z < SniffBytes && (badIdx == 1 || data[badIdx-1] != '\n') {
+		// or repeated ASCII-byte Kanji followed by '話' in LE) places badIdx at
+		// an odd offset past byte 0, leaving cb misaligned by 1 byte. Compare
+		// offset 0 only when badIdx is odd (or cb did not match) and
+		// data[:badIdx] does not already look like multi-line or multi-byte
+		// UTF-8 text.
+		if badIdx > 0 && z < SniffBytes &&
+			(!best.ok || badIdx%2 == 1) &&
+			(badIdx == 1 || isPureSingleLineASCII(data[:badIdx])) {
 			if c0 := detectBOMlessAt(data, 0, truncated); c0.ok && (!best.ok || betterCandidate(data, c0, best)) {
 				best = c0
 			}
@@ -228,16 +244,28 @@ func detectBOM(body []byte, enc Encoding, midFile, truncated bool) bool {
 		return false
 	}
 	// Reject short plain ASCII accidentally prefixed with FF FE / FE FF
-	// (0 real UTF-16 ASCII units and >=90% printable-ASCII byte pairs), while
-	// keeping valid BOM-prefixed Chinese/CJK files (~35-40% asciiPairs).
-	if s.ascii == 0 && s.units >= 4 && s.asciiPairs*10 >= s.units*9 {
+	// (fewer than half real UTF-16 ASCII units and either >=70% printable-ASCII
+	// byte pairs among non-ASCII units, or >=50% with every byte ASCII/NUL),
+	// while keeping valid BOM-prefixed Chinese/CJK files (~35-40% asciiPairs
+	// and non-ASCII bytes >= 0x80).
+	if nonASCII := s.units - s.ascii; s.ascii*2 < s.units && s.units >= 4 &&
+		(s.asciiPairs*10 >= nonASCII*7 || (s.asciiPairs*2 >= nonASCII && allASCIITextOrNUL(sample))) {
 		return false
 	}
 	if midFile {
-		if s.units < 16 && s.units*2 < s.skippedUTF8Bytes {
+		if s.bad != 0 {
 			return false
 		}
-		return s.bad == 0 && s.streak >= 4 && s.ascii*2 >= s.units
+		// Accept a real UTF-16 section (including non-ASCII scripts like
+		// Japanese/Chinese with <50% ASCII) when UTF-16 code units make up
+		// at least half of the post-BOM sniff window (rejecting short embedded
+		// metadata like PDF /Title strings inside ASCII documents), or when a
+		// >=16-unit mostly-ASCII UTF-16 section is sandwiched before trailing
+		// UTF-8 text.
+		if s.units >= 4 && s.units*2 >= s.skippedUTF8Bytes {
+			return true
+		}
+		return s.units >= 16 && s.streak >= 4 && s.ascii*2 >= s.units
 	}
 	if s.units < 4 && s.skippedUTF8Bytes > s.units*2 {
 		return false
@@ -324,7 +352,31 @@ func betterCandidate(data []byte, a, b bomlessCandidate) bool {
 	if aLine != bLine {
 		return aLine
 	}
+	if a.counts.units != b.counts.units {
+		return a.counts.units < b.counts.units
+	}
+	if a.counts.skippedUTF8Bytes != b.counts.skippedUTF8Bytes {
+		return a.counts.skippedUTF8Bytes < b.counts.skippedUTF8Bytes
+	}
 	return a.offset < b.offset
+}
+
+func isPureSingleLineASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf || c == '\n' {
+			return false
+		}
+	}
+	return true
+}
+
+func allASCIITextOrNUL(b []byte) bool {
+	for _, c := range b {
+		if c != 0 && !isASCIIText(c) {
+			return false
+		}
+	}
+	return true
 }
 
 func chooseBOMlessCand(data []byte, z int, truncated bool) bomlessCandidate {
@@ -994,7 +1046,19 @@ func (a *AutoReader) Read(p []byte) (int, error) {
 				n += nn
 			}
 			chunk = a.buf[:n]
-			m := DetectPrefix(chunk, err == nil || !errors.Is(err, io.EOF))
+			isTruncated := err == nil || !errors.Is(err, io.EOF)
+			m := DetectPrefix(chunk, isTruncated)
+			// If sigIdx points at a mid-file UTF-16 BOM followed by >SniffBytes
+			// of NUL-less non-ASCII UTF-16 (e.g. CJK before a later secret),
+			// DetectPrefix returns None because no NUL falls in chunk; validate
+			// the BOM directly so stdin matches fs/git on MaxPrefixBytes inputs.
+			if m.Encoding == None && sigIdx > 0 && !isUTF32BOM(chunk[sigIdx:]) && len(chunk)-sigIdx >= 2 {
+				if chunk[sigIdx] == 0xFF && chunk[sigIdx+1] == 0xFE && detectBOM(chunk[sigIdx+2:], LittleEndian, true, isTruncated) {
+					m = Match{Encoding: LittleEndian, Offset: sigIdx, BOMLen: 2}
+				} else if chunk[sigIdx] == 0xFE && chunk[sigIdx+1] == 0xFF && detectBOM(chunk[sigIdx+2:], BigEndian, true, isTruncated) {
+					m = Match{Encoding: BigEndian, Offset: sigIdx, BOMLen: 2}
+				}
+			}
 			// If detection missed solely because of isolated high bytes (e.g.
 			// a Latin-1 comment like '©') with no NULs or binary controls, emit
 			// this chunk and keep watching for late UTF-16 up to MaxPrefixBytes.
