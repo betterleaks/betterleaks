@@ -49,6 +49,7 @@ func guardAccepts(guard keywordGuard, matcher *ahocorasick.Matcher, raw string) 
 }
 
 func TestDefaultAssignmentGuards(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func TestDefaultAssignmentGuards(t *testing.T) {
 			baseline = true
 		}
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			matcher := ahocorasick.Compile(rule.Keywords, true)
 			original := regexp.MustCompile(rule.Regex)
 			for _, keyword := range rule.Keywords {
@@ -104,6 +106,7 @@ func TestAssignmentGuardRejectsNonAssignments(t *testing.T) {
 }
 
 func TestAssignmentGuardGeneratedMatches(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +117,7 @@ func TestAssignmentGuardGeneratedMatches(t *testing.T) {
 			continue
 		}
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			generator, err := reggen.NewGenerator(rule.Regex)
 			if err != nil {
 				t.Fatal(err)

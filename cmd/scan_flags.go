@@ -14,7 +14,7 @@ import (
 type ScanFlags struct {
 	HMACKey           *string  `group:"scanning" name:"hmac-key" placeholder:"KEY" help:"HMAC fingerprint key; overrides BETTERLEAKS_FINGERPRINT_HMAC_KEY."`
 	Jobs              int      `group:"scanning" name:"jobs" short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
-	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth."`
+	MaxDecodeDepth    int      `group:"scanning" name:"max-decode-depth" default:"5" help:"Allow recursive decoding up to this depth."`
 	DisableRule       []string `group:"scanning" name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`
 	IsolateRule       []string `group:"scanning" name:"isolate-rule" help:"Only enable specific rules by id (repeatable; shorthand: -ir)."`
 	IgnoreFile        string   `group:"scanning" name:"ignore-file" env:"BETTERLEAKS_IGNORE_FILE" placeholder:"PATH" help:"Read value fingerprints from PATH (never auto-loaded)."`
@@ -28,12 +28,12 @@ type ScanFlags struct {
 	Confidence   string     `group:"output" help:"Minimum confidence to include (low, medium, high)."`
 	Redact       redactFlag `group:"output" placeholder:"PERCENT" help:"Redact secrets in findings, including report files. With no value, redact 100%; otherwise specify 0..100."`
 	MatchContext string     `group:"output" name:"match-context" help:"Context around match: L (lines), C (columns/characters), e.g. 10L, 100C, -2C,+4C."`
-	ExitCode     int        `group:"output" name:"exit-code" default:"${default_exit_code}" help:"Exit code for completed scans with findings (errors and incomplete scans exit 2)."`
+	ExitCode     int        `group:"output" name:"exit-code" default:"1" help:"Exit code for completed scans with findings (errors and incomplete scans exit 2)."`
 
 	Validation           bool   `group:"validation" name:"validate" short:"v" env:"BETTERLEAKS_VALIDATE" help:"Validate detected credentials against provider APIs."`
 	Analysis             bool   `group:"validation" name:"analyze" short:"a" env:"BETTERLEAKS_ANALYZE" help:"Analyze credential identity and permissions; implies --validate."`
 	ValidationStatus     string `group:"validation" name:"status" help:"Comma-separated validation statuses to include: valid, needs_validation, invalid, revoked, error, unknown, none (requires --validate or --analyze)."`
-	ProviderWorkers      int    `group:"validation" name:"provider-workers" default:"${analyze_workers}" help:"Concurrent credential validation/analysis workers, independent of --jobs (0 = default)."`
+	ProviderWorkers      int    `group:"validation" name:"provider-workers" default:"10" help:"Concurrent credential validation/analysis workers, independent of --jobs (0 = default)."`
 	ProviderRuntimeFlags `embed:""`
 
 	Diagnostics    string `group:"diagnostics" help:"Enable diagnostics: http or a comma-separated list of cpu,mem,trace,rules."`

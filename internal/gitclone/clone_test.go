@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -178,10 +179,14 @@ func TestCloneRedirectCredentials(t *testing.T) {
 	}
 }
 
+var lookupGitBinary = sync.OnceValues(func() (string, error) {
+	return exec.LookPath("git")
+})
+
 // Git serves the fixture; the clone under test still uses go-git's HTTP transport.
 func cloneTestRemote(t *testing.T, tlsHTTP2 bool) (string, func(string, ...string) string) {
 	t.Helper()
-	binary, err := exec.LookPath("git")
+	binary, err := lookupGitBinary()
 	if err != nil {
 		t.Skip("Git fixture generator unavailable")
 	}
@@ -322,6 +327,7 @@ func TestCloneWithoutProgressUsesRawPack(t *testing.T) {
 }
 
 func TestCloneRefSelection(t *testing.T) {
+	t.Parallel()
 	remote, run := cloneTestRemote(t, false)
 	commit := func(name, parent string) (plumbing.Hash, plumbing.Hash) {
 		blob := run(name+"\n", "hash-object", "-w", "--stdin")
@@ -336,19 +342,16 @@ func TestCloneRefSelection(t *testing.T) {
 	main, _ := commit("main", root.String())
 	side, _ := commit("side", root.String())
 	tagOnly, _ := commit("tag only", root.String())
-	run("", "update-ref", "refs/heads/trunk", main.String())
-	run("", "update-ref", "refs/heads/side", side.String())
-	run("", "tag", "lightweight", tagOnly.String())
-	run("", "tag", "-a", "annotated", "-m", "tag message", tagOnly.String())
-	run("", "notes", "add", "-m", "note content", main.String())
+	var refUpdates strings.Builder
+	fmt.Fprintf(&refUpdates, "update refs/heads/trunk %s\n", main)
+	fmt.Fprintf(&refUpdates, "update refs/heads/side %s\n", side)
+	fmt.Fprintf(&refUpdates, "update refs/tags/lightweight %s\n", tagOnly)
 	wanted := map[plumbing.ReferenceName]plumbing.Hash{
 		"refs/heads/trunk": main, "refs/heads/side": side,
 		"refs/tags/lightweight": tagOnly,
-		"refs/tags/annotated":   plumbing.NewHash(run("", "rev-parse", "refs/tags/annotated")),
-		"refs/notes/commits":    plumbing.NewHash(run("", "rev-parse", "refs/notes/commits")),
 	}
 	for _, name := range []string{"refs/heads/@", "refs/heads/-existing", "refs/tags/-existing", "refs/tags/@"} {
-		run("", "update-ref", name, main.String())
+		fmt.Fprintf(&refUpdates, "update %s %s\n", name, main)
 		wanted[plumbing.ReferenceName(name)] = main
 	}
 	additional := map[plumbing.ReferenceName]plumbing.Hash{}
@@ -360,10 +363,15 @@ func TestCloneRefSelection(t *testing.T) {
 		"refs/remotes/upstream/main", "refs/custom/private", "refs/custom/hidden",
 	} {
 		id, blob := commit(name, main.String())
-		run("", "update-ref", name, id.String())
+		fmt.Fprintf(&refUpdates, "update %s %s\n", name, id)
 		additional[plumbing.ReferenceName(name)] = id
 		blobs[plumbing.ReferenceName(name)] = blob
 	}
+	run(refUpdates.String(), "update-ref", "--stdin")
+	run("", "tag", "-a", "annotated", "-m", "tag message", tagOnly.String())
+	run("", "notes", "add", "-m", "note content", main.String())
+	wanted["refs/tags/annotated"] = plumbing.NewHash(run("", "rev-parse", "refs/tags/annotated"))
+	wanted["refs/notes/commits"] = plumbing.NewHash(run("", "rev-parse", "refs/notes/commits"))
 	run("", "config", "uploadpack.hideRefs", "refs/custom/hidden")
 
 	for _, tc := range []struct {
@@ -381,6 +389,7 @@ func TestCloneRefSelection(t *testing.T) {
 		{name: "all subsumes additional", options: CloneOptions{AllRefs: true, Refs: []string{"refs/pull/1/head"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dest := filepath.Join(t.TempDir(), "clone")
 			require.NoError(t, CloneAuthed(t.Context(), remote, "", dest, tc.options))
 			repo, err := git.PlainOpen(dest)

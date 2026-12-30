@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
@@ -20,48 +21,103 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var (
+	reftableProbeOnce sync.Once
+	reftableProbeOK   bool
+)
+
 // useReftables makes git init and git clone create reftable repositories.
 func useReftables(t *testing.T) {
 	t.Helper()
 	t.Setenv("GIT_DEFAULT_REF_FORMAT", "reftable")
-	probe := initRepo(t)
-	commitFile(t, probe, "file", "probe\n", "probe")
-	if err := exec.Command("git", "-C", probe, "refs", "migrate", "--ref-format=files").Run(); err != nil {
+	reftableProbeOnce.Do(func() {
+		binary, err := lookupGitBinary()
+		if err != nil {
+			return
+		}
+		probe, err := os.MkdirTemp("", "betterleaks-reftable-probe-*")
+		if err != nil {
+			return
+		}
+		defer os.RemoveAll(probe)
+		env := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+			"GIT_DEFAULT_REF_FORMAT=reftable", "GIT_AUTHOR_NAME=Probe", "GIT_AUTHOR_EMAIL=probe@example.test",
+			"GIT_COMMITTER_NAME=Probe", "GIT_COMMITTER_EMAIL=probe@example.test")
+		run := func(args ...string) error {
+			cmd := exec.Command(binary, append([]string{"-c", "maintenance.auto=false", "-C", probe}, args...)...)
+			cmd.Env = env
+			return cmd.Run()
+		}
+		if run("init", "-q", "-b", "main") != nil {
+			return
+		}
+		if os.WriteFile(filepath.Join(probe, "file"), []byte("probe\n"), 0600) != nil {
+			return
+		}
+		if run("add", "--", "file") != nil || run("commit", "-qm", "probe") != nil {
+			return
+		}
+		reftableProbeOK = run("refs", "migrate", "--ref-format=files") == nil
+	})
+	if !reftableProbeOK {
 		t.Skip("migrating reftables with reflogs requires Git 2.48")
 	}
 }
 
 // The rest of the suite describes what a ref backend must do. Repeat the tests
 // that depend on refs or reflogs but not on how the files backend stores them.
-func TestReftableBackend(t *testing.T) {
+// Split across four balanced TestReftableBackend* entry points so sharded CI
+// runs distribute reftable coverage evenly while -run TestReftableBackend
+// continues to execute all of them.
+func runReftableBackendTests(t *testing.T, tests map[string]func(*testing.T)) {
+	t.Helper()
 	useReftables(t)
-	for name, test := range map[string]func(*testing.T){
-		"BranchMergeConfig":          TestBranchMergeConfig,
-		"CommitParents":              TestCommitParents,
-		"CommitParentsTagPeels":      TestCommitParentsTagPeels,
-		"ExistingDashReference":      TestExistingDashReference,
-		"ExternalStores":             TestExternalStores,
-		"LinkedWorktreeDetachedHead": TestLinkedWorktreeDetachedHeadEndToEnd,
-		"MatchesGitLog":              TestMatchesGitLog,
-		"ObjectResourceCoverage":     TestObjectResourceCoverage,
-		"PackedNotesInWorktree":      TestPackedNotesInWorktree,
-		"PseudoRefsAndShortIDs":      TestPseudoRefsAndShortObjectIDs,
-		"ReflogRootsAndCountLimit":   TestReflogRootsAndCountLimit,
-		"ReflogsAndWorktrees":        TestReflogsAndWorktrees,
-		"RemoteMetadata":             TestRemoteMetadataRepositoryLayouts,
-		"ResolveRevision":            TestResolveRevisionAgainstGit,
-		"RevisionRangeWithReflogs":   TestRevisionRangeWithReflogs,
-		"SHA256":                     TestSHA256,
-		"Source":                     TestSource,
-		"Stash":                      TestStash,
-		"TagMessageAliases":          TestTagMessageAliasesPreserveRefFilters,
-		"TagMessages":                TestTagMessages,
-		"UnbornLooseArchive":         TestUnbornLooseArchive,
-		"UnreachableBlobsAndNotes":   TestUnreachableBlobsAndNotesWithoutGit,
-		"WorktreePrivateRefs":        TestWorktreePrivateReferences,
-	} {
+	for name, test := range tests {
 		t.Run(name, test)
 	}
+}
+
+func TestReftableBackendWorktrees(t *testing.T) {
+	runReftableBackendTests(t, map[string]func(*testing.T){
+		"BranchMergeConfig":          TestBranchMergeConfig,
+		"LinkedWorktreeDetachedHead": TestLinkedWorktreeDetachedHeadEndToEnd,
+		"ReflogsAndWorktrees":        TestReflogsAndWorktrees,
+		"RemoteMetadata":             TestRemoteMetadataRepositoryLayouts,
+		"Stash":                      TestStash,
+		"WorktreePrivateRefs":        TestWorktreePrivateReferences,
+	})
+}
+
+func TestReftableBackendRefs(t *testing.T) {
+	runReftableBackendTests(t, map[string]func(*testing.T){
+		"ExistingDashReference":    TestExistingDashReference,
+		"PackedNotesInWorktree":    TestPackedNotesInWorktree,
+		"PseudoRefsAndShortIDs":    TestPseudoRefsAndShortObjectIDs,
+		"ReflogRootsAndCountLimit": TestReflogRootsAndCountLimit,
+		"ResolveRevision":          TestResolveRevisionAgainstGit,
+		"RevisionRangeWithReflogs": TestRevisionRangeWithReflogs,
+	})
+}
+
+func TestReftableBackendStorage(t *testing.T) {
+	runReftableBackendTests(t, map[string]func(*testing.T){
+		"CommitParentsTagPeels":    TestCommitParentsTagPeels,
+		"ExternalStores":           TestExternalStores,
+		"ObjectResourceCoverage":   TestObjectResourceCoverage,
+		"SHA256":                   TestSHA256,
+		"UnbornLooseArchive":       TestUnbornLooseArchive,
+		"UnreachableBlobsAndNotes": TestUnreachableBlobsAndNotesWithoutGit,
+	})
+}
+
+func TestReftableBackendHistory(t *testing.T) {
+	runReftableBackendTests(t, map[string]func(*testing.T){
+		"CommitParents":     TestCommitParents,
+		"MatchesGitLog":     TestMatchesGitLog,
+		"Source":            TestSource,
+		"TagMessageAliases": TestTagMessageAliasesPreserveRefFilters,
+		"TagMessages":       TestTagMessages,
+	})
 }
 
 // reftableFixture builds a stack of multi-block tables that shadow and delete
@@ -72,9 +128,7 @@ func reftableFixture(t *testing.T, objectFormat string) string {
 	t.Setenv("GIT_TEST_REFTABLE_AUTOCOMPACTION", "false")
 	repo := t.TempDir()
 	gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+objectFormat)
-	for key, value := range map[string]string{"user.name": "Ref Table", "user.email": "ref@example.test", "reftable.blockSize": "512", "maintenance.auto": "false"} {
-		gitFixture(t, repo, "config", key, value)
-	}
+	appendGitConfig(t, repo, "[user]\n\tname = Ref Table\n\temail = ref@example.test\n[reftable]\n\tblockSize = 512\n[maintenance]\n\tauto = false\n")
 	id := commitFile(t, repo, "file", "TOKEN_KEPT\n", "kept")
 	abandoned := commitFile(t, repo, "file", "TOKEN_ABANDONED\n", "abandoned")
 	gitFixture(t, repo, "reset", "-q", "--hard", id)

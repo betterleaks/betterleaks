@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,27 +32,41 @@ var oauthConventionSkips = map[string]string{
 //
 //	go test ./rules -run TestOAuthConventions/zoom
 func TestOAuthConventions(t *testing.T) {
+	t.Parallel()
 	sets := rulebuilder.OAuthRuleSets()
 	require.NotEmpty(t, sets, "no rule uses rulebuilder.OAuthApp")
 	scanners := make([]*scan.Scanner, len(engines))
 	runners := make([]*ruletest.Runner, len(engines))
 	for i, engine := range engines {
 		var err error
-		scanners[i], err = scan.New(fixtureConfig, scan.WithRegexEngine(engine), scan.WithWorkers(1))
+		scanners[i], err = scan.New(fixtureConfig, scan.WithRegexEngine(engine))
 		require.NoError(t, err)
 		runners[i], err = ruletest.New(fixtureConfig, engine)
 		require.NoError(t, err)
 	}
+	var usedMu sync.Mutex
 	used := map[string]bool{}
+	t.Cleanup(func() {
+		usedMu.Lock()
+		defer usedMu.Unlock()
+		for _, key := range sortedNames(oauthConventionSkips) {
+			if !used[key] {
+				t.Errorf("oauthConventionSkips[%q] names no OAuthApp case; remove it", key)
+			}
+		}
+	})
 	for _, set := range sets {
 		t.Run(set.ClientSecretRule, func(t *testing.T) {
+			t.Parallel()
 			render := strings.NewReplacer("{p}", set.Keywords[0], "{id}", set.ClientID, "{secret}", set.ClientSecret).Replace
 			// failed reports a failure unless it is a listed skip, and
 			// records that a skip is still needed.
 			check := func(name, input string, problems []string) {
 				key := set.ClientSecretRule + "/" + name
 				if reason, skipped := oauthConventionSkips[key]; skipped {
+					usedMu.Lock()
 					used[key] = true
+					usedMu.Unlock()
 					if len(problems) == 0 {
 						t.Errorf("%s: skip %q is no longer needed (%s); remove it from oauthConventionSkips", rulebuilder.File(set.ClientSecretRule), key, reason)
 					}
@@ -110,11 +125,6 @@ func TestOAuthConventions(t *testing.T) {
 				}
 			}
 		})
-	}
-	for _, key := range sortedNames(oauthConventionSkips) {
-		if !used[key] {
-			t.Errorf("oauthConventionSkips[%q] names no OAuthApp case; remove it", key)
-		}
 	}
 }
 

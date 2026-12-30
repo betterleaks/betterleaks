@@ -24,6 +24,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var lookupGitBinary = sync.OnceValues(func() (string, error) {
+	return exec.LookPath("git")
+})
+
 func gitFixture(t *testing.T, repo string, args ...string) string {
 	t.Helper()
 	return gitInput(t, repo, nil, args...)
@@ -31,7 +35,7 @@ func gitFixture(t *testing.T, repo string, args ...string) string {
 
 func gitInput(t *testing.T, repo string, input []byte, args ...string) string {
 	t.Helper()
-	binary, err := exec.LookPath("git")
+	binary, err := lookupGitBinary()
 	if err != nil {
 		t.Skip("Git fixture generator unavailable")
 	}
@@ -45,6 +49,14 @@ func gitInput(t *testing.T, repo string, input []byte, args ...string) string {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v: %s", args, out)
 	return strings.TrimSpace(string(out))
+}
+
+func appendGitConfig(t *testing.T, repo, section string) {
+	t.Helper()
+	config, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = config.WriteString(section)
+	require.NoError(t, errors.Join(err, config.Close()))
 }
 
 func initRepo(t *testing.T) string {
@@ -61,10 +73,7 @@ func initRepoFormat(t *testing.T, objectFormat string) string {
 	}
 	gitFixture(t, repo, args...)
 	// Append directly: two git config processes per repository add up on Windows.
-	config, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = config.WriteString("[user]\n\tname = Coverage\n\temail = coverage@example.test\n")
-	require.NoError(t, errors.Join(err, config.Close()))
+	appendGitConfig(t, repo, "[user]\n\tname = Coverage\n\temail = coverage@example.test\n")
 	return repo
 }
 
@@ -107,8 +116,7 @@ func fileURL(path string) string {
 func newHistory(t *testing.T) string {
 	t.Helper()
 	repo := initRepo(t)
-	gitFixture(t, repo, "config", "user.name", "First Author")
-	gitFixture(t, repo, "config", "user.email", "first@example.test")
+	appendGitConfig(t, repo, "[user]\n\tname = First Author\n\temail = first@example.test\n")
 	write := func(name, text string) {
 		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(text), 0644))
 	}

@@ -13,8 +13,12 @@ import (
 )
 
 func TestGenericJSONRecords(t *testing.T) {
+	t.Parallel()
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
-		t.Run(engine.Version(), func(t *testing.T) { testGenericJSONRecords(t, engine) })
+		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
+			testGenericJSONRecords(t, engine)
+		})
 	}
 }
 
