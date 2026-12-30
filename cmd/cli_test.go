@@ -1368,16 +1368,26 @@ func TestUTF16DetectionAcrossGitFSAndStdin(t *testing.T) {
 	require.Equal(t, report.ScanStateComplete, objMeta.State)
 	require.Len(t, objFindings, 3)
 
-	// stdin scan on UTF-16LE input.
-	rootStdin, outStdin := newTestCLI(t)
-	rootStdin.SetIn(bytes.NewReader(encodeLE(line, false)))
-	rootStdin.SetArgs([]string{"stdin", "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
-	require.NoError(t, rootStdin.Execute())
-	stdinMeta, stdinFindings := decodeScanJSON(t, outStdin.Bytes())
-	require.Equal(t, report.ScanStateComplete, stdinMeta.State)
-	require.Len(t, stdinFindings, 1)
-	require.Equal(t, token, stdinFindings[0].Match.Value)
-	require.Equal(t, wantFingerprint, stdinFindings[0].Match.Fingerprint)
+	// stdin scan on UTF-16LE and 12 KB mixed UTF-8 + UTF-16LE inputs.
+	for _, tc := range []struct {
+		name     string
+		input    []byte
+		wantLine int
+	}{
+		{"utf16le", encodeLE(line, false), 1},
+		{"late_12kb_mixed", lateData, 401},
+	} {
+		rootStdin, outStdin := newTestCLI(t)
+		rootStdin.SetIn(bytes.NewReader(tc.input))
+		rootStdin.SetArgs([]string{"stdin", "--config", configPath, "--no-banner", "--exit-code=0", "--output=-"})
+		require.NoError(t, rootStdin.Execute())
+		stdinMeta, stdinFindings := decodeScanJSON(t, outStdin.Bytes())
+		require.Equal(t, report.ScanStateComplete, stdinMeta.State, tc.name)
+		require.Len(t, stdinFindings, 1, tc.name)
+		require.Equal(t, token, stdinFindings[0].Match.Value, tc.name)
+		require.Equal(t, wantFingerprint, stdinFindings[0].Match.Fingerprint, tc.name)
+		require.Equal(t, tc.wantLine, stdinFindings[0].Location.StartLine, tc.name)
+	}
 
 	// stdin --git-diff stays UTF-8 and must not corrupt subsequent files in a
 	// patch when an earlier hunk contains raw UTF-16 bytes.

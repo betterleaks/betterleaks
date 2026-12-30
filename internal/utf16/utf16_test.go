@@ -284,6 +284,19 @@ func (r *emptyOnceReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
+// fixedChunkReader limits each Read to at most step bytes.
+type fixedChunkReader struct {
+	r    io.Reader
+	step int
+}
+
+func (r *fixedChunkReader) Read(p []byte) (int, error) {
+	if len(p) > r.step {
+		p = p[:r.step]
+	}
+	return r.r.Read(p)
+}
+
 func TestAutoReader(t *testing.T) {
 	const text = "$token = \"secret-value\"\r\n"
 
@@ -373,6 +386,50 @@ func TestAutoReader(t *testing.T) {
 		n, err := ar.Read(buf)
 		require.NoError(t, err)
 		require.Equal(t, "one line\n", string(buf[:n]))
+	})
+
+	t.Run("late_utf16_append_and_chunked_consistency", func(t *testing.T) {
+		// 12 KB UTF-8 .env (with multi-byte UTF-8 straddling the 8,000-byte
+		// window) + UTF-16LE appended via PowerShell >>, plus BOM-less leading
+		// CJK UTF-16LE. Bulk, 8-byte chunks, and 1-byte chunks must all match.
+		prefix := strings.Repeat("# ordinary config line with café\r\n", 350) // ~12 KB
+		late := "GITHUB_TOKEN=ghp_1234567890abcdef # 日本\r\n"
+		cases := []struct {
+			name string
+			raw  []byte
+			want string
+		}{
+			{"late_12kb_utf16le", append([]byte(prefix), encodeUTF16(late, LittleEndian, false)...), prefix + late},
+			{"late_12kb_utf16le_odd_no_nl", append([]byte(prefix+"KEY="), encodeUTF16(late, LittleEndian, false)...), prefix + "KEY=" + late},
+			{"late_12kb_utf16le_bom", append([]byte(prefix), encodeUTF16(late, LittleEndian, true)...), prefix + late},
+			{"signal_straddling_8000_bom", append(bytes.Repeat([]byte("a"), SniffBytes-1), encodeUTF16(late, LittleEndian, true)...), strings.Repeat("a", SniffBytes-1) + late},
+			{"signal_near_8000_bom_and_nul", append(bytes.Repeat([]byte("a"), 7950), encodeUTF16(late, LittleEndian, true)...), strings.Repeat("a", 7950) + late},
+			{"signal_near_8000_utf8_before_bom", append([]byte(strings.Repeat("a", 7948)+"é"), encodeUTF16(late, LittleEndian, true)...), strings.Repeat("a", 7948) + "é" + late},
+			{"signal_near_8000_utf16be_after_nl", append(append(bytes.Repeat([]byte("a"), 7949), '\n'), encodeUTF16(strings.Repeat(late, 10), BigEndian, false)...), strings.Repeat("a", 7949) + "\n" + strings.Repeat(late, 10)},
+			{"signal_straddling_8000_nobom", append(bytes.Repeat([]byte("a"), SniffBytes-2), encodeUTF16(late, LittleEndian, false)...), strings.Repeat("a", SniffBytes-2) + late},
+			{"short_mixed_utf8_utf16le", append([]byte("# comment\n"), encodeUTF16(late, LittleEndian, false)...), "# comment\n" + late},
+			{"nobom_leading_cjk_long", encodeUTF16(strings.Repeat("日本語秘密", 7)+"\r\n"+strings.Repeat(late, 4), LittleEndian, false), strings.Repeat("日本語秘密", 7) + "\r\n" + strings.Repeat(late, 4)},
+			{"latin1_line1_then_late_12kb_utf16le", append([]byte("# Copyright \xA9 2026\n"+strings.Repeat("FOO=bar\n", 1500)), encodeUTF16(late, LittleEndian, false)...), "# Copyright \xA9 2026\n" + strings.Repeat("FOO=bar\n", 1500) + late},
+			{"nobom_leading_cjk", encodeUTF16("日本語\r\n"+late, LittleEndian, false), "日本語\r\n" + late},
+		}
+		for _, tc := range cases {
+			for _, step := range []int{0, 8, 1} {
+				var src io.Reader = bytes.NewReader(tc.raw)
+				if step > 0 {
+					src = &fixedChunkReader{r: src, step: step}
+				}
+				got, err := io.ReadAll(NewAutoReader(src))
+				require.NoError(t, err, "%s step=%d", tc.name, step)
+				require.Equal(t, tc.want, string(got), "%s step=%d", tc.name, step)
+			}
+		}
+	})
+
+	t.Run("long_clean_utf8_transitions_to_passthrough", func(t *testing.T) {
+		longUTF8 := strings.Repeat("clean line with café 🔑\n", 6000) // > 100 KB
+		got, err := io.ReadAll(NewAutoReader(&fixedChunkReader{r: strings.NewReader(longUTF8), step: 13}))
+		require.NoError(t, err)
+		require.Equal(t, longUTF8, string(got))
 	})
 }
 

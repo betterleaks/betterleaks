@@ -900,45 +900,239 @@ func (r *Reader) Read(p []byte) (int, error) {
 }
 
 // AutoReader decodes UTF-16LE and UTF-16BE streams to UTF-8 and passes other
-// streams through unmodified.
+// streams through unmodified. While incoming bytes are clean UTF-8 text it
+// streams them without stalling open pipes, continuing to watch for appended
+// UTF-16 up to MaxPrefixBytes (matching filesystem and Git scans).
 type AutoReader struct {
 	src      io.Reader
 	resolved io.Reader
+	seen     int
+	out      []byte
+	carry    [3]byte
+	carryLen int
+	buf      []byte // lazily allocated SniffBytes buffer; released once resolved
 }
 
-// NewAutoReader returns a reader that inspects the start of src for UTF-16. Its
-// first Read waits only for the few bytes that detection needs, so a pipe that
-// stays open doesn't stall it.
+// NewAutoReader returns a reader that inspects src for UTF-16, including UTF-16
+// appended after up to MaxPrefixBytes of clean UTF-8. Its first Read waits only
+// for the few leading bytes needed for detection, so an open UTF-8 pipe does
+// not stall.
 func NewAutoReader(src io.Reader) *AutoReader {
-	return &AutoReader{src: src, resolved: nil}
+	return &AutoReader{
+		src:      src,
+		resolved: nil,
+		seen:     0,
+		out:      nil,
+		carry:    [3]byte{},
+		carryLen: 0,
+		buf:      nil,
+	}
 }
 
 func (a *AutoReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	if a.resolved == nil {
-		head := make([]byte, SniffBytes)
-		n, err := readAtLeastPreserveErr(a.src, head, minBOMlessBytes)
-		if n == 0 && err != nil {
-			return 0, err
-		}
-		tail := a.src
-		if err != nil {
-			tail = errReader{err: err}
-		}
-		m := DetectPrefix(head[:n], err == nil || !errors.Is(err, io.EOF))
-		if m.Encoding == None {
-			a.resolved = io.MultiReader(bytes.NewReader(head[:n]), tail)
+	if len(a.out) > 0 {
+		n := copy(p, a.out)
+		a.out = a.out[n:]
+		return n, nil
+	}
+	if a.resolved != nil {
+		return a.resolved.Read(p)
+	}
+	if a.buf == nil {
+		a.buf = make([]byte, SniffBytes)
+	}
+
+	n := copy(a.buf, a.carry[:a.carryLen])
+	a.carryLen = 0
+	var err error
+
+	for {
+		if a.seen == 0 && n < minBOMlessBytes {
+			var nn int
+			nn, err = readAtLeastPreserveErr(a.src, a.buf[n:], minBOMlessBytes-n)
+			n += nn
 		} else {
-			var decoded io.Reader = NewReader(io.MultiReader(bytes.NewReader(head[m.Offset+m.BOMLen:n]), tail), m.Encoding)
-			if m.Offset > 0 {
-				decoded = io.MultiReader(bytes.NewReader(head[:m.Offset]), decoded)
+			var nn int
+			nn, err = readOneNonEmpty(a.src, a.buf[n:])
+			n += nn
+		}
+
+		chunk := a.buf[:n]
+		validLen := n
+		if err == nil {
+			validLen -= trailingIncompleteUTF8(chunk)
+		}
+
+		sigIdx := autoUTF16Signal(chunk, validLen, a.seen == 0)
+		if sigIdx >= 0 {
+			// If the signal lands near the end of a.buf, preserve the already-
+			// verified clean UTF-8 prefix and shift the tail near index 0 so we
+			// have a full SniffBytes window after sigIdx. Keep 2 bytes before
+			// sigIdx (backing up past UTF-8 continuation bytes) to preserve
+			// line-boundary cues and avoid splitting multi-byte UTF-8 runes.
+			var prefix []byte
+			if err == nil && len(a.buf)-sigIdx < 64 {
+				keepFrom := max(0, sigIdx-2)
+				for keepFrom > 0 && chunk[keepFrom]&0xC0 == 0x80 {
+					keepFrom--
+				}
+				if keepFrom > 0 {
+					prefix = bytes.Clone(chunk[:keepFrom])
+					n = copy(a.buf, chunk[keepFrom:])
+					sigIdx -= keepFrom
+				}
 			}
-			a.resolved = decoded
+			// Once a non-UTF-8 or NUL signal appears (not a clean UTF-8 pipe),
+			// top up to SniffBytes so chunked reads match bulk DetectPrefix
+			// even on BOM-less UTF-16 starting with long CJK prefixes.
+			if err == nil && n < len(a.buf) {
+				var nn int
+				nn, err = readAtLeastPreserveErr(a.src, a.buf[n:], len(a.buf)-n)
+				n += nn
+			}
+			chunk = a.buf[:n]
+			m := DetectPrefix(chunk, err == nil || !errors.Is(err, io.EOF))
+			// If detection missed solely because of isolated high bytes (e.g.
+			// a Latin-1 comment like '©') with no NULs or binary controls, emit
+			// this chunk and keep watching for late UTF-16 up to MaxPrefixBytes.
+			if m.Encoding == None && err == nil && a.seen+len(prefix)+n < MaxPrefixBytes &&
+				bytes.IndexByte(chunk, 0) < 0 && !hasBinaryControl(chunk) {
+				emitLen := n - trailingIncompleteUTF8(chunk)
+				if emitLen == n && emitLen > 0 && chunk[emitLen-1] != '\n' && isASCIIText(chunk[emitLen-1]) {
+					emitLen--
+				}
+				if emitLen > 0 {
+					a.carryLen = copy(a.carry[:], chunk[emitLen:n])
+					a.seen += len(prefix) + emitLen
+					if len(prefix) > 0 {
+						combined := make([]byte, len(prefix)+emitLen)
+						copy(combined, prefix)
+						copy(combined[len(prefix):], chunk[:emitLen])
+						copied := copy(p, combined)
+						if copied < len(combined) {
+							a.out = combined[copied:]
+						}
+						return copied, nil
+					}
+					copied := copy(p, chunk[:emitLen])
+					if copied < emitLen {
+						a.out = chunk[copied:emitLen]
+					}
+					return copied, nil
+				}
+			}
+			return a.resolve(prefix, chunk, m, err, p)
+		}
+
+		if err != nil {
+			if n == 0 {
+				a.buf = nil
+				a.resolved = errReader{err: err}
+				return 0, err
+			}
+			a.resolved = io.MultiReader(bytes.NewReader(chunk), errReader{err: err})
+			a.buf = nil
+			return a.resolved.Read(p)
+		}
+
+		if a.seen+n >= MaxPrefixBytes {
+			a.resolved = io.MultiReader(bytes.NewReader(chunk), a.src)
+			a.buf = nil
+			return a.resolved.Read(p)
+		}
+
+		emitLen := validLen
+		// When the chunk ends on a non-newline ASCII byte, hold back 1 byte so
+		// a UTF-16LE sequence split across a chunk boundary (byte | 0x00) stays
+		// aligned on the next Read. Newline-terminated pipe writes flush immediately.
+		if emitLen == n && emitLen > 0 && chunk[emitLen-1] != '\n' && isASCIIText(chunk[emitLen-1]) {
+			emitLen--
+		}
+		if emitLen == 0 {
+			continue
+		}
+
+		a.carryLen = copy(a.carry[:], chunk[emitLen:n])
+		a.seen += emitLen
+		copied := copy(p, chunk[:emitLen])
+		if copied < emitLen {
+			a.out = chunk[copied:emitLen]
+		}
+		return copied, nil
+	}
+}
+
+func (a *AutoReader) resolve(prefix, chunk []byte, m Match, err error, p []byte) (int, error) {
+	tail := a.src
+	if err != nil {
+		tail = errReader{err: err}
+	}
+	if m.Encoding == None {
+		a.resolved = io.MultiReader(bytes.NewReader(chunk), tail)
+	} else {
+		var decoded io.Reader = NewReader(io.MultiReader(bytes.NewReader(chunk[m.Offset+m.BOMLen:]), tail), m.Encoding)
+		if m.Offset > 0 {
+			decoded = io.MultiReader(bytes.NewReader(chunk[:m.Offset]), decoded)
+		}
+		a.resolved = decoded
+	}
+	if len(prefix) > 0 {
+		a.resolved = io.MultiReader(bytes.NewReader(prefix), a.resolved)
+	}
+	a.buf = nil
+	return a.resolved.Read(p)
+}
+
+// autoUTF16Signal returns the earliest byte index in chunk[:validLen] that
+// could start or signal UTF-16 or binary data (a leading BOM, a NUL byte, a
+// binary control byte, or invalid UTF-8), or -1 if the slice is clean UTF-8.
+func autoUTF16Signal(chunk []byte, validLen int, atStart bool) int {
+	if atStart && len(chunk) >= 2 && (chunk[0] == 0xFF || chunk[0] == 0xFE) {
+		return 0
+	}
+	limit := validLen
+	nul := bytes.IndexByte(chunk, 0)
+	if nul >= 0 && nul < limit {
+		limit = nul
+	}
+	if idx := scanUTF8Text(chunk[:limit]); idx >= 0 {
+		return idx
+	}
+	return nul
+}
+
+// trailingIncompleteUTF8 returns how many trailing bytes (0..3) at the end of b
+// form the start of an incomplete valid UTF-8 sequence.
+func trailingIncompleteUTF8(b []byte) int {
+	for back := 1; back <= 3 && back <= len(b); back++ {
+		c := b[len(b)-back]
+		if c < utf8.RuneSelf {
+			return 0
+		}
+		if c&0xC0 != 0x80 {
+			if !utf8.FullRune(b[len(b)-back:]) && c >= 0xC2 && c <= 0xF4 {
+				return back
+			}
+			return 0
 		}
 	}
-	return a.resolved.Read(p)
+	return 0
+}
+
+func readOneNonEmpty(r io.Reader, buf []byte) (int, error) {
+	for emptyReads := 0; ; {
+		n, err := r.Read(buf)
+		if n > 0 || err != nil {
+			return n, err
+		}
+		emptyReads++
+		if emptyReads > maxConsecutiveEmptyReads {
+			return 0, io.ErrNoProgress
+		}
+	}
 }
 
 func readAtLeastPreserveErr(r io.Reader, buf []byte, minBytes int) (int, error) {

@@ -2277,9 +2277,10 @@ for a lookup-then-delete example and the result contract.
 ## `stdin`
 
 Use `stdin` for generated or piped content. It reads a plain byte stream and
-auto-detects UTF-16 from the initial read (up to 8,000 bytes, waiting only for
-the few leading bytes needed for detection; `--git-diff` expects UTF-8 patches,
-and Go SDK `sources.Reader` stays byte-exact).
+auto-detects UTF-16 [as in files](#filesystem-scanning) (including UTF-16
+appended within the first 100 KB of UTF-8, without stalling open UTF-8 pipes;
+`--git-diff` expects UTF-8 patches, and Go SDK `sources.Reader` stays
+byte-exact).
 Unpack archives before piping them in. The command does not accept
 `--max-archive-depth` or `--max-target-megabytes`. For Git patches, use
 [`stdin --git-diff`](#caller-supplied-patches) to scan added lines and preserve
