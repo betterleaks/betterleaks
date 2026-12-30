@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -918,13 +919,22 @@ func searchable(classes []byte, i int) bool {
 	return common*4 >= common+absent
 }
 
-// decodeText classifies raw blob content as text or binary and serves as the
-// single seam for text decoding (e.g., UTF-16).
+// decodeText classifies raw blob content as text or binary and decodes UTF-16
+// blobs to UTF-8.
 func decodeText(ctx context.Context, raw string) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	return raw, strings.IndexByte(raw[:min(len(raw), binarySniffBytes)], 0) >= 0, nil
+	prefixLen := min(len(raw), blutf16.MaxPrefixBytes)
+	nul := strings.IndexByte(raw[:prefixLen], 0)
+	hasNUL := nul >= 0 && nul < binarySniffBytes
+	if nul >= 0 || blutf16.HasBOM(raw) {
+		if m := blutf16.DetectString(raw); m.Encoding != blutf16.None {
+			text, err := blutf16.DecodeString(ctx, raw, m)
+			return text, false, err
+		}
+	}
+	return raw, hasNUL, nil
 }
 
 func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool) (string, bool, error) {

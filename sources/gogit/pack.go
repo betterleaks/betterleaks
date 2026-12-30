@@ -16,6 +16,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/internal/gitpack"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/klauspost/compress/zlib"
 )
@@ -432,8 +433,21 @@ func (p *packInflater) readBody(ctx context.Context, size int, prefix []byte) (s
 }
 
 func (p binarySkipPolicy) skipBinary(prefix []byte) bool {
-	return bytes.IndexByte(prefix, 0) >= 0 &&
-		(!p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix))))
+	nul := bytes.IndexByte(prefix, 0)
+	if nul < 0 {
+		return false
+	}
+	if p.checkArchive && filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix))) {
+		return false
+	}
+	// If the first NUL lands near the tail of a full sniff window (e.g. a
+	// mixed UTF-8/UTF-16 file starting its UTF-16 section near byte 8000,
+	// including with a leading CJK comment), let decodeText inspect the full
+	// blob instead of prematurely skipping it.
+	if len(prefix) == binarySniffBytes && nul >= len(prefix)-256 {
+		return false
+	}
+	return blutf16.DetectPrefix(prefix, len(prefix) == binarySniffBytes).Encoding == blutf16.None
 }
 
 var (

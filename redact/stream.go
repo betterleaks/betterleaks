@@ -10,10 +10,10 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// Redact reads the same fragments as betterleaks stdin and writes them in
-// order. A secret split across fragments can be missed. Use [Redactor.String]
-// or [Redactor.Bytes] for a complete message, or [Redactor.RedactSource] for
-// application-defined record boundaries.
+// Redact reads chunked raw byte fragments from src and writes them in order
+// without transcoding encodings such as UTF-16. A secret split across fragments
+// can be missed. Use [Redactor.String] or [Redactor.Bytes] for a complete
+// message, or [Redactor.RedactSource] for application-defined record boundaries.
 func (r *Redactor) Redact(ctx context.Context, dst io.Writer, src io.Reader) error {
 	return r.RedactSource(ctx, dst, &sources.Reader{Content: src})
 }

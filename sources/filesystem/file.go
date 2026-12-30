@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/internal/ownedsource"
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
 	"github.com/mholt/archives"
@@ -493,18 +495,84 @@ func (s *File) fileFragmentsPreloaded(ctx context.Context, content io.Reader, pr
 		return yield(fragment, buf, nil)
 	}
 
-	if owned {
-		if preBuf != nil {
-			return stream.ReadOwnedPreloaded(ctx, content, preBuf, preN, preEOF, handleChunk)
+	var preReadErr error
+	if preBuf == nil {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		return stream.ReadOwned(ctx, content, handleChunk)
+		preBuf = chunkpool.Get()
 	}
-	if preBuf != nil {
-		return stream.ReadPreloaded(ctx, content, preBuf, preN, preEOF, func(raw string, line, columnOffset int, readErr error) error {
+	if !preEOF {
+		// Regular *os.File reads fill min(fileSize, len(*preBuf)) in one
+		// syscall, so we avoid an extra read on small disk files. Non-*os.File
+		// streams (e.g. archives.Identify MultiReaders, HTTP bodies, and
+		// decompressors) may return small partial reads; fill up to one full
+		// scanner chunk so late UTF-16 detection is consistent across sources.
+		target := builtinProbeMinRead
+		if _, isOSFile := content.(*os.File); !isOSFile {
+			target = len(*preBuf)
+		}
+		if preN < target {
+			if err := ctx.Err(); err != nil {
+				chunkpool.Put(preBuf)
+				return err
+			}
+			nn, err := readPrefix(content, (*preBuf)[preN:], target-preN)
+			preN += nn
+			switch {
+			case err == nil:
+			case errors.Is(err, io.EOF):
+				preEOF = true
+			default:
+				preReadErr = err
+			}
+		}
+	}
+	if preN == 0 {
+		chunkpool.Put(preBuf)
+		if preReadErr != nil {
+			return handleChunk("", nil, 1, 0, preReadErr)
+		}
+		return nil
+	}
+
+	head := (*preBuf)[:preN]
+	if m := blutf16.DetectPrefix(head, !preEOF); m.Encoding != blutf16.None {
+		defer chunkpool.Put(preBuf)
+		var raw io.Reader = bytes.NewReader(head[m.Offset+m.BOMLen:])
+		if preReadErr != nil {
+			raw = io.MultiReader(raw, errReader{err: preReadErr})
+		} else if !preEOF {
+			raw = io.MultiReader(raw, content)
+		}
+		var decoded io.Reader = blutf16.NewReader(raw, m.Encoding)
+		if m.Offset > 0 {
+			decoded = io.MultiReader(bytes.NewReader(head[:m.Offset]), decoded)
+		}
+		if owned {
+			return stream.ReadOwned(ctx, decoded, handleChunk)
+		}
+		return stream.Read(ctx, decoded, func(raw string, line, columnOffset int, readErr error) error {
 			return handleChunk(raw, nil, line, columnOffset, readErr)
 		})
 	}
-	return stream.Read(ctx, content, func(raw string, line, columnOffset int, readErr error) error {
+
+	if preReadErr != nil {
+		raw := string(head)
+		chunkpool.Put(preBuf)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := handleChunk(raw, nil, 1, 0, nil); err != nil {
+			return err
+		}
+		return handleChunk("", nil, 1+strings.Count(raw, "\n"), 0, preReadErr)
+	}
+
+	if owned {
+		return stream.ReadOwnedPreloaded(ctx, content, preBuf, preN, preEOF, handleChunk)
+	}
+	return stream.ReadPreloaded(ctx, content, preBuf, preN, preEOF, func(raw string, line, columnOffset int, readErr error) error {
 		return handleChunk(raw, nil, line, columnOffset, readErr)
 	})
 }
@@ -530,4 +598,22 @@ func (s *File) FullPath() string {
 	}
 
 	return s.Path
+}
+
+// readPrefix reads at least minBytes into buf unless content returns an error
+// (including io.EOF), preserving any error returned alongside >= minBytes.
+func readPrefix(content io.Reader, buf []byte, minBytes int) (int, error) {
+	var n int
+	var err error
+	for emptyReads := 0; n < minBytes && err == nil; {
+		var nn int
+		nn, err = content.Read(buf[n:])
+		n += nn
+		if nn > 0 {
+			emptyReads = 0
+		} else if emptyReads++; err == nil && emptyReads > 100 {
+			err = io.ErrNoProgress
+		}
+	}
+	return n, err
 }

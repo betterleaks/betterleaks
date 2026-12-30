@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	blutf16 "github.com/betterleaks/betterleaks/v2/internal/utf16"
 	"github.com/betterleaks/betterleaks/v2/scan"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/gitpatch"
@@ -95,7 +96,7 @@ func cancellableStdin(ctx context.Context, content io.Reader) (io.Reader, func()
 
 func newStdinSource(content io.Reader, attrs map[string]string, shouldSkip sources.PrefilterFunc) sources.Source {
 	return &sources.Reader{
-		Content:    content,
+		Content:    blutf16.NewAutoReader(content),
 		Attributes: attrs,
 		Prefilter:  shouldSkip,
 	}

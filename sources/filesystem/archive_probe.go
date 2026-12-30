@@ -60,11 +60,11 @@ func possibleBuiltinArchive(h []byte) bool {
 // stream.ReadOwnedPreloaded can scan without copying or losing *os.File readahead.
 func probeBuiltinContent(ctx context.Context, content io.Reader, atStart bool) builtinProbeResult {
 	buf := chunkpool.Get()
-	n, readErr := io.ReadAtLeast(content, *buf, builtinProbeMinRead)
+	n, readErr := readPrefix(content, *buf, builtinProbeMinRead)
 	eof := false
-	switch readErr {
-	case nil:
-	case io.EOF, io.ErrUnexpectedEOF:
+	switch {
+	case readErr == nil:
+	case errors.Is(readErr, io.EOF):
 		eof = true
 	default:
 		if f, ok := content.(*os.File); ok {

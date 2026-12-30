@@ -646,6 +646,13 @@ common image and font extensions. Binary files that pass
 the configured path exclusions are scanned for matching byte sequences; this
 does not extract rendered text from documents or images.
 
+Files that start with a UTF-16 byte-order mark are decoded to UTF-8 before
+scanning, in Git scans too. So are UTF-16 files without one if they are mostly
+ASCII, as well as mixed files where UTF-16 is appended to a UTF-8 file (within
+the first 100 KB) or UTF-8 is appended to a UTF-16 file. Reported lines and
+columns refer to the decoded UTF-8 text. UTF-32 is not decoded, and `redact`
+leaves UTF-16 bytes unchanged.
+
 ```sh
 # current directory
 betterleaks filesystem .
@@ -972,9 +979,10 @@ link that 404s. Findings without a link show
 ### Limits and incomplete scans
 
 Git history scans compare text lines. If a changed file contains a NUL byte
-in its first 8,000 bytes, Betterleaks checks it for a supported archive and
-skips the binary diff. Use `--include=objects` to scan the stored blobs,
-including binary content, subject to the configured limits.
+in its first 8,000 bytes and isn't [UTF-16 text](#filesystem-scanning),
+Betterleaks checks it for a supported archive and skips the binary diff. Use
+`--include=objects` to scan the stored blobs, including binary content, subject
+to the configured limits.
 
 - A blob larger than `--git-max-blob-mib` (default 64) is skipped with a
   warning. If rename detection would have to read a blob that large, that
@@ -2268,7 +2276,10 @@ for a lookup-then-delete example and the result contract.
 
 ## `stdin`
 
-Use `stdin` for generated or piped content. It reads a plain byte stream.
+Use `stdin` for generated or piped content. It reads a plain byte stream and
+auto-detects UTF-16 from the initial read (up to 8,000 bytes, waiting only for
+the few leading bytes needed for detection; `--git-diff` expects UTF-8 patches,
+and Go SDK `sources.Reader` stays byte-exact).
 Unpack archives before piping them in. The command does not accept
 `--max-archive-depth` or `--max-target-megabytes`. For Git patches, use
 [`stdin --git-diff`](#caller-supplied-patches) to scan added lines and preserve
@@ -2345,8 +2356,9 @@ producer | betterleaks redact \
 `-j N` or `--jobs N` sets detection concurrency. Omitting the flag or passing
 `-j 0` uses the scanner default of `4 * GOMAXPROCS`. Use `-j 1` to scan serially.
 
-- **Default (chunked):** reads the same fragments as `betterleaks stdin`, scans
-  them in parallel, and writes them in input order.
+- **Default (chunked):** reads the same chunked byte stream as `betterleaks stdin`,
+  scans chunks in parallel, and writes them in input order (unlike `betterleaks stdin`,
+  `redact` operates on raw bytes and does not transcode UTF-16).
   A secret split across a fragment boundary can be missed,
   and a streaming error can leave an already sanitized prefix on stdout.
 - **`--line-buffered`** scans each line independently, one line per worker.
