@@ -641,10 +641,11 @@ only if the analysis expression reads it.
 {"identity": {"id": validation.json?.user?.id, "email": validation.json?.user?.email}}
 ```
 
-Identity fields must be strings, and `nil` fields are omitted. Convert a numeric ID
-with `string(int(id))`; `string(id)` alone writes 1140645 as `1.140645e+06`. The
-response is private, but it can contain tokens, so return only the fields you need.
-If the response isn't the expected shape, such as a list, the expression fails with
+Each identity field accepts a string, or a number, which is reported as text. A field
+that is missing or has any other type is omitted, and the rest are kept. Pass numbers
+as they are: `string(id)` writes 1140645 as `1.140645e+06`. The response is private,
+but it can contain tokens, so return only the fields you need. If the response or a
+parent such as `user` isn't an object, the expression fails with
 `metadata.analysis_error` and the validation result stands.
 
 Validation expressions can place other evidence, such as a response header, in the

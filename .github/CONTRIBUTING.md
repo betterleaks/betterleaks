@@ -328,12 +328,9 @@ AnalyzeExpr: `{
 }`,
 ```
 
-Missing fields are left out. Every value must be text, and most IDs already are. If
-the provider documents an ID as a number, convert it with
-`string(int(validation.json.user.id))`, after requiring it with
-`JSONHas("user.id")`. Don't convert a text ID, because `int` fails on it, and don't
-use `string(...)` alone, because it writes 1140645 as `1.140645e+06`. See step 4
-above for permissions and metadata.
+You don't need to check types. A number is reported as text, and a field that is
+missing or has any other type is left out. Don't wrap a value in `string(...)`, which
+writes 1140645 as `1.140645e+06`. See step 4 above for permissions and metadata.
 
 **When to write the Expr yourself:** a `POST`, more than one request, a signed
 request, a host taken from another value, a condition these helpers can't express,

@@ -305,6 +305,8 @@ func TestPoolPassesResponseJSONToAnalysis(t *testing.T) {
 		wantError  bool
 	}{
 		{"object", get, `{"user": {"id": "u1"}, "refresh_token": "do-not-report"}`, "u1", false},
+		{"numeric field", get, `{"user": {"id": 1140645}}`, "1140645", false},
+		{"field of another type", get, `{"user": {"id": ["do-not-report"]}}`, "", false},
 		{"missing field", get, `{}`, "", false},
 		{"not JSON", get, `<html>`, "", false},
 		{"list", get, `["do-not-report"]`, "", true},
