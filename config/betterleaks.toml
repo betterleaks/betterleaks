@@ -3307,6 +3307,7 @@ let r = http.get("https://api.digitalocean.com/v2/account", {
 });
 r.status == 200 ? {"result": "valid"} :
 r.status == 401 ? {"result": "invalid", "reason": "Unauthorized"} :
+r.status == 403 && type(r.json) == "map" && r.json.message == "You are not authorized to perform this operation" ? {"result": "valid", "reason": "Token lacks the account:read scope"} :
 validate.unknown(r)
 '''
 analyze = '''
