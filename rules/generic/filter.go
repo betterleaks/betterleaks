@@ -59,11 +59,22 @@ var genericAPIKeyStopWords = []string{
 	"ed448-1-public",
 }
 
+// Bitnami SealedSecret values are ciphertext meant to be committed. Kubeseal
+// emits standard Base64 of a big-endian uint16 RSA ciphertext length, the RSA
+// ciphertext, and AES-GCM output with a 16-byte tag. With the default 4096-bit
+// key the length is 0x0200 (Base64 "Ag" then A-D) and a value has at least
+// 2+512+16 bytes (708 characters). Match the value alone, because a diff may
+// not show "kind: SealedSecret" and a manifest can also hold plaintext secrets.
+// https://github.com/bitnami-labs/sealed-secrets/blob/main/pkg/crypto/crypto.go
+const sealedSecretValueFilter = `(len(finding["secret"]) >= 708 && len(finding["secret"]) % 4 == 0
+  && matchesAny(finding["secret"], [` + "`^Ag[A-D][A-Za-z0-9+/]+={0,2}$`" + `]))`
+
 var genericAPIKeyFilter = buildGenericAPIKeyFilter()
 
 func buildGenericAPIKeyFilter() string {
 	return `matchesAny(finding["secret"], [` + "`^[a-zA-Z_.-]+$`" + `, ` + "`^(?:ecdh|ecdsa)-sha2-nistp\\d+$`" + `])
 || containsAny(finding["secret"], ` + exprStringListInline(genericAPIKeyStopWords) + `)
+|| ` + sealedSecretValueFilter + `
 || (matchesAny(finding["secret"], [` + "`^C\\.[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`" + `]) && matchesAny(finding["match"], [` + "`=[ \\t]*C\\.`" + `]))
 || matchesAny(genericMatchContext, [` + "`" + genericAPIKeyMatchFilter + "`" + `])
 || matchesAny(finding["line"], [

@@ -133,6 +133,9 @@ let _ = setConfidence(level);
 )
 )`,
 	}
+	// Random bytes in the kubeseal layout: 0x0200, 512 bytes, then 32+16 bytes.
+	const sealedValue = "AgC3jgBwIkBQWJUf12qAjMklELUdhccrAa9DWI52EWyTKhyiKfG0g7KBHtAqGyQuA1AoqM60ZlLEgcCbe80c1YbY9Bc82lNdhoc3lppjc5kzIDs+yPmSs+E9LdP91bUwmBnuiPq9a17rqud3BiK7GTI5NbP3GudD8RVdJfrRvl00kHqCBqqgGURStePaFv40nwfpfrMi529xArpd5DDwe0ugu3hVJp4vrpkmuKIpGbQIh6dXdLPuCnuxeS/PDBnTDH44IKWdXescMPm5iXsiqmRzuuN9EIG8kEc2+Or7jvxTj0h9WXbVjMfoJ1TwSQWdrm+L/L67bDOogGxxQ6iMtJ8r/Gt/zpPNF4NAjCBVZePbklOqc8uXOe2+d/Wkn1DPO64Wjm2nb4wsGPxqZxgn/iMM/CaTjg2HmOZXJqY1ud30GckW4qyWVedv/XlGSiY9F9s7rHO0sth/OyYohlSkFZHl4Jp1ZQ5gv1NI9mJLIrbnLG/f9mo2R7T+Sd+0W2abw99ZOccSHfRCqtFp76E8/rQqH1DUIBQ3NdoWY/YG+nF/0oCvHZEo4SYJr7b4oPWD8AKrtZrILdQFrlXH+BKgyEAV6Y33JUyE8jhWDxeg3N2Emk9mwfVRgIrk812V2LJ/6+YraR5uTW3cM0nGu4XBC6yhkpOFC4IG36I1MnM5sL/NOzmrrMsnspz4IqT9woMAcmyCyxfUaQcWUQEBMp9DN6ylNwyVWly81BLLs7NKEI32fg=="
+	const sealedManifest = "apiVersion: bitnami.com/v1alpha1\nkind: SealedSecret\nspec:\n  encryptedData:\n    webhook-secret: " + sealedValue + "\n"
 	r.Tests = []config.RuleTest{
 		rulebuilder.Match("assignment", `genericToken = "CLOJARS_34bf0e88955ff5a1c328d6a7491acc4f48e865a7b8dd4d70a70749037443"`, "CLOJARS_34bf0e88955ff5a1c328d6a7491acc4f48e865a7b8dd4d70a70749037443"),
 		rulebuilder.Match("generic assignment 2", `genericToken = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"`, "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
@@ -285,6 +288,15 @@ let _ = setConfidence(level);
 		rulebuilder.NoMatch("false positive 60", "import { chain_Anvil1_Key, chain_Anvil2_Key } from '../blockchain-tests/pallets/supported-chains/consts';"),
 		rulebuilder.NoMatch("Yocto/BitBake", `SRCREV_moby = "43fc912ef59a83054ea7f6706df4d53a7dea4d80"`),
 		rulebuilder.NoMatch("false positive 61", `LIC_FILES_CHKSUM = "file://${WORKDIR}/license.html;md5=5c94767cedb5d6987c902ac850ded2c6"`),
+		rulebuilder.NoMatch("SealedSecret manifest", sealedManifest),
+		rulebuilder.NoMatch("SealedSecret value without its manifest", "    webhook-secret: "+sealedValue),
+		rulebuilder.NoMatch("SealedSecret value in JSON", `{"encryptedData":{"api-token":"`+sealedValue+`"}}`),
+		rulebuilder.Match("plaintext in a SealedSecret template", sealedManifest+"  template:\n    data:\n      api-token: Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB\n", "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
+		rulebuilder.Match("plaintext in a document after a SealedSecret", sealedManifest+"---\nkind: Secret\nstringData:\n  api-token: Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB\n", "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
+		rulebuilder.Match("key starting like a SealedSecret value", `api_key = "AgBD0LXCM3EIMbgJpUNnkRtOfOueHznB"`, "AgBD0LXCM3EIMbgJpUNnkRtOfOueHznB"),
+		rulebuilder.Match("too short for a SealedSecret value", `api_key = "`+sealedValue[:704]+`"`, sealedValue[:704]),
+		rulebuilder.Match("not whole Base64 like a SealedSecret value", `api_key = "`+sealedValue[:709]+`"`, sealedValue[:709]),
+		rulebuilder.Match("long value without the SealedSecret length header", `api_key = "AgE`+sealedValue[3:]+`"`, "AgE"+sealedValue[3:]),
 	}
 	return r
 }
