@@ -90,6 +90,36 @@ func TestGitSkippedBlobDoesNotFailScan(t *testing.T) {
 	require.NotContains(t, stderr.String(), "ERR")
 }
 
+func TestGitLogsCommitsScanned(t *testing.T) {
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q", "-b", "main")
+	gitCmdT(t, repo, "config", "user.name", "Count Test")
+	gitCmdT(t, repo, "config", "user.email", "count@example.test")
+	for _, name := range []string{"one", "two", "three"} {
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name+".txt"), []byte(name+"\n"), 0600))
+		gitCmdT(t, repo, "add", ".")
+		gitCmdT(t, repo, "commit", "-qm", name)
+	}
+	configPath := writeTestConfig(t, "[[rules]]\nid='count-secret'\nregex='SECRET_[A-Z]+'\n")
+
+	for _, tc := range []struct {
+		name, flag, want string
+	}{
+		{"all commits", "--max-commits=0", "3 commits scanned."},
+		{"max commits", "--max-commits=2", "2 commits scanned."},
+		{"no commit selected", "--since=2099-01-01", "0 commits scanned."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := newTestCLI(t)
+			var stderr bytes.Buffer
+			root.runtime.stderr = &stderr
+			root.SetArgs([]string{"git", repo, "--config", configPath, "--no-banner", "--no-color", tc.flag})
+			require.NoError(t, root.Execute())
+			require.Contains(t, stderr.String(), tc.want)
+		})
+	}
+}
+
 func TestGitFindingURLs(t *testing.T) {
 	repo := t.TempDir()
 	gitCmdT(t, repo, "init", "-q", "-b", "main")

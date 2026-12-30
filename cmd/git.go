@@ -111,6 +111,8 @@ func runGit(runtime *commandRuntime, globals *GlobalFlags, options *GitCmd) {
 		runtime.Logger().Error("failed to scan Git repository", "error", err)
 	}
 
+	commits, _ := summary.Metadata["git.commits_scanned"].(int64)
+	runtime.Logger().Info(fmt.Sprintf("%d commits scanned.", commits))
 	findingSummaryAndExit(runtime, summary, runner.ValidationEnabled(), findings, options.ExitCode, start, err)
 }
 
