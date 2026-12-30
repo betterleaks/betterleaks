@@ -10,12 +10,34 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestProviderTimeoutPreservesRedirectPolicy(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("unexpected second origin")
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	defer origin.Close()
+	var opts RuntimeOptions
+	opts.Timeout = 5 * time.Second
+	opts.MaxRequestsPerTarget = 2
+	rt, err := NewRuntime(opts)
+	require.NoError(t, err)
+	program, err := rt.CompileValidation(fmt.Sprintf(`http.get(%q, {}).status`, origin.URL))
+	require.NoError(t, err)
+	status, err := rt.Eval(program, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(http.StatusFound), status)
+}
 
 func TestPoolDebugMetadata(t *testing.T) {
 	var requests atomic.Int32

@@ -140,9 +140,27 @@ type Runtime struct {
 
 type bindings = map[string]any
 
-// DefaultHTTPClient returns an HTTP client with a timeout and provider User-Agent.
+// DefaultHTTPClient sets a timeout and provider User-Agent and only follows
+// redirects with matching scheme and authority and no URL user information.
 func DefaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, Transport: wrapUserAgentTransport(nil)}
+	return &http.Client{
+		Jar:       nil,
+		Timeout:   10 * time.Second,
+		Transport: wrapUserAgentTransport(nil),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// Keep provider headers on the original endpoint. Compare the full
+			// authority conservatively, including explicit ports and IPv6 zones.
+			first := via[0].URL
+			if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host || req.URL.User != nil {
+				return http.ErrUseLastResponse
+			}
+			// Installing CheckRedirect replaces net/http's default hop limit.
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			return nil
+		},
+	}
 }
 
 func (e *Runtime) SetHTTPClient(c *http.Client) {

@@ -673,7 +673,12 @@ with fresh request limits and caches. Files under the same root share them.
 The global and rule-specific rates compose: a request must satisfy both limits.
 Rate limits use strict spacing with no initial burst. A provider target is an
 HTTP origin such as `https://api.github.com`; multiple rules that use the same
-origin share its maximum-request budget. Redirects and multi-request validation
+origin share its maximum-request budget. The default expression client follows
+redirects only when the scheme and host (including any explicit port) match
+exactly and the destination has no user information. Otherwise the expression
+receives the redirect response. This includes relative redirects that inherit
+user information from the original URL. Injected clients retain their own policy.
+Redirects and multi-request validation
 expressions count each actual outbound request. Validation cache hits do not
 count. Time spent waiting for an RPS slot does not consume
 `--provider-timeout`; that timeout begins when the provider request starts and
