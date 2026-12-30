@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -398,6 +399,142 @@ func TestFileDetectArchivePlainGzipNames(t *testing.T) {
 				require.Equal(t, content, output.String())
 			})
 		}
+	}
+}
+
+func TestArchiveExpansionBudget(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, name := range []string{"one.txt", "two.txt"} {
+		var h tar.Header
+		h.Name, h.Size, h.Mode = name, 4, 0600
+		require.NoError(t, tw.WriteHeader(&h))
+		_, err := io.WriteString(tw, "data")
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+	for _, tc := range []struct {
+		name        string
+		size        int64
+		count, want int
+		strict      bool
+	}{
+		{"exact", 8, 2, 2, true}, {"bytes", 7, 2, 1, true}, {"entries", 8, 1, 1, true}, {"permissive", 7, 2, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var file File
+			file.Content = bytes.NewReader(buf.Bytes())
+			file.Path = "data.tar"
+			file.MaxArchiveDepth = 2
+			file.StrictArchives = tc.strict
+			file.budget = &archiveBudget{bytesLeft: tc.size, entriesLeft: tc.count, err: nil}
+			var got int
+			var failure error
+			err := file.Fragments(t.Context(), func(_ sources.Fragment, err error) error {
+				if err != nil {
+					failure = err
+				} else {
+					got++
+				}
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			if tc.strict && tc.want < 2 {
+				require.ErrorIs(t, failure, errArchiveLimit)
+			} else {
+				require.NoError(t, failure)
+			}
+		})
+	}
+}
+
+func TestArchiveNestedReads(t *testing.T) {
+	var b archiveBudget
+	b.bytesLeft = 7
+	inner := &archiveReader{strings.NewReader("data"), &b, 4}
+	outer := &archiveReader{inner, &b, 4}
+	_, err := io.ReadAll(outer)
+	require.ErrorIs(t, err, errArchiveLimit)
+	require.Zero(t, b.bytesLeft)
+}
+
+func TestArchiveStreamLimits(t *testing.T) {
+	var plain, compressed, packed bytes.Buffer
+	tw := tar.NewWriter(&plain)
+	for _, text := range []string{"ignored", "ok"} {
+		var h tar.Header
+		h.Name, h.Size = text+".txt", int64(len(text))
+		require.NoError(t, tw.WriteHeader(&h))
+		_, err := io.WriteString(tw, text)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+	gz := gzip.NewWriter(&compressed)
+	_, err := gz.Write(plain.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	zw := zip.NewWriter(&packed)
+	entry, err := zw.Create("ok.txt")
+	require.NoError(t, err)
+	_, err = io.WriteString(entry, "ok")
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	var wrapped bytes.Buffer
+	gz.Reset(&wrapped)
+	_, err = gz.Write(packed.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	for _, tc := range []struct {
+		name    string
+		content []byte
+		limit   int
+		want    string
+		fail    bool
+	}{
+		{"filtered.tar", plain.Bytes(), 2, "ok", false},
+		{"limited.tar.gz", compressed.Bytes(), 1, "", true},
+		{"exact.tar.gz", compressed.Bytes(), plain.Len() + 2, "ok", false},
+		{"short.tar.gz", compressed.Bytes(), plain.Len() + 1, "ok", true},
+		{"exact.zip", packed.Bytes(), packed.Len() + 2, "ok", false},
+		{"short.zip", packed.Bytes(), packed.Len() - 1, "", true},
+		{"exact.zip.gz", wrapped.Bytes(), packed.Len() + 2, "ok", false},
+		{"short.zip.gz", wrapped.Bytes(), packed.Len() - 1, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modes := []bool{true, false}
+			if strings.HasSuffix(tc.name, ".zip.gz") {
+				// Only strict mode on main opens the outer decoder for a seekable ZIP.
+				modes = []bool{true}
+			}
+			for _, strict := range modes {
+				var file File
+				file.Content = bytes.NewBuffer(tc.content)
+				file.Path = tc.name
+				file.MaxArchiveDepth = 3
+				file.StrictArchives = strict
+				file.Prefilter = func(attrs map[string]string) bool { return strings.HasSuffix(attrs[sources.AttrPath], "ignored.txt") }
+				file.budget = &archiveBudget{bytesLeft: int64(tc.limit), entriesLeft: 10, err: nil}
+				var output strings.Builder
+				var failures []error
+				err := file.Fragments(t.Context(), func(fragment sources.Fragment, err error) error {
+					if err != nil {
+						failures = append(failures, err)
+					} else {
+						output.WriteString(fragment.Raw)
+					}
+					return nil
+				})
+				require.NoError(t, err)
+				require.Equal(t, tc.want, output.String())
+				if strict && tc.fail {
+					require.Len(t, failures, 1)
+					require.ErrorIs(t, failures[0], errArchiveLimit)
+				} else {
+					require.Empty(t, failures)
+				}
+			}
+		})
 	}
 }
 

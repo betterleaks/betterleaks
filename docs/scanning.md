@@ -677,6 +677,14 @@ by default. Set `--max-archive-depth=0` to disable expansion for these sources.
 GitHub and GitLab API downloads and Hugging Face bucket objects always allow
 at least one level of expansion.
 
+Each top-level file has a limit of 100,000 archive entries and 2 GiB of
+expanded reads across all nested layers. Each decoded stream and regular
+entry is limited to 512 MiB. Reading a decoded container and reading its
+entries both count. Copying an already counted stream to a temporary file
+does not count it twice. Betterleaks can skip an oversized entry and stops
+traversal when the shared limit is exhausted. Strict archive mode reports
+incomplete coverage.
+
 Betterleaks recognizes supported archive formats by content, even when a filename has
 no extension or uses a different one such as `.jar`, `.apk`, `.gem`, or `.crate`.
 Brotli has no signature, so Betterleaks requires a `.br` extension.
