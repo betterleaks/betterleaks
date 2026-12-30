@@ -76,7 +76,7 @@ func curlHeaderAuth() config.Rule {
 		Description: "Discovered a potential authorization token provided in a curl command header, which could compromise the curl accessed resource.",
 		Regex:       fmt.Sprintf(`\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})[ \t\n\r](?:-H|--header)(?:=|[ \t]{0,5})(?:"%s"(?:\B|\s|\z)|'%s'(?:\B|\s|\z)|%s(?:\s|[;&|)'"]|\z))`, authPat, authPat, unquotedPat),
 		Keywords:    []string{"curl"},
-		FilterExpr:  "entropy(finding[\"secret\"]) <= 2.75\n|| matchesAny(finding[\"secret\"], [\n  `(?i)^(?:aws4-hmac-sha256|scram-sha-(?:1|256|512))$`\n])",
+		FilterExpr:  "entropy(finding[\"secret\"]) <= 2.75\n|| matchesAny(finding[\"secret\"], [\n  `(?i)^(?:aws4-hmac-sha256|scram-sha-(?:1|256|512))$`,\n  `(?i)^your[a-z0-9_-]*(?:key|token)(?:[_-]?here)?$`\n])",
 	}
 	r.Tests = []config.RuleTest{
 		rulebuilder.Match("true positive 1", "curl --header  'Authorization:  5eb4223e-5008-46e5-be67-c7b8f2732305'", "5eb4223e-5008-46e5-be67-c7b8f2732305"),
@@ -112,6 +112,7 @@ func curlHeaderAuth() config.Rule {
 		rulebuilder.Match("unquoted after negotiate scheme header", "curl -H Authorization:Negotiate -H X-Api-Key: c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8 https://example.com", "c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8"),
 		rulebuilder.Match("unquoted after api-token placeholder", "curl -H Authorization: Api-Token $API_KEY -H X-Api-Key: c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8 https://example.com", "c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8"),
 		rulebuilder.Match("unquoted after empty bearer flag", "curl -H Authorization: Bearer --compressed -H X-Api-Key: c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8 https://example.com", "c4ed6c21-9dd5-4a05-8e3f-c56d1151cce8"),
+		rulebuilder.Match("your-prefixed token", `curl -H "Authorization: Bearer YourTokenQ9xLm2Vb7KpZr4TwE8sNc3Hd"`, "YourTokenQ9xLm2Vb7KpZr4TwE8sNc3Hd"),
 		rulebuilder.NoMatch("Placeholders", `curl https://example.com/micropub -d h=entry -d "content=Hello World" -H "Authorization: Bearer XXXXXXXXXXXX"`),
 		rulebuilder.NoMatch("false positive 1", `curl -X POST https://accounts.spotify.com/api/token -d grant_type=client_credentials --header "Authorization: Basic ..."`),
 		rulebuilder.NoMatch("false positive 2", "curl \\\n  -H \"Authorization: Bearer <Openverse API token>\" \\\n  \"https://api.openverse.org/v1/audio/?q=test\""),
@@ -128,6 +129,8 @@ func curlHeaderAuth() config.Rule {
 		rulebuilder.NoMatch("unquoted flag after empty bearer", "curl -H Authorization: Bearer --compressed https://example.com/api"),
 		rulebuilder.NoMatch("unquoted dash space after bearer", "curl -H Authorization: Bearer - something_long_here https://example.com/api"),
 		rulebuilder.NoMatch("unquoted not valid basic", "curl -H Authorization: Basic eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjb25maWRlbmNlIjowLjh9.kvRPfjAhLhtRTczoRgctVGp7KY1QVH3UBZM-gM0x8ec https://example.com/api"),
+		rulebuilder.NoMatch("YOUR_TOKEN placeholder", `curl -H "Authorization: Bearer YOUR_TOKEN" https://api.example.com/v1/user`),
+		rulebuilder.NoMatch("your-api-key placeholder", `curl --header 'X-API-Key: your-api-key' https://api.example.com/v1/user`),
 	}
 	return r
 }
