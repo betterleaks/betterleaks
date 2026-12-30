@@ -1,2 +1,5 @@
 # Patch application fixtures require exact bytes, including line endings.
 /internal/gitdiff/testdata/** -text
+
+# Bash rejects CRLF, which Windows checkouts use by default.
+*.sh text eol=lf

@@ -50,12 +50,35 @@ jobs:
           go install gotest.tools/gotestsum@v1.13.0
 
       - name: Test
-        # Start the long-running Git and rule tests first. Go runs each
-        # package once even when it also matches ./...
-        run: >-
-          gotestsum --jsonfile "${{ runner.temp }}/go-tests.jsonl" --
-          ${{ runner.os != 'Windows' && '-race' || '' }}
-          ./sources/gogit ./rules ./...
+        shell: bash
+        run: ./scripts/ci-test.sh "$RUNNER_TEMP/go-tests"
 
       - name: Report slowest tests
-        run: gotestsum tool slowest --jsonfile "${{ runner.temp }}/go-tests.jsonl" --num 15
+        shell: bash
+        run: cat "$RUNNER_TEMP"/go-tests/*.jsonl | gotestsum tool slowest --num 15
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      # v6.0.2 (https://github.com/actions/checkout/releases/tag/v6.0.2)
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Set up Go
+        # v6.3.0 (https://github.com/actions/setup-go/releases/tag/v6.3.0)
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version-file: go.mod
+          # Hash this file too, so the race build gets its own cache instead of
+          # competing with the test job for one key.
+          cache-dependency-path: |
+            go.mod
+            .github/workflows/test.yml
+
+      - name: Test with the race detector
+        # The race detector makes regex-heavy tests about 20 times slower. Leave
+        # out packages and tests that check generated rules and start no
+        # goroutines; the test job still runs them.
+        run: >-
+          go test -race
+          -skip '^(TestDefaultCaptureSpans|TestAllRuleNarrowingPreservesGeneratedMatches|TestContextGuardsPreserveGeneratedMatches|TestConfigCheckBuiltin)$'
+          $(go list ./... | grep -vE '/(rules|rules/generic|internal/regexspan|internal/rulebuilder)$')
