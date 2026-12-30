@@ -560,6 +560,115 @@ func TestFilesWalkFilesPreservesCancellationAndCallbackErrors(t *testing.T) {
 	}
 }
 
+func TestFilesCancellationScannedMetadata(t *testing.T) {
+	t.Run("counts file canceled after yielding final EOF chunk", func(t *testing.T) {
+		for _, depth := range []int{0, 1} {
+			for _, owned := range []bool{false, true} {
+				t.Run(fmt.Sprintf("archive_depth=%d/owned=%t", depth, owned), func(t *testing.T) {
+					dir := t.TempDir()
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("SECRET_A\n"), 0o600))
+
+					baseCtx, snapshot := sources.WithMetadata(t.Context())
+					ctx, cancel := context.WithCancel(baseCtx)
+					defer cancel()
+
+					source := &Files{ //nolint:exhaustruct // Defaults apply.
+						Path:                  dir,
+						MaxArchiveDepth:       depth,
+						BuiltinArchiveFormats: true,
+					}
+					var yielded []string
+					err := source.fragments(ctx, owned, func(fragment sources.Fragment, _ *[]byte, err error) error {
+						require.NoError(t, err)
+						yielded = append(yielded, fragment.Raw)
+						cancel()
+						return nil
+					})
+					require.ErrorIs(t, err, context.Canceled)
+					require.Equal(t, []string{"SECRET_A\n"}, yielded)
+					require.Equal(t, map[string]any{"fs.files_scanned": int64(1)}, snapshot())
+				})
+			}
+		}
+	})
+
+	t.Run("does not count multi-chunk file canceled mid-stream", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "big.txt"), bytes.Repeat([]byte("line\n\n"), 40_000), 0o600))
+
+		baseCtx, snapshot := sources.WithMetadata(t.Context())
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		source := &Files{Path: dir} //nolint:exhaustruct // Defaults apply.
+		chunks := 0
+		err := source.Fragments(ctx, func(_ sources.Fragment, err error) error {
+			require.NoError(t, err)
+			chunks++
+			cancel()
+			return nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, 1, chunks)
+		require.Nil(t, snapshot())
+	})
+
+	t.Run("does not count multi-entry archive canceled mid-extraction", func(t *testing.T) {
+		dir := t.TempDir()
+		zipPath := filepath.Join(dir, "bundle.zip")
+		f, err := os.Create(zipPath)
+		require.NoError(t, err)
+		zw := zip.NewWriter(f)
+		for _, entry := range []struct{ name, body string }{
+			{"a.txt", "first\n"},
+			{"b.txt", "second\n"},
+		} {
+			w, werr := zw.Create(entry.name)
+			require.NoError(t, werr)
+			_, werr = w.Write([]byte(entry.body))
+			require.NoError(t, werr)
+		}
+		require.NoError(t, zw.Close())
+		require.NoError(t, f.Close())
+
+		baseCtx, snapshot := sources.WithMetadata(t.Context())
+		ctx, cancel := context.WithCancel(baseCtx)
+		defer cancel()
+
+		source := &Files{ //nolint:exhaustruct // Defaults apply.
+			Path:                  dir,
+			MaxArchiveDepth:       1,
+			BuiltinArchiveFormats: true,
+		}
+		var yielded []string
+		err = source.Fragments(ctx, func(fragment sources.Fragment, err error) error {
+			require.NoError(t, err)
+			yielded = append(yielded, fragment.Raw)
+			cancel()
+			return nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, []string{"first\n"}, yielded)
+		require.Nil(t, snapshot())
+	})
+
+	t.Run("standalone File still reports cancellation at EOF", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		source := &File{ //nolint:exhaustruct // Defaults apply.
+			Content: strings.NewReader("small file\n"),
+			Path:    "small.txt",
+		}
+		err := source.Fragments(ctx, func(_ sources.Fragment, err error) error {
+			require.NoError(t, err)
+			cancel()
+			return nil
+		})
+		require.ErrorIs(t, err, context.Canceled)
+	})
+}
+
 type testLogRecord struct {
 	Message string `json:"msg"`
 	Path    string `json:"path"`
