@@ -147,11 +147,37 @@ const githubAppTokenExpr = `let base_url = env.getOrDefault("GITHUB_BASE_URL", "
       "reason": "Unauthorized"
     } : validate.unknown(r))`
 
+// Installation tokens are either the legacy 40-character form or
+// ghs_<app id>_<JWT>. The JWT branch comes first so a 36-digit app id is not
+// truncated by the legacy {36} alternative. Header and payload start with eyJ
+// because they are base64url-encoded JSON objects.
+const githubAppTokenRegex = `(?:ghs_[0-9]+_eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}|(?:ghu|ghs)_[0-9a-zA-Z]{36})`
+
+// Split fixtures so the source never contains a contiguous ghs_<id>_<JWT>
+// string. GitHub push protection treats that shape as a live installation token.
+const (
+	githubAppJWTHeader       = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9"
+	githubAppJWTPayload      = "eyJhdWQiOiIxODQ3MjkiLCJjdHgiOiJyZXBvOmJldHRlcmxlYWtzL2JldHRlcmxlYWtzOnJlZjpyZWZzL2hlYWRzL21haW46d29ya2Zsb3c6Y2k6am9iOnNjYW46cnVuOjE4NDcyOTAwMTphdHRlbXB0OjE6c2hhOjljMWE0ZWZjYjJkMzgwYTdlNjUxZGY0YUZlZEU4ZDBCQmMzN0EwMmZEZUZiN2ZCRTk3OTI5NDJGY0JkQ2U5IiwiZXhwIjoxNzY3MjI1NjAwLCJpYXQiOjE3NjcyMjIwMDAsImlzcyI6ImdpdGh1YiIsImp0aSI6IjhmM2MxYTJiLTRkNWUtNjc4OS1hYmNkLWVmMDEyMzQ1Njc4OSIsInZlciI6M30"
+	githubAppJWTPayloadShort = "eyJhdWQiOiI5OSIsImN0eCI6Im9yZzphY21lIiwiZXhwIjoxNzY3MjI1NjAwLCJpYXQiOjE3NjcyMjIwMDAsImlzcyI6ImdpdGh1YiIsImp0aSI6ImFhYWFhYWFhLWJiYmItY2NjYy1kZGRkLWVlZWVlZWVlZWVlZSIsInZlciI6M30"
+	githubAppJWTSignature    = "CzBVep_E6Q4zWH2ix-wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW-yBFao-02f4jSG2St9wBJg"
+	githubAppJWTBody         = githubAppJWTHeader + "." + githubAppJWTPayload + "." + githubAppJWTSignature
+	githubAppJWTBodyShort    = githubAppJWTHeader + "." + githubAppJWTPayloadShort + "." + githubAppJWTSignature
+)
+
+// Synthetic ghs_APPID_JWT fixture: ES256 header, GitHub-shaped claims, ~520 chars.
+const githubAppInstallationJWT = "ghs_" + "184729_" + githubAppJWTBody
+
+// Same JWT body with a shorter app id and payload, covering variable length.
+const githubAppInstallationJWTShort = "ghs_" + "99_" + githubAppJWTBodyShort
+
+// 36-digit app id: the legacy alternative would otherwise consume ghs_ plus 36 digits.
+const githubAppInstallationJWTLongID = "ghs_" + "111111111111111111111111111111111111_" + githubAppJWTBody
+
 var _ = rulebuilder.Add(config.Rule{
 	ID:           "github-app-token",
 	Confidence:   "high",
 	Description:  "Identified a GitHub App Token, which may compromise GitHub application integrations and source code security.",
-	Regex:        `(?:ghu|ghs)_[0-9a-zA-Z]{36}`,
+	Regex:        githubAppTokenRegex,
 	Keywords:     []string{"ghu_", "ghs_"},
 	ValidateExpr: githubAppTokenExpr,
 	FilterExpr: `entropy(finding["secret"]) <= 3.0
@@ -159,8 +185,23 @@ var _ = rulebuilder.Add(config.Rule{
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `githubToken = "ghs_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"`, "ghs_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
 		rulebuilder.Match("github assignment 2", `githubToken = "ghu_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"`, "ghu_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
+		rulebuilder.Match("legacy url userinfo", "git fetch https://x-access-token:ghs_5fbbd6p84oe7ut4qrttebiwar77s63donnl8@github.com/betterleaks/betterleaks.git", "ghs_5fbbd6p84oe7ut4qrttebiwar77s63donnl8"),
+		rulebuilder.Match("jwt format assignment", `githubToken = "`+githubAppInstallationJWT+`"`, githubAppInstallationJWT),
+		rulebuilder.Match("jwt format url userinfo", "git fetch https://x-access-token:"+githubAppInstallationJWT+"@github.com/betterleaks/betterleaks.git", githubAppInstallationJWT),
+		rulebuilder.Match("jwt format short", `GITHUB_TOKEN=`+githubAppInstallationJWTShort, githubAppInstallationJWTShort),
+		rulebuilder.Match("jwt format 36-digit app id", githubAppInstallationJWTLongID, githubAppInstallationJWTLongID),
 		rulebuilder.NoMatch("false positive 1", "ghu_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
 		rulebuilder.NoMatch("false positive 2", "ghs_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+		rulebuilder.NoMatch("jwt placeholder", "ghs_"+"123456_"+"eyJxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.eyJxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+		rulebuilder.NoMatch("jwt missing signature", "ghs_"+"184729_"+githubAppJWTHeader+".eyJhdWQiOiIxODQ3MjkiLCJpc3MiOiJnaXRodWIifQ"),
+		rulebuilder.NoMatch("jwt missing payload", "ghs_"+"184729_"+githubAppJWTHeader+"."+githubAppJWTSignature),
+		rulebuilder.NoMatch("jwt non-numeric app id", "ghs_"+"abc123_"+githubAppJWTHeader+".eyJhdWQiOiIxODQ3MjkiLCJpc3MiOiJnaXRodWIifQ."+githubAppJWTSignature),
+		rulebuilder.NoMatch("ghu jwt format", "ghu_"+"184729_"+githubAppJWTBody),
+		rulebuilder.NoMatch("jwt standard base64", "ghs_"+"184729_"+githubAppJWTHeader+".eyJhdWQiOiIxODQ3MjkiLCJpc3MiOiJnaXRodWIifQ.abc+def/ghi+jklmnopqrstuvwxyz0123456789ABC"),
+		rulebuilder.NoMatch("jwt too short segments", "ghs_"+"184729_"+"eyJhbGciOi.eyJhdWQiOi.shortsig"),
+		rulebuilder.NoMatch("legacy too short", "ghs_5fbbd6p84oe7ut4qrttebiwar77s63donnl"),
+		rulebuilder.NoMatch("jwt missing app id separator", "ghs_"+"99eyJhbGciOi.eyJhdWQiOiI5OSIsImlzcyI6ImdpdGh1YiJ9.CzBVep_E6Q4zWH2ix-wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW"),
+		rulebuilder.NoMatch("jwt empty app id", "ghs_"+"_eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiIxODQ3MjkiLCJpc3MiOiJnaXRodWIifQ."+githubAppJWTSignature),
 	},
 })
 
