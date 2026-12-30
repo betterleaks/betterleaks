@@ -89,7 +89,7 @@ func ReadPreloaded(ctx context.Context, content io.Reader, buf *[]byte, n int, e
 		if err := yield(string((*buf)[:n]), 1, 0, nil); err != nil {
 			return err
 		}
-		return ctx.Err()
+		return nil
 	}
 	return read(ctx, content, *buf, n, true, yield)
 }
@@ -141,7 +141,7 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 		if err := yield(raw, owned, 1, 0, nil); err != nil {
 			return err
 		}
-		return ctx.Err()
+		return nil
 	}
 
 	reader := getReader(content)
@@ -220,7 +220,7 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 		}
 
 		if isEOF {
-			return ctx.Err()
+			return nil
 		}
 		if boundaryErr != nil {
 			return yield("", nil, nextLine, 0, fmt.Errorf("could not read until safe boundary: %w", boundaryErr))
@@ -290,7 +290,7 @@ func read(ctx context.Context, content io.Reader, buffer []byte, preN int, hasPr
 		}
 
 		if errors.Is(boundaryErr, io.EOF) || errors.Is(readErr, io.EOF) {
-			return ctx.Err()
+			return nil
 		}
 		if lines := strings.Count(raw, "\n"); lines > 0 {
 			nextLine += lines
