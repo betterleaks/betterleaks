@@ -89,6 +89,38 @@ func TestParseResultWithoutCapabilityEvidence(t *testing.T) {
 	assert.True(t, (report.Analysis{}).IsZero(), "analysis that never ran remains absent")
 }
 
+func TestParseResultIdentityFieldTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"text", " u1 ", "u1"},
+		{"JSON number", float64(1140645), "1140645"},
+		{"large JSON number", float64(9007199254740991), "9007199254740991"},
+		{"int", 42, "42"},
+		{"int64", int64(9007199254740993), "9007199254740993"},
+		{"nil", nil, ""},
+		{"bool", true, ""},
+		{"list", []any{"u1"}, ""},
+		{"object", map[string]any{"id": "u1"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := ParseResult(map[string]any{"identity": map[string]any{
+				"id": tc.value, "email": "alex@example.com", "account": map[string]any{"id": tc.value, "name": "Acme"},
+			}})
+			require.NoError(t, err)
+			assert.Equal(t, &report.AnalysisIdentity{
+				ID: tc.want, Email: "alex@example.com", Account: &report.AnalysisAccount{ID: tc.want, Name: "Acme"},
+			}, result.Identity)
+		})
+	}
+
+	result, err := ParseResult(map[string]any{"identity": map[string]any{"id": true, "account": map[string]any{"id": true}}})
+	require.NoError(t, err)
+	assert.Nil(t, result.Identity, "nothing usable")
+}
+
 func TestParseResultRejectsUnknownSchema(t *testing.T) {
 	_, err := ParseResult(map[string]any{"severity": "high"})
 	require.ErrorContains(t, err, `unknown field "severity"`)

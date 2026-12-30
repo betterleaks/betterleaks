@@ -186,7 +186,7 @@ func (p *Pool) resolveAnalysis(key string, job validationJob, finding, attribute
 	validation := validationResults[key]
 	if validation == nil {
 		var err error
-		validation, err = p.evalWithCacheKey(key, job.program, finding, job.captures, components, attributes)
+		validation, err = p.evalWithCacheKey(key, job.program, finding, job.captures, components, attributes, job.analysisProgram.ReadsResponseJSON())
 		if err != nil {
 			validation = &Result{Status: report.ValidationStatusError, Reason: err.Error()}
 		}
@@ -243,11 +243,13 @@ func (p *Pool) evalAnalysisWithCacheKey(cacheKey string, program exprruntime.Pro
 func (p *Pool) evalAnalysisProgram(program exprruntime.Program, finding, captures map[string]string, components map[string]any, attributes map[string]string, validation *Result) (report.Analysis, error) {
 	metadata := map[string]any{}
 	analysis := map[string]any{}
+	var responseJSON any
 	status := report.ValidationStatusNone
 	reason := ""
 	if validation != nil {
 		metadata = validation.Metadata
 		analysis = validation.Analysis
+		responseJSON = validation.JSON
 		status = validation.Status
 		reason = validation.Reason
 	}
@@ -263,6 +265,7 @@ func (p *Pool) evalAnalysisProgram(program exprruntime.Program, finding, capture
 			"reason":   reason,
 			"metadata": metadata,
 			"analysis": analysis,
+			"json":     responseJSON,
 		},
 		exprruntime.EvalOptions{Debug: p.Debug},
 	)
@@ -327,20 +330,22 @@ func analysisSeverityRank(severity report.Severity) int {
 // for cache keying; the program reads it from finding["secret"].
 func (p *Pool) evalWithCaptures(program exprruntime.Program, ruleID, secret string, finding, captures, attributes map[string]string) (*Result, error) {
 	cacheKey := CacheKey(ruleID, secret, captures, nil)
-	return p.evalWithCacheKey(cacheKey, program, finding, captures, nil, attributes)
+	return p.evalWithCacheKey(cacheKey, program, finding, captures, nil, attributes, false)
 }
 
 // evalWithCacheKey runs the validation program using the given pre-computed cache key.
-func (p *Pool) evalWithCacheKey(cacheKey string, program exprruntime.Program, finding, captures map[string]string, components map[string]any, attributes map[string]string) (*Result, error) {
+// keepJSON keeps a valid result's response for analysis; results are cached for
+// the whole scan, so it is dropped when nothing will read it.
+func (p *Pool) evalWithCacheKey(cacheKey string, program exprruntime.Program, finding, captures map[string]string, components map[string]any, attributes map[string]string, keepJSON bool) (*Result, error) {
 	if p.Debug {
-		return p.evalProgram(program, finding, captures, components, attributes)
+		return p.evalProgram(program, finding, captures, components, attributes, keepJSON)
 	}
 	return p.cache.GetOrDo(cacheKey, func() (*Result, error) {
-		return p.evalProgram(program, finding, captures, components, attributes)
+		return p.evalProgram(program, finding, captures, components, attributes, keepJSON)
 	})
 }
 
-func (p *Pool) evalProgram(program exprruntime.Program, finding, captures map[string]string, components map[string]any, attributes map[string]string) (*Result, error) {
+func (p *Pool) evalProgram(program exprruntime.Program, finding, captures map[string]string, components map[string]any, attributes map[string]string, keepJSON bool) (*Result, error) {
 	result, evalErr := p.runtime.EvalValidationWithComponents(p.ctx, program, finding, captures, components, attributes, exprruntime.EvalOptions{Debug: p.Debug})
 	if result.RequestLimitHit != nil {
 		hit := result.RequestLimitHit
@@ -369,5 +374,8 @@ func (p *Pool) evalProgram(program exprruntime.Program, finding, captures map[st
 	}
 	r := ParseResult(result.Value)
 	r.Debug = result.Debug
+	if keepJSON && r.Status == report.ValidationStatusValid {
+		r.JSON = result.ResponseJSON
+	}
 	return r, nil
 }

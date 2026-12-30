@@ -41,6 +41,13 @@ type compiledProgram struct {
 	tokenCounterProvider func() *tokenizer.Counter
 	bindings             bindings
 	attributeMatch       func(map[string]string) (bool, error)
+	readsResponseJSON    bool
+}
+
+// ReadsResponseJSON reports whether an analysis program may read
+// validation.json, so callers can drop the response when nothing will.
+func (prg *compiledProgram) ReadsResponseJSON() bool {
+	return prg != nil && prg.readsResponseJSON
 }
 
 var emptyStringMap = map[string]string{}
@@ -65,14 +72,18 @@ type EvalOptions struct {
 }
 
 type EvalResult struct {
-	Value           any
+	Value any
+	// ResponseJSON is r.json of the last http.get or http.post response, or nil
+	// if there was none. It can contain secrets, so it must not be reported.
+	ResponseJSON    any
 	Debug           map[string]any
 	RequestLimitHit *ValidationRequestLimitHit
 }
 
 type evalState struct {
-	debug bool
-	meta  map[string]any
+	debug        bool
+	meta         map[string]any
+	responseJSON any
 
 	limitMu  sync.Mutex
 	limitHit *ValidationRequestLimitHit
@@ -304,6 +315,9 @@ func (e *Runtime) compile(mode compileMode, expression string, counter *tokenize
 	if mode == modePrefilter {
 		prg.attributeMatch = e.compileAttributeMatch(vmPrg.Node())
 	}
+	if mode == modeAnalysis {
+		prg.readsResponseJSON = readsResponseJSON(vmPrg.Node())
+	}
 
 	e.mu.Lock()
 	e.cache[cacheKey] = prg
@@ -516,6 +530,7 @@ func (e *Runtime) evalProviderProgram(ctx context.Context, prg Program, finding,
 	val, err := expr.Run(prg.vm, b)
 	return EvalResult{
 		Value:           val,
+		ResponseJSON:    state.responseJSON,
 		Debug:           state.meta,
 		RequestLimitHit: state.validationLimitHit(),
 	}, err
@@ -527,6 +542,7 @@ func emptyValidationMap() map[string]any {
 		"reason":   "",
 		"metadata": map[string]any{},
 		"analysis": map[string]any{},
+		"json":     nil,
 	}
 }
 

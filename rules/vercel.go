@@ -5,25 +5,20 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-const vercelTokenValidateExpr = `let r = http.get("https://api.vercel.com/v2/user", {
-  "Authorization": "Bearer " + finding["secret"]
-}); r.status == 200 && (r.json?.user?.id ?? "") != "" ? {
-  "result": "valid",
-  "analysis": {
-    "user_id": r.json?.user?.id ?? "",
-    "email": r.json?.user?.email ?? "",
-    "username": r.json?.user?.username ?? "",
-    "name": r.json?.user?.name ?? ""
-  }
-} : r.status in [401, 403] ? {
-  "result": "invalid",
-  "reason": "Unauthorized"
-} : validate.unknown(r)`
+var vercelTokenValidateExpr = rulebuilder.HTTPCheck(rulebuilder.Check{
+	URL:     "https://api.vercel.com/v2/user",
+	Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+	Responses: rulebuilder.Responses{
+		200: rulebuilder.Conditions{rulebuilder.JSONHas("user.id"): rulebuilder.Valid},
+		401: rulebuilder.Invalid,
+		403: rulebuilder.Invalid,
+	},
+})
 
 // User/team scopes identify account boundaries, not effective resource grants.
 // One additional GET enriches the cached owner identity without enumerating tokens.
 // https://vercel.com/docs/rest-api/authentication/get-auth-token-metadata
-const vercelTokenAnalyzeExpr = `let input = validation.analysis;
+const vercelTokenAnalyzeExpr = `let user = validation.json?.user;
 let r = http.get("https://api.vercel.com/v5/user/tokens/current", {
   "Authorization": "Bearer " + finding["secret"],
   "Accept": "application/json"
@@ -33,10 +28,10 @@ let token = details_ok ? (r.json?.token ?? {}) : {};
 let scopes = token["scopes"] ?? [];
 {
   "identity": {
-    "id": input["user_id"] ?? "",
-    "email": input["email"] ?? "",
-    "username": input["username"] ?? "",
-    "name": input["name"] ?? "",
+    "id": user?.id,
+    "email": user?.email,
+    "username": user?.username,
+    "name": user?.name,
     "account": len(scopes) == 1 && (scopes[0]?.type ?? "") == "team" ? {
       "id": scopes[0]?.teamId ?? ""
     } : {}
@@ -75,6 +70,10 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 4", "vercel_secret = A7n9Xfp3tBz7D0XpOTMWpiOM", "A7n9Xfp3tBz7D0XpOTMWpiOM"),
 		rulebuilder.NoMatch("Too short", "vercel_key = DdZV6ZDZW6Vpl7n7Jq"),
 		rulebuilder.NoMatch("All same chars (low entropy)", "vercel_key = AAAAAAAAAAAAAAAAAAAAAAAA"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "1"}}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{"user": {}}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 
@@ -93,6 +92,10 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 1", "vercel_access_token=vcp_4mcjwVDwqtVCVGWCcxRjdzGpkGZ3NkwXZv8ktcoQ0EG0dnjpMP1Rzi71", "vcp_4mcjwVDwqtVCVGWCcxRjdzGpkGZ3NkwXZv8ktcoQ0EG0dnjpMP1Rzi71"),
 		rulebuilder.NoMatch("Too short", "vcp_35UYJwYZDigYATKhxJUAhPqRhit2Xe3dtiG60LsUTHe"),
 		rulebuilder.NoMatch("Wrong prefix", "vct_35UYJwYZDigYATKhxJUAhPqRhit2Xe3dtiG60LsUTHeklEXDQ94Jafpu"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "1"}}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{"user": {}}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 

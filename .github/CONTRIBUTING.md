@@ -160,6 +160,8 @@ from them.
    - `NoMatch(name, input)`: `input` must produce no findings.
    - `MatchComponent` and `NoMatchComponent` do the same for a `SkipReport`
      component rule, whose matches are never reported on their own.
+   - `Validation(name, response, outcome)`: `ValidateExpr` must turn `response`
+     into `outcome`. See [testing validation](#testing-validation).
 
    Name each test for what it checks, such as "wrong prefix" or "placeholder",
    and use literal values rather than generated ones. For expected component
@@ -175,9 +177,29 @@ from them.
    ```
 
 3. Betterleaks supports secrets validation, or liveness checking, so we expect
-   new rules to have validation logic. Expr powers the validation engine. Set the
-   rule's `ValidateExpr` field. The result object is closed: return `result`, an
-   optional `reason`, and put public evidence under `metadata`. See
+   new rules to have validation logic. Set the rule's `ValidateExpr` field. If one
+   `GET` request can check the credential, use `rulebuilder.HTTPCheck`:
+
+   ```golang
+   // https://docs.acme.com/api/errors
+   ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+       URL:     "https://api.acme.com/v1/me",
+       Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+       Responses: rulebuilder.Responses{
+           200: rulebuilder.Conditions{rulebuilder.JSONHas("user.id"): rulebuilder.Valid},
+           401: rulebuilder.Invalid,
+           403: rulebuilder.Conditions{
+               rulebuilder.BodyHas("key deleted"):   rulebuilder.Revoked,
+               rulebuilder.BodyHas("missing scope"): rulebuilder.Valid.Because("Key lacks the profile scope"),
+           },
+       },
+   }),
+   ```
+
+   See [checking a credential with one request](#checking-a-credential-with-one-request)
+   for every option. When `HTTPCheck` doesn't fit, write the Expr yourself. The
+   result object is closed: return `result`, an optional `reason`, and put public
+   evidence under `metadata`. See
    [validation and credential analysis](../docs/config.md#validation-and-credential-analysis).
 
    ```golang
@@ -203,9 +225,14 @@ from them.
    groups from `components["rule-id"]?.captures?.group ?? ""`.
 
 4. When the provider exposes identity, scope, or permission information, add an
-   `AnalyzeExpr`. Pass data already returned by validation through its reserved
-   `analysis` object and read it from `validation.analysis`. Do not repeat a
-   provider request merely to obtain data validation already had.
+   `AnalyzeExpr`. Read the JSON response validation received from
+   `validation.json`; do not repeat a provider request merely to obtain data
+   validation already had. If analysis needs something else, such as a response
+   header, a custom `ValidateExpr` can pass it in its reserved `analysis` object,
+   read as `validation.analysis`.
+
+   `validation.json` is the whole response, which can include tokens. Report only
+   the fields you name, never the object itself.
 
    Keep analysis metadata focused on triage: credential ownership, actionable
    permissions, and affected resources. Omit empty/default values and routine
@@ -218,6 +245,157 @@ from them.
    Put useful enrichment caveats in `metadata.notes`, an optional string array,
    and omit routine prose. The runtime reserves `metadata.analysis_error` for
    enrichment failures. See the [result contract](../docs/config.md#validation-and-credential-analysis).
+
+### Checking a credential with one request
+
+`rulebuilder.HTTPCheck` writes the validation expression for one `GET` request.
+You describe the request and what each response means.
+
+| `Check` field | Required | What it does |
+| --- | --- | --- |
+| `URL` | yes | An `https://` URL with a fixed host. Placeholder values are escaped for you. |
+| `Headers` | see below | Header names and values. `Accept` is `application/json` unless you set it. |
+| `BasicAuth` | see below | A `"user:password"` pair, sent as an `Authorization: Basic` header. |
+| `Responses` | yes | What each HTTP status means. |
+
+**Sending the credential.** `URL`, `Headers` and `BasicAuth` accept two
+placeholders: `{secret}`, and `{rule-id}` for a rule listed in `Components`. At
+least one of the three must use `{secret}`. No request is sent until every
+placeholder has a value.
+
+| The provider wants | Write |
+| --- | --- |
+| A bearer token | `Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"}` |
+| Its own header | `Headers: rulebuilder.Headers{"X-Api-Key": "{secret}"}` |
+| A username and password | `BasicAuth: "{acme-username}:{secret}"` |
+| The key as the Basic username | `BasicAuth: "{secret}:"` |
+| A URL parameter | `URL: "https://api.acme.com/me?api_key={secret}"` |
+
+`{acme-username}` is the ID of a second rule, which finds the value near the
+secret. Mark that rule `SkipReport: true` and list it in this one, as
+`rules/clickhouse.go` does:
+
+```golang
+Components: []config.Component{{RuleID: "acme-username"}},
+```
+
+When the username isn't found, the secret isn't reported. Add `Optional: true` to
+report it anyway, with the result `needs_validation`.
+
+**Reading the response.** Each status maps to `Valid`, `Invalid` or `Revoked`.
+`.Because("...")` sets the reason shown in the report; `Invalid` says
+"Unauthorized" by default. A status you don't list is `unknown`.
+
+If the status alone doesn't decide the result, map it to `Conditions`, each with
+an outcome:
+
+| Condition | Matches when |
+| --- | --- |
+| `BodyHas("missing scope")` | The body contains the text, matching case. With several texts, it must contain all of them. For text with quotes, use backticks: `` BodyHas(`"user_id"`) ``. |
+| `JSONHas("user.id")` | The JSON field exists and has a value. `null` and empty text (`""`) don't count. An empty list does, because a working key may simply have no projects. With several paths, all of them must have a value. |
+| `JSONEquals("active", true)` | The JSON field is exactly this value: text, a number, `true` or `false`. Here, `false` doesn't match, and neither does the text `"true"`. |
+| `Otherwise` | No other condition matches. |
+
+- You're looking for evidence that the key works, not checking the response's
+  format. `JSONHas("projects")` is enough for an endpoint that lists projects, even
+  if the list is empty, and `BodyHas("Unauthenticated")` is enough for an error
+  inside a list. Don't write the Expr by hand to check types.
+- Separate conditions are alternatives: any one of them gives its outcome. To
+  require several things, pass them to one condition, as in
+  `JSONHas("user.id", "user.email")`.
+- A path names nested object fields, separated by dots. It can't go into a list.
+- A missing field, or a response that isn't a JSON object, never matches and never
+  causes an error.
+- Every condition is checked, so order never matters. If two with different
+  outcomes match, the result is `unknown`.
+- If none match, the result is `unknown`. Add `Otherwise` only if the status is
+  enough on its own: it also applies to an unexpected answer, such as a firewall's
+  error page.
+
+**Choosing outcomes.** Take them from the provider's docs or from responses you
+have seen, and link the docs in a comment. Don't guess.
+
+- A 200 alone is often not enough. Check for something only a working credential
+  returns.
+- A 403 often means a working key without permission. Make it `Invalid` only if
+  the provider rejects bad keys that way.
+- Leave out 429 and 5xx unless the body proves something about the credential, such
+  as a 429 saying that its account has no balance. The status alone never does.
+
+**Reporting the owner.** `HTTPCheck` only decides whether the credential works. To
+report who owns it, add an `AnalyzeExpr` that reads the same response from
+`validation.json`:
+
+```golang
+AnalyzeExpr: `{
+  "identity": {
+    "id": validation.json?.user?.id,
+    "email": validation.json?.user?.email,
+    "account": {"id": validation.json?.user?.org_id}
+  }
+}`,
+```
+
+You don't need to check types. A number is reported as text, and a field that is
+missing or has any other type is left out. Don't wrap a value in `string(...)`, which
+writes 1140645 as `1.140645e+06`. See step 4 above for permissions and metadata.
+
+**When to write the Expr yourself:** a `POST`, more than one request, a signed
+request, a host taken from another value, a condition these helpers can't express,
+a value from a response header, or `metadata` in the validation result.
+If the provider has several regions, a key from one may be rejected by another,
+so return `invalid` only when every region rejects it.
+
+A mistake in a check, such as a mistyped placeholder, fails the rule tests with a
+message that says how to fix it.
+
+### Testing validation
+
+Add `Validation` tests to the rule's `Tests`, after the detection tests. Each one
+gives a response and the outcome it must produce:
+
+```golang
+Tests: []config.RuleTest{
+    rulebuilder.Match("env file", `ACME_API_KEY=acme_Zx8kQ2mP4vR7`, "acme_Zx8kQ2mP4vR7"),
+
+    rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "u1"}}`}, rulebuilder.Valid),
+    rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+    rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+    rulebuilder.Validation("deleted key", rulebuilder.MockResponse{Status: 403, Body: `{"error": "key deleted"}`}, rulebuilder.Revoked),
+},
+```
+
+`MockResponse` has a `Status`, `Headers` and a `Body`. The body is plain text; JSON
+is parsed as it is in a scan. Nothing is sent to the provider, and the secret and
+any components are placeholders such as `test-secret`.
+
+Write one test for:
+
+- every status the check lists
+- every condition, including `Otherwise`
+- a response that matches no condition, if the status has no `Otherwise`. Its
+  outcome is `Unknown`.
+
+You don't need to test a 429 or 500 that the check doesn't list. `TestRules` sends
+both, with no body, to every rule that has a `Validation` test, and expects
+`unknown`.
+
+Name each test for the situation, such as "deleted key", not the status code. Leave
+`Body` out when the outcome doesn't depend on it, and otherwise include only what the
+condition reads.
+
+When you convert an existing rule to `HTTPCheck`, test only what its old expression
+already did. Don't add statuses or responses from the provider's docs in the same
+change.
+
+The reason must match exactly, but the usual ones are filled in for you. `Invalid`
+expects "Unauthorized", and `Unknown` expects the reason `validate.unknown` gives,
+such as "HTTP 200". Use `.Because("...")` for any other reason, or
+`Invalid.Because("")` for a handwritten expression that gives none.
+
+These tests also work for a handwritten `ValidateExpr` that sends one request. Use
+`rules/analysis_test.go` for one that sends several, sends none, or reads part of
+the secret itself, and to test the request or an `AnalyzeExpr`.
 
 ### OAuth client pairs
 
@@ -438,12 +616,14 @@ set together with `PrefixKeywords`.
 Validation and analysis run against real provider APIs. Be polite:
 
 - Target five or fewer analysis requests per credential. Reuse
-  `validation.analysis` whenever possible.
+  `validation.json` or `validation.analysis` whenever possible.
 - Prefer `GET` for validation. Use `POST` only when it is non-stateful and
   cannot create or modify provider resources.
 - Avoid broad resource enumeration and unbounded pagination.
-- Document the endpoints used. Tests should verify request methods, paths, and
-  counts with an injected HTTP transport.
+- Document the endpoints used. For a handwritten expression, tests should verify
+  request methods, paths, and counts with an injected HTTP transport. `HTTPCheck`
+  always sends one `GET`, so its rules need only
+  [`Validation` tests](#testing-validation).
 
 If a provider cannot be checked safely, omit validation or analysis.
 
@@ -459,13 +639,14 @@ confirmed; an asynchronous acceptance response alone is `unknown`. See the
    config:
 
    ```sh
-   go test ./rules -run TestRules/beamer
+   go test ./rules -run 'TestRules/beamer|TestCompile'
    make config
    ```
 
-   `make config` runs every rule test, then `go generate ./rules`. It also
-   checks that each rule still reports its secrets with every rule active, so
-   a new rule can't hide an existing one.
+   `TestCompile` checks that every expression compiles. `make config` runs every
+   rule test, then `go generate ./rules`. It also checks that each rule still
+   reports its secrets with every rule active, so a new rule can't hide an
+   existing one.
 
 6. Check out your new rules in `config/betterleaks.toml`, commit it together
    with your `rules/` file, and open a PR. CI fails if the generated config is
