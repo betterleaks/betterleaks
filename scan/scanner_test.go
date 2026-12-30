@@ -2773,6 +2773,7 @@ func TestFromGitStaged(t *testing.T) {
 }
 
 func TestScanBinaryFiles(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	require.NoError(t, err)
 	dir := t.TempDir()
@@ -2791,8 +2792,11 @@ func TestScanBinaryFiles(t *testing.T) {
 	}
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
 		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
+			scanner := mustNew(t, cfg, WithRegexEngine(engine))
 			for _, usePrefilter := range []bool{true, false} {
 				t.Run(fmt.Sprintf("prefilter=%t", usePrefilter), func(t *testing.T) {
+					t.Parallel()
 					source := &filesystem.Files{Path: dir}
 					want := []string{"program", "program.exe", "report.pdf", "data.bin"}
 					if usePrefilter {
@@ -2800,7 +2804,6 @@ func TestScanBinaryFiles(t *testing.T) {
 					} else {
 						want = []string{"program", "program.exe", "report.pdf", "image.png", "font.woff", "data.bin"}
 					}
-					scanner := mustNew(t, cfg, WithRegexEngine(engine))
 					findings, err := collectSourceFindings(t.Context(), scanner, source)
 					require.NoError(t, err)
 					var seen []string

@@ -49,6 +49,7 @@ func parseCLIForTest(t *testing.T, args ...string) (*CLI, error) {
 }
 
 func TestAutoShorthand(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -70,6 +71,7 @@ func TestAutoShorthand(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			cli, parser := newCLIParserForTest(t)
 			parsed, err := parser.Parse(test.args)
 			require.NoError(t, err)
@@ -88,6 +90,7 @@ func TestAutoShorthand(t *testing.T) {
 }
 
 func TestAutoShorthandPreservesCommands(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		args    []string
 		command string
@@ -103,6 +106,7 @@ func TestAutoShorthandPreservesCommands(t *testing.T) {
 		{args: []string{"--config", "config.toml", "git", "."}, command: "git <repo>"},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			t.Parallel()
 			_, parser := newCLIParserForTest(t)
 			parsed, err := parser.Parse(test.args)
 			require.NoError(t, err)
@@ -600,6 +604,7 @@ keywords = ["fixture-secret-"]
 }
 
 func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		args []string
@@ -631,6 +636,7 @@ func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
 		{"nested literal path", []string{"config", "show", "--", "ids"}, []string{"config", "show", "toml", "--", "ids"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			actual, err := parseCLIForTest(t, test.args...)
 			require.NoError(t, err)
 			expected, err := parseCLIForTest(t, test.want...)
@@ -641,6 +647,7 @@ func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
 }
 
 func TestLeadingFlagsAcrossCommands(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"fs", "."}, {"filesystem", "."}, {"auto", "."}, {"git", "."}, {"stdin"},
 		{"url", "https://example.com/file"}, {"github", "https://github.com/example/repo"},
@@ -648,6 +655,7 @@ func TestLeadingFlagsAcrossCommands(t *testing.T) {
 		{"hf", "https://huggingface.co/example/repo"}, {"s3", "s3://example"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
 			prefix := []string{"-av", "--no-banner", "--redact", "--output=out.json"}
 			actual, err := parseCLIForTest(t, append(prefix, args...)...)
 			require.NoError(t, err)
@@ -661,6 +669,7 @@ func TestLeadingFlagsAcrossCommands(t *testing.T) {
 }
 
 func TestLeadingFlagsRejectInvalidScopeAndValues(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		args []string
 		want string
@@ -691,6 +700,7 @@ func TestLeadingFlagsRejectInvalidScopeAndValues(t *testing.T) {
 		{[]string{"--output"}, "--output"},
 	} {
 		t.Run(fmt.Sprint(test.args), func(t *testing.T) {
+			t.Parallel()
 			_, err := parseCLIForTest(t, test.args...)
 			require.ErrorContains(t, err, test.want)
 		})
@@ -1090,11 +1100,15 @@ func TestSIGTERMFinalizesIncompleteReports(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("SIGTERM is not supported on Windows")
 	}
+	t.Parallel()
 	configPath := writeTestConfig(t, "[[rules]]\nid='test-token'\nregex='SECRET_[A-Z0-9]{10}'\n")
-	binary := filepath.Join(t.TempDir(), "betterleaks")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "..")
-	out, err := build.CombinedOutput()
-	require.NoErrorf(t, err, "build betterleaks binary: %s", out)
+	binary := os.Getenv("BETTERLEAKS_TEST_BINARY")
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), "betterleaks")
+		build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "..")
+		out, err := build.CombinedOutput()
+		require.NoErrorf(t, err, "build betterleaks binary: %s", out)
+	}
 
 	var env []string
 	for _, entry := range os.Environ() {
@@ -1113,6 +1127,7 @@ func TestSIGTERMFinalizesIncompleteReports(t *testing.T) {
 		{name: "jsonl", file: "report.jsonl", jsonl: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			reportPath := filepath.Join(dir, tc.file)
 			stderrPath := filepath.Join(dir, "stderr.log")

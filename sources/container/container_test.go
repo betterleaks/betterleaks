@@ -91,10 +91,42 @@ func credentialHelperFixture(t *testing.T, scenario, server string) string {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses an executable symlink")
 	}
-	executable, err := os.Executable()
-	require.NoError(t, err)
 	dir := t.TempDir()
-	require.NoError(t, os.Symlink(executable, filepath.Join(dir, "docker-credential-betterleaks-test")))
+	helperPath := filepath.Join(dir, "docker-credential-betterleaks-test")
+	if _, err := os.Stat("/bin/sh"); err == nil {
+		// Re-execing the Go test binary pays full -race runtime startup/shutdown
+		// overhead on every helper invocation; use a tiny POSIX script when /bin/sh
+		// is available and fall back to the test binary otherwise.
+		const script = `#!/bin/sh
+PATH=/usr/bin:/bin
+if [ -n "$BETTERLEAKS_TEST_HELPER_MARKER" ]; then
+	printf '%s' executed > "$BETTERLEAKS_TEST_HELPER_MARKER" || exit 5
+fi
+if [ "$#" -ne 1 ] || [ "$1" != "get" ]; then
+	exit 2
+fi
+input=$(cat) || exit 3
+if [ "$input" != "$BETTERLEAKS_TEST_HELPER_SERVER" ]; then
+	exit 3
+fi
+case "$BETTERLEAKS_TEST_HELPER" in
+	basic) printf '%s' '{"Username":"test-user","Secret":"test-password"}' ;;
+	token) printf '%s' '{"Username":"<token>","Secret":"test-token"}' ;;
+	not-found) printf '%s' 'credentials not found in native keychain'; exit 1 ;;
+	failure) printf '%s' 'sensitive-helper-error' >&2; printf '%s' 'sensitive-helper-error'; exit 1 ;;
+	invalid) printf '%s' 'sensitive-invalid-response' ;;
+	missing-secret) printf '%s' '{"Username":"test-user"}' ;;
+	oversized) dd if=/dev/zero bs=1024 count=1025 2>/dev/null | tr '\0' 'x' ;;
+	blocked) exec sleep 60 ;;
+	*) exit 4 ;;
+esac
+`
+		require.NoError(t, os.WriteFile(helperPath, []byte(script), 0o700))
+	} else {
+		executable, err := os.Executable()
+		require.NoError(t, err)
+		require.NoError(t, os.Symlink(executable, helperPath))
+	}
 	t.Setenv("PATH", dir)
 	t.Setenv("BETTERLEAKS_TEST_HELPER", scenario)
 	t.Setenv("BETTERLEAKS_TEST_HELPER_SERVER", server)
@@ -208,8 +240,9 @@ func (f *fixture) image(arch string, layers [][]byte, encoding string) v1.Descri
 		switch encoding {
 		case "gzip":
 			var buf bytes.Buffer
-			w := gzip.NewWriter(&buf)
-			_, err := w.Write(raw)
+			w, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+			require.NoError(f.t, err)
+			_, err = w.Write(raw)
 			require.NoError(f.t, err)
 			require.NoError(f.t, w.Close())
 			data = buf.Bytes()
@@ -644,6 +677,7 @@ func TestLargeFilesHaveNoImplicitCutoff(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large streaming fixture")
 	}
+	t.Parallel()
 	f := newFixture(t)
 	data := strings.Repeat("filler line\n", (51<<20)/12) + "large-file-secret\n"
 	f.setIndex(f.image("amd64", [][]byte{tarBytes(t, tarEntry{name: "large.txt", content: data})}, "gzip"))

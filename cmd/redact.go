@@ -21,7 +21,7 @@ type RedactCmd struct {
 	Whole          bool     `help:"Buffer the whole input to match secrets across scanner fragment boundaries."`
 	LineBuffered   bool     `name:"line-buffered" help:"Scan each line independently and write completed lines in input order."`
 	Jobs           int      `short:"j" help:"Detection concurrency (0 = 4 * GOMAXPROCS)."`
-	MaxDecodeDepth int      `name:"max-decode-depth" default:"${max_decode_depth}" help:"Allow recursive decoding up to this depth (0 disables decoding)."`
+	MaxDecodeDepth int      `name:"max-decode-depth" default:"5" help:"Allow recursive decoding up to this depth (0 disables decoding)."`
 	Replacement    string   `default:"[REDACTED]" help:"Replacement text. Use {n} to number distinct secret values in order of appearance."`
 	Confidence     string   `help:"Minimum confidence to redact (low, medium, high)."`
 	DisableRule    []string `name:"disable-rule" help:"Disable specific rules by id (repeatable; shorthand: -dr)."`

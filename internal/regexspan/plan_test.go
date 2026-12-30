@@ -13,17 +13,24 @@ import (
 )
 
 func TestDefaultRuleWindows(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
+	prefix := strings.Repeat("unrelated filler\n", 100)
+	middle := strings.Repeat("other filler\n", 100)
 	planned := 0
 	for _, rule := range cfg.Rules {
-		if compilePattern(rule.Regex, rule.Keywords) == nil {
+		plan := compilePattern(rule.Regex, rule.Keywords)
+		if plan == nil {
 			continue
 		}
 		planned++
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
+			re := regexp.MustCompile(rule.Regex)
+			matcher := ahocorasick.Compile(rule.Keywords, true)
 			generator, err := reggen.NewGenerator(rule.Regex)
 			if err != nil {
 				t.Fatal(err)
@@ -31,8 +38,8 @@ func TestDefaultRuleWindows(t *testing.T) {
 			generator.SetSeed(1)
 			for range 10 {
 				value := generator.Generate(8)
-				text := strings.Repeat("unrelated filler\n", 100) + value + "\n" + strings.Repeat("other filler\n", 100) + value + "\n"
-				checkWindows(t, rule.Regex, text, rule.Keywords)
+				text := prefix + value + "\n" + middle + value + "\n"
+				checkWindowsCompiled(t, rule.Regex, rule.Keywords, plan, re, matcher, text)
 			}
 		})
 	}
@@ -42,21 +49,31 @@ func TestDefaultRuleWindows(t *testing.T) {
 // Rules whose keywords cannot bound a match may still be windowed by a
 // literal that every match contains. Generated matches must survive.
 func TestDefaultRuleAnchorWindows(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
+	prefix := strings.Repeat("unrelated filler\n", 100)
+	middle := strings.Repeat("other filler\n", 100)
 	planned := 0
 	for _, rule := range cfg.Rules {
 		if rule.Regex == "" || compilePattern(rule.Regex, rule.Keywords) != nil {
 			continue
 		}
 		anchors := Anchors(mustParse(t, rule.Regex))
-		if anchors == nil || compilePattern(rule.Regex, anchors) == nil {
+		if anchors == nil {
+			continue
+		}
+		plan := compilePattern(rule.Regex, anchors)
+		if plan == nil {
 			continue
 		}
 		planned++
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
+			re := regexp.MustCompile(rule.Regex)
+			matcher := ahocorasick.Compile(anchors, true)
 			generator, err := reggen.NewGenerator(rule.Regex)
 			if err != nil {
 				t.Fatal(err)
@@ -64,8 +81,8 @@ func TestDefaultRuleAnchorWindows(t *testing.T) {
 			generator.SetSeed(1)
 			for range 10 {
 				value := generator.Generate(8)
-				text := strings.Repeat("unrelated filler\n", 100) + value + "\n" + strings.Repeat("other filler\n", 100) + value + "\n"
-				checkWindows(t, rule.Regex, text, anchors)
+				text := prefix + value + "\n" + middle + value + "\n"
+				checkWindowsCompiled(t, rule.Regex, anchors, plan, re, matcher, text)
 			}
 		})
 	}
@@ -113,6 +130,11 @@ func checkWindows(t testing.TB, pattern, text string, keywords []string) {
 	}
 	re := regexp.MustCompile(pattern)
 	matcher := ahocorasick.Compile(keywords, true)
+	checkWindowsCompiled(t, pattern, keywords, plan, re, matcher, text)
+}
+
+func checkWindowsCompiled(t testing.TB, pattern string, keywords []string, plan *Plan, re *regexp.Regexp, matcher *ahocorasick.Matcher, text string) {
+	t.Helper()
 	var windows Windows
 	matcher.Visit(text, func(_ int, start, end int) bool {
 		windows.Add(text, start, end, plan)

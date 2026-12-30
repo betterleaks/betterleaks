@@ -36,9 +36,11 @@ func TestResolveConfigIgnoresImplicitAndLegacyConfigs(t *testing.T) {
 }
 
 func TestConfigCheckBuiltin(t *testing.T) {
+	t.Parallel()
 	// Exercise the same expression and regex compilation as CI.
 	for _, engine := range []string{"re2", "stdlib"} {
 		t.Run(engine, func(t *testing.T) {
+			t.Parallel()
 			root, _ := newTestCLI(t)
 			root.SetArgs([]string{"--regex-engine", engine, "config", "check", "../config/betterleaks.toml"})
 			require.NoError(t, root.Execute())

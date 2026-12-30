@@ -50,18 +50,19 @@ var sharedValidationTests = []config.RuleTest{
 //
 //	go test ./rules -run TestRules/acme
 func TestRules(t *testing.T) {
-	cfg, err := rulebuilder.Config()
-	require.NoError(t, err)
+	t.Parallel()
 	runners := make([]*ruletest.Runner, len(engines))
 	for i, engine := range engines {
-		runners[i], err = ruletest.New(cfg, engine)
+		var err error
+		runners[i], err = ruletest.New(fixtureConfig, engine)
 		require.NoError(t, err)
 	}
-	for _, rule := range cfg.Rules {
+	for _, rule := range fixtureConfig.Rules {
 		if slices.ContainsFunc(rule.Tests, func(test config.RuleTest) bool { return test.Validation != nil }) {
 			rule.Tests = slices.Concat(rule.Tests, sharedValidationTests)
 		}
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			for i, engine := range engines {
 				failures, err := runners[i].Run(t.Context(), rule)
 				require.NoError(t, err)
@@ -77,18 +78,19 @@ func TestRules(t *testing.T) {
 // so a new rule cannot silently hide an existing one through overlap or
 // specificity. TestRules isolates each rule and cannot see this.
 func TestDefaultConfigPrecedence(t *testing.T) {
-	cfg, err := rulebuilder.Config()
-	require.NoError(t, err)
+	t.Parallel()
 	scanners := make([]*scan.Scanner, len(engines))
 	for i, engine := range engines {
-		scanners[i], err = scan.New(cfg, scan.WithRegexEngine(engine), scan.WithWorkers(1))
+		var err error
+		scanners[i], err = scan.New(fixtureConfig, scan.WithRegexEngine(engine))
 		require.NoError(t, err)
 	}
-	for _, rule := range cfg.Rules {
+	for _, rule := range fixtureConfig.Rules {
 		if rule.SkipReport {
 			continue // Components only report through their parents.
 		}
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			for _, test := range rule.Tests {
 				if len(test.Expect) == 0 {
 					continue
@@ -134,22 +136,30 @@ func (f testFragment) Fragments(_ context.Context, yield sources.FragmentsFunc) 
 // TestCompile checks every regex and provider expression, including rules
 // without tests.
 func TestCompile(t *testing.T) {
-	cfg, err := rulebuilder.Config()
-	require.NoError(t, err)
+	t.Parallel()
 	for _, engine := range engines {
-		_, err := scan.New(cfg, scan.WithRegexEngine(engine), scan.WithPrecompile())
-		require.NoError(t, err, engine.Version())
+		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
+			_, err := scan.New(fixtureConfig, scan.WithRegexEngine(engine), scan.WithPrecompile())
+			require.NoError(t, err, engine.Version())
+		})
 	}
-	_, err = analyze.New(cfg, analyze.WithPrecompile())
-	require.NoError(t, err)
-	runtime, err := exprruntime.New(nil)
-	require.NoError(t, err)
-	for _, rule := range cfg.Rules {
-		if rule.RevokeExpr != "" {
-			_, err := runtime.CompileRevocation(rule.RevokeExpr)
-			require.NoError(t, err, rule.ID)
+	t.Run("analyze", func(t *testing.T) {
+		t.Parallel()
+		_, err := analyze.New(fixtureConfig, analyze.WithPrecompile())
+		require.NoError(t, err)
+	})
+	t.Run("revoke", func(t *testing.T) {
+		t.Parallel()
+		runtime, err := exprruntime.New(nil)
+		require.NoError(t, err)
+		for _, rule := range fixtureConfig.Rules {
+			if rule.RevokeExpr != "" {
+				_, err := runtime.CompileRevocation(rule.RevokeExpr)
+				require.NoError(t, err, rule.ID)
+			}
 		}
-	}
+	})
 }
 
 // testRule returns a copy of a registered rule.

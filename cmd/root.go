@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/betterleaks/betterleaks/v2/analyze"
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
-	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/internal/urlredact"
 	"github.com/betterleaks/betterleaks/v2/pipeline"
@@ -68,7 +66,7 @@ If none of these options are used, the embedded default config is used.
 Config files in scan targets or the current directory are not loaded automatically.`
 
 type GlobalFlags struct {
-	Config       string      `short:"c" help:"${config_help}"`
+	Config       string      `short:"c"`
 	LogLevel     string      `name:"log-level" short:"l" default:"info" help:"Log level: trace, debug, info, warn, error, fatal."`
 	NoColor      bool        `name:"no-color" help:"Turn off color in terminal output."`
 	RegexEngine  string      `name:"regex-engine" default:"re2" help:"Regex engine: stdlib or re2."`
@@ -335,16 +333,13 @@ func runCLIWithParser(args []string, runtime *commandRuntime, cli *CLI, parser *
 }
 
 func newCLIParser(cli *CLI, runtime *commandRuntime) (*cliParser, error) {
+	// Avoid kong.Vars here: Kong interpolates every top-level var against every
+	// flag across all subcommands, which turns a multi-line help text into
+	// hundreds of backtracking regex passes per parser construction.
 	parser, err := kong.New(
 		cli,
 		kong.Name("betterleaks"),
 		kong.Description("Betterleaks scans code, past or present, for secrets"),
-		kong.Vars{
-			"max_decode_depth":  strconv.Itoa(limits.DefaultDecodeDepth),
-			"config_help":       configDescription,
-			"analyze_workers":   strconv.Itoa(defaultAnalyzeWorkers),
-			"default_exit_code": strconv.Itoa(exitCodeFindings),
-		},
 		kong.Writers(runtime.stdout, runtime.stderr),
 		kong.Exit(runtime.exit),
 		kong.ConfigureHelp(kong.HelpOptions{Compact: true}),
@@ -363,6 +358,13 @@ func newCLIParser(cli *CLI, runtime *commandRuntime) (*cliParser, error) {
 	)
 	if err != nil {
 		return nil, err
+	}
+	for _, flag := range parser.Model.Flags {
+		if flag.Name == "config" {
+			flag.Help = configDescription
+			flag.OrigHelp = configDescription
+			break
+		}
 	}
 	return &cliParser{Kong: parser}, nil
 }
