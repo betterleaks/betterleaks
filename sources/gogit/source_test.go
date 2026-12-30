@@ -35,7 +35,9 @@ func gitInput(t *testing.T, repo string, input []byte, args ...string) string {
 	if err != nil {
 		t.Skip("Git fixture generator unavailable")
 	}
-	cmd := exec.Command(binary, append([]string{"-C", repo}, args...)...)
+	// Commits otherwise spawn detached auto-maintenance, whose worktree-prune task
+	// races tests that hand-craft entries under .git/worktrees.
+	cmd := exec.Command(binary, append([]string{"-c", "maintenance.auto=false", "-C", repo}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
