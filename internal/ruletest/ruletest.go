@@ -1,4 +1,5 @@
-// Package ruletest executes rule test fixtures through the scanner.
+// Package ruletest executes rule test fixtures: detection tests through the
+// scanner, and validation tests against a mock provider.
 package ruletest
 
 import (
@@ -7,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
+	"github.com/betterleaks/betterleaks/v2/internal/provider"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -21,13 +25,16 @@ import (
 
 // Runner isolates each rule with its required and optional components, so
 // unrelated specificity/overlap cannot hide failures. Global policy still
-// applies. Provider operations are never executed.
+// applies. Validation tests never reach a provider, and analysis and revocation
+// are never executed.
 type Runner struct {
 	cfg       *config.Config
 	engine    regexp.Engine
 	local     *exprruntime.LocalRuntime
 	prefilter exprruntime.Program
 	scanners  map[scannerKey]*ruleScanner
+	mock      *mockProvider
+	validator *exprruntime.Runtime
 }
 
 type scannerKey struct {
@@ -48,11 +55,18 @@ type Failure struct {
 
 // New prepares a runner for rules in cfg. cfg must already be validated.
 func New(cfg *config.Config, engine regexp.Engine) (*Runner, error) {
+	mock := &mockProvider{}
+	validator, err := exprruntime.NewWithRegexEngine(&http.Client{Transport: mock}, engine)
+	if err != nil {
+		return nil, err
+	}
 	r := &Runner{
-		cfg:      cfg,
-		engine:   engine,
-		local:    exprruntime.NewLocal(engine),
-		scanners: make(map[scannerKey]*ruleScanner),
+		cfg:       cfg,
+		engine:    engine,
+		local:     exprruntime.NewLocal(engine),
+		scanners:  make(map[scannerKey]*ruleScanner),
+		mock:      mock,
+		validator: validator,
 	}
 	if cfg.PrefilterExpr != "" {
 		prefilter, err := r.local.CompilePrefilter(cfg.PrefilterExpr)
@@ -71,6 +85,12 @@ func (r *Runner) Run(ctx context.Context, rule config.Rule) ([]Failure, error) {
 	for _, test := range rule.Tests {
 		if err := ctx.Err(); err != nil {
 			return failures, err
+		}
+		if test.Validation != nil {
+			if err := r.validate(ctx, rule, *test.Validation); err != nil {
+				failures = append(failures, Failure{Test: test.Name, Err: err})
+			}
+			continue
 		}
 		if _, err := r.scanner(rule, test.Mode == "match"); err != nil {
 			return failures, fmt.Errorf("rule %q: %w", rule.ID, err)
@@ -131,6 +151,69 @@ func (r *Runner) Findings(ctx context.Context, rule config.Rule, test config.Rul
 		return nil, fmt.Errorf("scanner diagnostics: %s", strings.TrimSpace(s.diagnostics.String()))
 	}
 	return actual, nil
+}
+
+// validate runs rule's ValidateExpr against test's response and compares the
+// result. The secret and components are placeholders: what a response means
+// rarely depends on them.
+func (r *Runner) validate(ctx context.Context, rule config.Rule, test config.ValidationTest) error {
+	program, err := r.validator.CompileValidation(rule.ValidateExpr)
+	if err != nil {
+		return err
+	}
+	components := make(map[string]any, len(rule.Components))
+	for _, component := range rule.Components {
+		components[component.RuleID] = map[string]any{"secret": "test-" + component.RuleID, "captures": map[string]string{}}
+	}
+	r.mock.response, r.mock.requests = test.Response, nil
+	finding := map[string]string{"rule_id": rule.ID, "secret": "test-secret"}
+	value, err := r.validator.EvalValidationWithComponents(ctx, program, finding, nil, components, nil, exprruntime.EvalOptions{Debug: false})
+	if len(r.mock.requests) > 1 {
+		return fmt.Errorf("validation sent %d requests, but a validation test answers only one: %s", len(r.mock.requests), strings.Join(r.mock.requests, ", "))
+	}
+	if err != nil {
+		return fmt.Errorf("validation failed: %w", err)
+	}
+	result := provider.ParseResult(value.Value)
+	got := describe(string(result.Status), result.Reason)
+	if len(r.mock.requests) == 0 {
+		return fmt.Errorf("validation sent no request, so the response was never used; it returned %s", got)
+	}
+	if want := describe(test.Result, test.Reason); got != want {
+		return fmt.Errorf("validation results differ for HTTP %d\n  want: %s\n   got: %s", test.Response.Status, want, got)
+	}
+	return nil
+}
+
+func describe(result, reason string) string {
+	if reason == "" {
+		return result + " with no reason"
+	}
+	return fmt.Sprintf("%s because %q", result, reason)
+}
+
+// mockProvider answers the first request with response and refuses any other,
+// so no test can reach a real provider.
+type mockProvider struct {
+	response config.MockResponse
+	requests []string
+}
+
+func (m *mockProvider) RoundTrip(request *http.Request) (*http.Response, error) {
+	m.requests = append(m.requests, request.Method+" "+request.URL.String())
+	if len(m.requests) > 1 {
+		return nil, errors.New("unexpected request")
+	}
+	header := make(http.Header, len(m.response.Headers))
+	for name, value := range m.response.Headers {
+		header.Set(name, value)
+	}
+	return &http.Response{
+		StatusCode: m.response.Status,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(m.response.Body)),
+		Request:    request,
+	}, nil
 }
 
 func (r *Runner) scanner(rule config.Rule, match bool) (*ruleScanner, error) {

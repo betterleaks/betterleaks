@@ -26,6 +26,8 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `doToken = "doo_v1_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"`, "doo_v1_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200}, rulebuilder.Valid),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
 	},
 	ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
 		URL:     "https://api.digitalocean.com/v2/account",

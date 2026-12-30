@@ -42,6 +42,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", `   API_KEY="glc_111111111111111111111111111111111111111111="`),
 		rulebuilder.NoMatch("Invalid", "static void GLC_CreateLightmapTextureArray(void);\nstatic void GLC_CreateLightmapTexturesIndividual(void);\n\nvoid GLC_UploadLightmap(int textureUnit, int lightmapnum);"),
 		rulebuilder.NoMatch("false positive 2", "// Alias models\nvoid GLC_StateBeginUnderwaterAliasModelCaustics(texture_ref base_texture, texture_ref caustics_texture)\n{"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200}, rulebuilder.Valid),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 

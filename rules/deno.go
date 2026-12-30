@@ -24,5 +24,9 @@ var _ = rulebuilder.Add(config.Rule{
 	Tests: []config.RuleTest{
 		rulebuilder.Match("true positive 1", "DENO_DEPLOY_TOKEN=ddp_A7h3Lm9Qw2Rt6Yu8Ks4Vz1Np5Cx0Bd7EfGhJ", "ddp_A7h3Lm9Qw2Rt6Yu8Ks4Vz1Np5Cx0Bd7EfGhJ"),
 		rulebuilder.Match("true positive 2", `deno_token = "ddp_M4nT7pQs8Vx1Zc3Df5Gh7Jk9Lm2Np4Qr6StU"`, "ddp_M4nT7pQs8Vx1Zc3Df5Gh7Jk9Lm2Np4Qr6StU"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200, Body: `{"id": "1"}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no ID", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })

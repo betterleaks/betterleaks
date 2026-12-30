@@ -14,6 +14,7 @@ edit `config/betterleaks.toml` by hand or commit real credentials.
 3. Add synthetic literal `Tests` (`Match`/`NoMatch`, or `MatchComponent`/`NoMatchComponent` for `SkipReport` rules).
 4. For `ValidateExpr`, use `rulebuilder.HTTPCheck` when one `GET` request can check the credential. Read "Checking a credential with one request" in `.github/CONTRIBUTING.md` first.
    - Take every status and condition from the provider's docs, and link them in a comment above the check. Never guess what a status means: leave it out, and the result is `unknown`.
+   - Add a `rulebuilder.Validation` test for every status and condition, as "Testing validation" in `.github/CONTRIBUTING.md` describes. When converting an existing rule, test only what its old expression did; add nothing from the provider's docs.
    - Write the Expr by hand only for the cases that section lists, and `rulebuilder.OAuthApp` for an OAuth client ID and secret.
 5. If adding a handwritten `ValidateExpr`, or any `AnalyzeExpr`/`RevokeExpr`, extend `rules/analysis_test.go` with mock HTTP transport coverage (methods, paths, request counts, valid/invalid/ambiguous responses). Never mutate or revoke state in validation or analysis.
 

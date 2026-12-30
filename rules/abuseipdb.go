@@ -26,5 +26,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("false positive 1", "API_KEY=1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edca492f2b8a67697c4"),
 		rulebuilder.NoMatch("false positive 2", "ABUSEIPDB_API_KEY=short"),
 		rulebuilder.NoMatch("false positive 3", "ABUSEIPDB_API_KEY=00000000000000000000000000000000000000000000000000000000000000000000000000000000"),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"ipAddress": "8.8.8.8"}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no IP address", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
 	},
 })

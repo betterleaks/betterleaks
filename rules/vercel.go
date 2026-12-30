@@ -70,6 +70,10 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 4", "vercel_secret = A7n9Xfp3tBz7D0XpOTMWpiOM", "A7n9Xfp3tBz7D0XpOTMWpiOM"),
 		rulebuilder.NoMatch("Too short", "vercel_key = DdZV6ZDZW6Vpl7n7Jq"),
 		rulebuilder.NoMatch("All same chars (low entropy)", "vercel_key = AAAAAAAAAAAAAAAAAAAAAAAA"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "1"}}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{"user": {}}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 
@@ -88,6 +92,10 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("true positive 1", "vercel_access_token=vcp_4mcjwVDwqtVCVGWCcxRjdzGpkGZ3NkwXZv8ktcoQ0EG0dnjpMP1Rzi71", "vcp_4mcjwVDwqtVCVGWCcxRjdzGpkGZ3NkwXZv8ktcoQ0EG0dnjpMP1Rzi71"),
 		rulebuilder.NoMatch("Too short", "vcp_35UYJwYZDigYATKhxJUAhPqRhit2Xe3dtiG60LsUTHe"),
 		rulebuilder.NoMatch("Wrong prefix", "vct_35UYJwYZDigYATKhxJUAhPqRhit2Xe3dtiG60LsUTHeklEXDQ94Jafpu"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "1"}}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{"user": {}}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 

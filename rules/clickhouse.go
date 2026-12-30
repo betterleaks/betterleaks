@@ -43,6 +43,10 @@ var _ = rulebuilder.Add(config.Rule{
 		},
 		rulebuilder.NoMatch("Low entropy", "key = 4b1dXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"),
 		rulebuilder.NoMatch("Not start of a word", "key = adf4b1dbRdW3rOcB7xLthrM4BTBGK1qPLkHigpN1bXD6z"),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"id": "1", "name": "Acme"}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no name", rulebuilder.MockResponse{Status: 200, Body: `{"id": "1"}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 

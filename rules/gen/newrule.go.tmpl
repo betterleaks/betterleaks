@@ -29,5 +29,9 @@ var _ = rulebuilder.Add(config.Rule{
 	Tests: []config.RuleTest{
 		rulebuilder.Match("bare key", "{{name}}_Zx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0Lq", "{{name}}_Zx8kQ2mP4vR7tY1wB5nC9dF3gH6jK0Lq"),
 		rulebuilder.NoMatch("too short", "{{name}}_short"),
+		// TODO: Test every status and condition in ValidateExpr.
+		// rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"id": "u1"}`}, rulebuilder.Valid),
+		// rulebuilder.Validation("no ID", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+		// rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
 	},
 })

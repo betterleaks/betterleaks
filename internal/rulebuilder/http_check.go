@@ -38,16 +38,18 @@ type Response interface {
 	branch(b *checkBuilder, status int) checkBranch
 }
 
-// Outcome is what a response says about the secret: Valid, Invalid or Revoked.
+// Outcome is what a response says about the secret.
 type Outcome struct {
 	result, reason string
 }
 
-// The outcomes a response can have.
+// The outcomes a response can have. Unknown is only for Validation tests, because
+// HTTPCheck already gives it to every response that isn't listed.
 var (
 	Valid   = Outcome{result: "valid"}
 	Invalid = Outcome{result: "invalid", reason: "Unauthorized"}
 	Revoked = Outcome{result: "revoked"}
+	Unknown = Outcome{result: "unknown"}
 )
 
 // Because returns the outcome with the reason shown in reports.
@@ -381,6 +383,9 @@ func anyOf(names []string) string {
 func (b *checkBuilder) outcome(status int, o Outcome) string {
 	if o.result == "" {
 		b.fail("Responses: %d has an empty Outcome; use Valid, Invalid or Revoked", status)
+	}
+	if o.result == Unknown.result {
+		b.fail("Responses: %d can't be Unknown; leave it out, because a response that isn't listed is already unknown", status)
 	}
 	object := `{"result": ` + strconv.Quote(o.result)
 	if o.reason != "" {

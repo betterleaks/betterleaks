@@ -152,6 +152,8 @@ from them.
    - `NoMatch(name, input)`: `input` must produce no findings.
    - `MatchComponent` and `NoMatchComponent` do the same for a `SkipReport`
      component rule, whose matches are never reported on their own.
+   - `Validation(name, response, outcome)`: `ValidateExpr` must turn `response`
+     into `outcome`. See [testing validation](#testing-validation).
 
    Name each test for what it checks, such as "wrong prefix" or "placeholder",
    and use literal values rather than generated ones. For expected component
@@ -309,7 +311,8 @@ have seen, and link the docs in a comment. Don't guess.
   returns.
 - A 403 often means a working key without permission. Make it `Invalid` only if
   the provider rejects bad keys that way.
-- Leave out 429 and 5xx, which say nothing about the credential.
+- Leave out 429 and 5xx unless the body proves something about the credential, such
+  as a 429 saying that its account has no balance. The status alone never does.
 
 **Reporting the owner.** `HTTPCheck` only decides whether the credential works. To
 report who owns it, add an `AnalyzeExpr` that reads the same response from
@@ -340,6 +343,54 @@ so return `invalid` only when every region rejects it.
 
 A mistake in a check, such as a mistyped placeholder, fails the rule tests with a
 message that says how to fix it.
+
+### Testing validation
+
+Add `Validation` tests to the rule's `Tests`, after the detection tests. Each one
+gives a response and the outcome it must produce:
+
+```golang
+Tests: []config.RuleTest{
+    rulebuilder.Match("env file", `ACME_API_KEY=acme_Zx8kQ2mP4vR7`, "acme_Zx8kQ2mP4vR7"),
+
+    rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"user": {"id": "u1"}}`}, rulebuilder.Valid),
+    rulebuilder.Validation("no user ID", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+    rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+    rulebuilder.Validation("deleted key", rulebuilder.MockResponse{Status: 403, Body: `{"error": "key deleted"}`}, rulebuilder.Revoked),
+},
+```
+
+`MockResponse` has a `Status`, `Headers` and a `Body`. The body is plain text; JSON
+is parsed as it is in a scan. Nothing is sent to the provider, and the secret and
+any components are placeholders such as `test-secret`.
+
+Write one test for:
+
+- every status the check lists
+- every condition, including `Otherwise`
+- a response that matches no condition, if the status has no `Otherwise`. Its
+  outcome is `Unknown`.
+
+You don't need to test a 429 or 500 that the check doesn't list. `TestRules` sends
+both, with no body, to every rule that has a `Validation` test, and expects
+`unknown`.
+
+Name each test for the situation, such as "deleted key", not the status code. Leave
+`Body` out when the outcome doesn't depend on it, and otherwise include only what the
+condition reads.
+
+When you convert an existing rule to `HTTPCheck`, test only what its old expression
+already did. Don't add statuses or responses from the provider's docs in the same
+change.
+
+The reason must match exactly, but the usual ones are filled in for you. `Invalid`
+expects "Unauthorized", and `Unknown` expects the reason `validate.unknown` gives,
+such as "HTTP 200". Use `.Because("...")` for any other reason, or
+`Invalid.Because("")` for a handwritten expression that gives none.
+
+These tests also work for a handwritten `ValidateExpr` that sends one request. Use
+`rules/analysis_test.go` for one that sends several, sends none, or reads part of
+the secret itself, and to test the request or an `AnalyzeExpr`.
 
 ### OAuth client pairs
 
@@ -564,8 +615,10 @@ Validation and analysis run against real provider APIs. Be polite:
 - Prefer `GET` for validation. Use `POST` only when it is non-stateful and
   cannot create or modify provider resources.
 - Avoid broad resource enumeration and unbounded pagination.
-- Document the endpoints used. Tests should verify request methods, paths, and
-  counts with an injected HTTP transport.
+- Document the endpoints used. For a handwritten expression, tests should verify
+  request methods, paths, and counts with an injected HTTP transport. `HTTPCheck`
+  always sends one `GET`, so its rules need only
+  [`Validation` tests](#testing-validation).
 
 If a provider cannot be checked safely, omit validation or analysis.
 

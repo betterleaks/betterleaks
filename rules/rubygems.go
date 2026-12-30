@@ -31,5 +31,9 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr: `entropy(finding["secret"]) <= 2.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `rubygemsAPITokenToken = "rubygems_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4"`, "rubygems_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4"),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200}, rulebuilder.Valid),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("deleted key", rulebuilder.MockResponse{Status: 403, Body: `invalid API key`}, rulebuilder.Revoked.Because("API key was deleted")),
+		rulebuilder.Validation("missing index scope", rulebuilder.MockResponse{Status: 403}, rulebuilder.Valid.Because("API key lacks the index scope")),
 	},
 })

@@ -38,7 +38,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// TestRules runs every rule's tests. Focus on one provider with:
+// sharedValidationTests run on every rule that has Validation tests. A rate
+// limit or an outage alone says nothing about the credential.
+var sharedValidationTests = []config.RuleTest{
+	rulebuilder.Validation("every rule: 429 with no body", rulebuilder.MockResponse{Status: 429}, rulebuilder.Unknown),
+	rulebuilder.Validation("every rule: 500 with no body", rulebuilder.MockResponse{Status: 500}, rulebuilder.Unknown),
+}
+
+// TestRules runs every rule's tests, and sharedValidationTests. Focus on one
+// provider with:
 //
 //	go test ./rules -run TestRules/acme
 func TestRules(t *testing.T) {
@@ -50,6 +58,9 @@ func TestRules(t *testing.T) {
 		require.NoError(t, err)
 	}
 	for _, rule := range cfg.Rules {
+		if slices.ContainsFunc(rule.Tests, func(test config.RuleTest) bool { return test.Validation != nil }) {
+			rule.Tests = slices.Concat(rule.Tests, sharedValidationTests)
+		}
 		t.Run(rule.ID, func(t *testing.T) {
 			for i, engine := range engines {
 				failures, err := runners[i].Run(t.Context(), rule)

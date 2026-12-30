@@ -189,6 +189,8 @@ See [checking a credential with one request](../.github/CONTRIBUTING.md#checking
 
 Use `rulebuilder.Match` and `rulebuilder.NoMatch` to port the fixtures to the
 Go rule's `Tests` field. Add cases for boundaries and incorrect lengths.
+Add `rulebuilder.Validation` tests for what each provider response means; see
+[testing validation](../.github/CONTRIBUTING.md#testing-validation).
 Rules register with `rulebuilder.Add`. Run the focused tests, then regenerate
 the default configuration.
 

@@ -25,5 +25,8 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.Match("assignment", `renderToken = "rnd_RFbD56TI2smTyVsGd5Xav0yu99ZA"`, "rnd_RFbD56TI2smTyVsGd5Xav0yu99ZA"),
 		rulebuilder.NoMatch("false positive 1", "rnd_jYBekhjOgICntzWUNO2ye4yCNKb"),
 		rulebuilder.NoMatch("false positive 2", "rnd_jYBekhjOgICntzWUNO2ye4y_NKbk"),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200}, rulebuilder.Valid),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })

@@ -234,6 +234,8 @@ func TestHTTPCheckArguments(t *testing.T) {
 		{Check{URL: url, Headers: auth, Responses: Responses{20: Valid}}, "20 is not an HTTP status"},
 		{Check{URL: url, Headers: auth, Responses: Responses{200: nil}}, "200 has no outcome"},
 		{Check{URL: url, Headers: auth, Responses: Responses{200: Outcome{}}}, "200 has an empty Outcome"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Valid, 404: Unknown}}, "404 can't be Unknown; leave it out"},
+		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{JSONHas("id"): Valid, Otherwise: Unknown}}}, "200 can't be Unknown; leave it out"},
 		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{}}}, "200 has no conditions"},
 		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{Otherwise: Valid}}}, "200 has no conditions"},
 		{Check{URL: url, Headers: auth, Responses: Responses{200: Conditions{nil: Valid}}}, "200 has a nil condition"},
@@ -253,6 +255,65 @@ func TestHTTPCheckArguments(t *testing.T) {
 		`rulebuilder.JSONEquals("id"): value must be a string`: func() { JSONEquals("id", nil) },
 	} {
 		assert.Contains(t, panicMessage(t, build), want)
+	}
+}
+
+// TestValidation checks that a Validation test passes only for the exact result,
+// and fails when its response isn't what decided it.
+func TestValidation(t *testing.T) {
+	get := `let r = http.get("https://acme.example/me", {"X-User": components["acme-user"].secret, "X-Key": finding["secret"]}); `
+	headers := get + `{"result": "valid", "reason": r.headers["x-plan"] + " " + r.body}`
+	check := HTTPCheck(Check{
+		URL: "https://acme.example/me", BasicAuth: "{acme-user}:{secret}",
+		Responses: Responses{200: Valid, 401: Invalid, 410: Revoked.Because("Key deleted")},
+	})
+	for _, tc := range []struct {
+		name string
+		expr string
+		test config.RuleTest
+		want string
+	}{
+		{"valid", check, Validation("test", MockResponse{Status: 200}, Valid), ""},
+		{"default reason", check, Validation("test", MockResponse{Status: 401}, Invalid), ""},
+		{"custom reason", check, Validation("test", MockResponse{Status: 410}, Revoked.Because("Key deleted")), ""},
+		{"unlisted status", check, Validation("test", MockResponse{Status: 503}, Unknown), ""},
+		{"rate limit", check, Validation("test", MockResponse{Status: 429}, Unknown), ""},
+		{"custom unknown reason", get + `{"result": "unknown", "reason": "Try later"}`, Validation("test", MockResponse{Status: 200}, Unknown.Because("Try later")), ""},
+		{"headers and body", headers, Validation("test", MockResponse{Status: 200, Headers: Headers{"X-Plan": "pro"}, Body: "not JSON"}, Valid.Because("pro not JSON")), ""},
+
+		{"wrong result", check, Validation("test", MockResponse{Status: 401}, Valid),
+			"differ for HTTP 401\n  want: valid with no reason\n   got: invalid because \"Unauthorized\""},
+		{"wrong reason", check, Validation("test", MockResponse{Status: 410}, Revoked.Because("Expired")),
+			"want: revoked because \"Expired\"\n   got: revoked because \"Key deleted\""},
+		{"missing reason", check, Validation("test", MockResponse{Status: 410}, Revoked), "want: revoked with no reason\n   got: revoked because \"Key deleted\""},
+		{"unexpected unknown reason", get + `{"result": "unknown", "reason": "Try later"}`, Validation("test", MockResponse{Status: 200}, Unknown),
+			"want: unknown because \"HTTP 200\"\n   got: unknown because \"Try later\""},
+		{"no request", `{"result": "valid"}`, Validation("test", MockResponse{Status: 200}, Valid), "sent no request"},
+		{"several requests", get + `let s = http.get("https://acme.example/keys", {}); {"result": "valid"}`, Validation("test", MockResponse{Status: 200}, Valid),
+			"sent 2 requests, but a validation test answers only one: GET https://acme.example/me, GET https://acme.example/keys"},
+		{"expression error", get + `{"result": r.json.user.id}`, Validation("test", MockResponse{Status: 200, Body: `{"user": "bob"}`}, Valid), "validation failed: "},
+		{"malformed result", get + `{"result": "ok"}`, Validation("test", MockResponse{Status: 200}, Valid), "got: error because \"validation result must be one of"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseConfig()
+			cfg.Rules = []config.Rule{
+				{ID: "acme-key", Regex: "acme_[a-z]{9}", ValidateExpr: tc.expr, Components: []config.Component{{RuleID: "acme-user"}}, Tests: []config.RuleTest{tc.test}},
+				{ID: "acme-user", Regex: "user_[a-z]{9}", SkipReport: true},
+			}
+			require.NoError(t, cfg.Validate())
+			for _, engine := range engines {
+				runner, err := ruletest.New(cfg, engine)
+				require.NoError(t, err)
+				failures, err := runner.Run(t.Context(), cfg.Rules[0])
+				require.NoError(t, err)
+				if tc.want == "" {
+					require.Empty(t, failures)
+					continue
+				}
+				require.Len(t, failures, 1)
+				require.ErrorContains(t, failures[0].Err, tc.want)
+			}
+		})
 	}
 }
 

@@ -27,5 +27,9 @@ var _ = rulebuilder.Add(config.Rule{
 		rulebuilder.NoMatch("too short", `SEARCHAPI_API_KEY=Hq7RmXv2Tz9KpWc4NbYd`),
 		rulebuilder.NoMatch("too long", `SEARCHAPI_API_KEY=Hq7RmXv2Tz9KpWc4NbYd8FsJ7`),
 		rulebuilder.NoMatch("low entropy", `SEARCHAPI_API_KEY=aaaaaaaaaaaaaaaaaaaaaaaa`),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"account": {"id": "1"}}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no account", rulebuilder.MockResponse{Status: 200, Body: `{}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
