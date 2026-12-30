@@ -674,10 +674,11 @@ The global and rule-specific rates compose: a request must satisfy both limits.
 Rate limits use strict spacing with no initial burst. A provider target is an
 HTTP origin such as `https://api.github.com`; multiple rules that use the same
 origin share its maximum-request budget. The default expression client follows
-redirects only when the scheme and host (including any explicit port) match
-exactly and the destination has no user information. Otherwise the expression
-receives the redirect response. This includes relative redirects that inherit
-user information from the original URL. Injected clients retain their own policy.
+redirects only when the scheme matches, the host matches (ASCII
+case-insensitive, with explicit ports and IPv6 zones matched exactly), and the
+destination has no user information. Otherwise the expression receives the
+redirect response. This includes relative redirects that inherit user
+information from the original URL. Injected clients retain their own policy.
 Redirects and multi-request validation
 expressions count each actual outbound request. Validation cache hits do not
 count. Time spent waiting for an RPS slot does not consume

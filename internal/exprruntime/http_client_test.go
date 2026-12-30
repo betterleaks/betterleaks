@@ -84,28 +84,89 @@ func TestUserAgentClientReconfiguration(t *testing.T) {
 }
 
 func TestDefaultClientStopsAtOriginChange(t *testing.T) {
-	for _, location := range []string{
-		"https://other.test/end",
-		"http://provider.test/end",
-		"https://provider.test:8443/end",
-		"https://example@provider.test/end",
+	for _, tc := range []struct {
+		start    string
+		location string
+	}{
+		{"https://provider.test/start", "https://other.test/end"},
+		{"https://provider.test/start", "https://sub.provider.test/end"},
+		{"https://provider.test/start", "//other.test/end"},
+		{"https://provider.test/start", "http://provider.test/end"},
+		{"https://provider.test/start", "https://provider.test:8443/end"},
+		{"https://provider.test/start", "https://provider.test:443/end"},
+		{"https://provider.test/start", "https://example@provider.test/end"},
+		{"https://provider.test/start", "https://provider.te\u017ft/end"},
+		{"https://api.slack.com/start", "https://api.slac\u212a.com/end"},
+		{"http://[fe80::1%25en0]/start", "http://[fe80::1%25EN0]/end"},
 	} {
-		t.Run(location, func(t *testing.T) {
+		t.Run(tc.location, func(t *testing.T) {
 			client := DefaultHTTPClient()
 			calls := 0
 			client.Transport = validationRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 				calls++
 				var resp http.Response
 				resp.StatusCode = http.StatusFound
-				resp.Header = http.Header{"Location": {location}}
+				resp.Header = http.Header{"Location": {tc.location}}
 				resp.Body = http.NoBody
 				return &resp, nil
 			})
-			resp, err := client.Get("https://provider.test/start")
+			resp, err := client.Get(tc.start)
 			require.NoError(t, err)
 			defer resp.Body.Close()
 			require.Equal(t, http.StatusFound, resp.StatusCode)
 			require.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestDefaultClientFollowsASCIICaseHostRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		start     string
+		locations []string
+	}{
+		{
+			"https://MyDomainName.my.salesforce.com/start",
+			[]string{
+				"https://mydomainname.my.salesforce.com/mid",
+				"https://MyDomainName.my.salesforce.com/end",
+			},
+		},
+		{
+			"https://Provider.Test:8443/start",
+			[]string{"https://provider.test:8443/end"},
+		},
+		{
+			"https://[2001:DB8::1]/start",
+			[]string{"https://[2001:db8::1]/end"},
+		},
+	} {
+		t.Run(tc.locations[0], func(t *testing.T) {
+			client := DefaultHTTPClient()
+			calls := 0
+			client.Transport = validationRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, "Bearer test-token", req.Header.Get("Authorization"))
+				require.Equal(t, "test-key", req.Header.Get("X-Api-Key"))
+				var resp http.Response
+				resp.Body = http.NoBody
+				if calls <= len(tc.locations) {
+					resp.StatusCode = http.StatusFound
+					resp.Header = http.Header{"Location": {tc.locations[calls-1]}}
+					return &resp, nil
+				}
+				resp.StatusCode = http.StatusOK
+				resp.Header = make(http.Header)
+				return &resp, nil
+			})
+			req, err := http.NewRequest(http.MethodGet, tc.start, nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer test-token")
+			req.Header.Set("X-Api-Key", "test-key")
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+			require.Equal(t, len(tc.locations)+1, calls)
 		})
 	}
 }
