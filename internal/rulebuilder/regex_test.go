@@ -165,6 +165,83 @@ func TestSemiGenericRegex(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("python byte string literals", func(t *testing.T) {
+		for _, engine := range engines {
+			for _, isCaseInsensitive := range []bool{false, true} {
+				re := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[a-z]{3}`, isCaseInsensitive))
+				for _, tc := range []struct {
+					input string
+					want  string
+				}{
+					{`api_key=b"xxx"`, "xxx"},
+					{`api_key = b"xxx"`, "xxx"},
+					{`api_key = b'xxx'`, "xxx"},
+					{`api_key = B"xxx"`, "xxx"},
+					{`api_key = B'xxx'`, "xxx"},
+					{`api_key = b"""xxx"""`, "xxx"},
+					{`api_key = b'''xxx'''`, "xxx"},
+					{`api_key = rb"xxx"`, "xxx"},
+					{`api_key = rb'xxx'`, "xxx"},
+					{`api_key = br"xxx"`, "xxx"},
+					{`api_key = br'xxx'`, "xxx"},
+					{`api_key = RB"xxx"`, "xxx"},
+					{`api_key = Rb'xxx'`, "xxx"},
+					{`api_key = rB"xxx"`, "xxx"},
+					{`api_key = BR"xxx"`, "xxx"},
+					{`api_key = Br'xxx'`, "xxx"},
+					{`api_key = bR"xxx"`, "xxx"},
+					{`api_key = rb"""xxx"""`, "xxx"},
+					{`api_key = br'''xxx'''`, "xxx"},
+					{`api_key = b"bxx"`, "bxx"},
+					{`api_key = b"brx"`, "brx"},
+					{`api_key = bxx`, "bxx"},
+					{`api_key = brx`, "brx"},
+					{`api_key = rbx`, "rbx"},
+				} {
+					got := re.FindStringSubmatch(tc.input)
+					if len(got) != 2 || got[1] != tc.want {
+						t.Errorf("%s caseInsensitive=%v input=%q: got %q, want %q", engine.Version(), isCaseInsensitive, tc.input, got, tc.want)
+					}
+				}
+				for _, invalid := range []string{
+					`api_key = b "xxx"`,
+					`api_key = rb "xxx"`,
+					"api_key = b`xxx`",
+					`api_key = bb"xxx"`,
+					`api_key = rbrb"xxx"`,
+					`api_key = "b"xxx"`,
+					`api_key = 'b'xxx'`,
+					`api_key = b""xxx`,
+					`api_key = b''xxx`,
+					`api_key = bxxx`,
+					`api_key = brxxx`,
+					`api_key = rbxxx`,
+				} {
+					if got := re.FindStringSubmatch(invalid); got != nil {
+						t.Errorf("%s caseInsensitive=%v input=%q: unexpected match %q", engine.Version(), isCaseInsensitive, invalid, got)
+					}
+				}
+
+				digitRe := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[0-9]{3}`, isCaseInsensitive))
+				for _, invalid := range []string{`api_key = rbr"123"`, `api_key = brb"123"`, `api_key = rr"123"`, `api_key = r"123"`} {
+					if got := digitRe.FindStringSubmatch(invalid); got != nil {
+						t.Errorf("%s digit pattern caseInsensitive=%v input=%q: unexpected match %q", engine.Version(), isCaseInsensitive, invalid, got)
+					}
+				}
+
+				// Even when the value pattern can match 1-2 character prefixes,
+				// byte string syntax must capture the quoted secret instead of "b" or "rb".
+				shortRe := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[a-z]{1,10}`, isCaseInsensitive))
+				for _, input := range []string{`api_key = b"secret"`, `api_key = rb"secret"`, `api_key = br'secret'`} {
+					got := shortRe.FindStringSubmatch(input)
+					if len(got) != 2 || got[1] != "secret" {
+						t.Errorf("%s short pattern caseInsensitive=%v input=%q: got %q, want %q", engine.Version(), isCaseInsensitive, input, got, "secret")
+					}
+				}
+			}
+		}
+	})
 }
 
 // TestProviderAssignment checks which scopes attribute a credential field to
@@ -209,36 +286,50 @@ func TestProviderAssignment(t *testing.T) {
 		// A scope descends into object literals and into calls left open at
 		// the end of a line, which keeps the regex small. The field may then
 		// belong to another client.
-		"foreign factory assigned": `const acme = OtherClient({ apiKey: "{s}" });`,
-		"foreign call left open":   "AcmeClient(\n  other=OtherClient(\n    api_key=\"{s}\",\n  ),\n)",
-		"hcl nested block":         "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
-		"json record":              `{"name": "ACME_API_KEY", "value": "{s}"}`,
-		"yaml record":              "- name: ACME_API_KEY\n  value: \"{s}\"",
-		"xml record":               `<add key="Acme:ApiKey" value="{s}" />`,
+		"foreign factory assigned":      `const acme = OtherClient({ apiKey: "{s}" });`,
+		"foreign call left open":        "AcmeClient(\n  other=OtherClient(\n    api_key=\"{s}\",\n  ),\n)",
+		"hcl nested block":              "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
+		"json record":                   `{"name": "ACME_API_KEY", "value": "{s}"}`,
+		"yaml record":                   "- name: ACME_API_KEY\n  value: \"{s}\"",
+		"xml record":                    `<add key="Acme:ApiKey" value="{s}" />`,
+		"direct python bytes":           `ACME_API_KEY = b"{s}"`,
+		"direct python raw bytes":       `ACME_API_KEY = rb'{s}'`,
+		"call python bytes":             `AcmeClient(api_key=b"{s}")`,
+		"call python raw bytes rb":      `AcmeClient(api_key=rb"{s}")`,
+		"call python raw bytes br":      `AcmeClient(api_key=br'{s}')`,
+		"call python triple bytes":      `AcmeClient(api_key=B"""{s}""")`,
+		"call python bytes multiline":   "acme.transcribe(api_key=\n  b\"{s}\")",
+		"call python bytes after bytes": `AcmeClient(note=b"unbalanced ) inside", api_key=b"{s}")`,
+		"python dict record bytes":      `{"name": "ACME_API_KEY", "value": b"{s}"}`,
+		"python dict record raw bytes":  `{"name": "ACME_API_KEY", "value": rb'{s}'}`,
 	}
 	invalid := map[string]string{
-		"other caller":              `OtherClient(api_key="{s}")`,
-		"foreign nested call":       `AcmeClient(other=OtherClient(api_key="{s}"))`,
-		"commented opener":          "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
-		"field of another object":   `AcmeClient(other.api_key="{s}")`,
-		"comparison block":          "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
-		"description record":        `{"description": "acme", "value": "{s}"}`,
-		"yaml dedent":               "  acme:\n    model: nova\nother: true\n  api_key: {s}",
-		"provider inside a name":    `MockAcmeClient(api_key="{s}")`,
-		"underscore field prefix":   `AcmeClient(other_api_key="{s}")`,
-		"hyphen field prefix":       `AcmeClient(other-api-key="{s}")`,
-		"field suffix":              `AcmeClient(api_key_id="{s}")`,
-		"comparison":                `AcmeClient(api_key == "{s}")`,
-		"closed call":               `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
-		"yaml foreign child":        "acme:\n  other_service:\n    api_key: {s}",
-		"yaml sibling":              "acme:\n  model: nova\nother:\n  api_key: {s}",
-		"toml next table":           "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
-		"toml foreign subtable":     "[acme.other_service]\napi_key = \"{s}\"",
-		"provider as a value":       `{"model": "acme", "api_key": "{s}"}`,
-		"bare value in a scope":     `{"acme": {"value": "{s}", "name": "model"}}`,
-		"field beyond the lines":    "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines) + "  api_key=\"{s}\")",
-		"sibling object":            `{"acme": {"model": "x"}, "other": {"api_key": "{s}"}}`,
-		"value with a longer token": `AcmeClient(api_key="{s}extra")`,
+		"other caller":                  `OtherClient(api_key="{s}")`,
+		"foreign nested call":           `AcmeClient(other=OtherClient(api_key="{s}"))`,
+		"commented opener":              "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
+		"field of another object":       `AcmeClient(other.api_key="{s}")`,
+		"comparison block":              "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
+		"description record":            `{"description": "acme", "value": "{s}"}`,
+		"yaml dedent":                   "  acme:\n    model: nova\nother: true\n  api_key: {s}",
+		"provider inside a name":        `MockAcmeClient(api_key="{s}")`,
+		"underscore field prefix":       `AcmeClient(other_api_key="{s}")`,
+		"hyphen field prefix":           `AcmeClient(other-api-key="{s}")`,
+		"field suffix":                  `AcmeClient(api_key_id="{s}")`,
+		"comparison":                    `AcmeClient(api_key == "{s}")`,
+		"closed call":                   `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
+		"yaml foreign child":            "acme:\n  other_service:\n    api_key: {s}",
+		"yaml sibling":                  "acme:\n  model: nova\nother:\n  api_key: {s}",
+		"toml next table":               "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
+		"toml foreign subtable":         "[acme.other_service]\napi_key = \"{s}\"",
+		"provider as a value":           `{"model": "acme", "api_key": "{s}"}`,
+		"bare value in a scope":         `{"acme": {"value": "{s}", "name": "model"}}`,
+		"field beyond the lines":        "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines) + "  api_key=\"{s}\")",
+		"sibling object":                `{"acme": {"model": "x"}, "other": {"api_key": "{s}"}}`,
+		"value with a longer token":     `AcmeClient(api_key="{s}extra")`,
+		"call unquoted b prefix":        `AcmeClient(api_key=b{s})`,
+		"call space after bytes prefix": `AcmeClient(api_key=b "{s}")`,
+		"call backtick after bytes":     "AcmeClient(api_key=b`{s}`)",
+		"call empty bytes before value": `AcmeClient(api_key=b""{s})`,
 	}
 	for _, engine := range engines {
 		t.Run(engine.Version(), func(t *testing.T) {

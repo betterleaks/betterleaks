@@ -260,7 +260,7 @@ func githubOAuthContextFilter(genericField string) string {
 func githubLegacyOAuthAssignment(fields, value string) string {
 	value = `(` + value + `)`
 	return `(?im)(?:^|[^\w.\-\r\n])(?:` + fields + `)["'\x60]?[ \t]*` + githubOAuthAssignmentOp + `[ \t]*` +
-		`(?:"` + value + `"|'` + value + `'|\x60` + value + `\x60|` + value + `(?:[\s,;)}\]]|$))`
+		`(?:` + rulebuilder.PythonBytesPrefix + `?(?:"{3}` + value + `"{3}|'{3}` + value + `'{3}|"` + value + `"|'` + value + `')|\x60` + value + `\x60|` + value + `(?:[\s,;)}\]]|$))`
 }
 
 var _ = rulebuilder.Add(config.Rule{
@@ -322,6 +322,8 @@ func githubLegacyOAuthTests() []config.RuleTest {
 		pair("generic fields before GitHub OAuth URL", "client_secret = "+secret+"\nclient_id = "+id+"\nurl = https://github.com/login/oauth/authorize", id),
 		pair("Makefile conditional assignment", "GITHUB_CLIENT_ID = "+id+"\nGITHUB_CLIENT_SECRET ?= "+secret, id),
 		pair("Makefile generic fields with provider context", "# GitHub\nclient_id ::= "+id+"\nclient_secret ?= "+secret, id),
+		pair("Python byte strings", `GITHUB_CLIENT_ID = b"`+id+"\"\nGITHUB_CLIENT_SECRET = rb'"+secret+"'", id),
+		pair("Python triple-quoted byte strings", `GITHUB_CLIENT_ID = b"""`+id+"\"\"\"\nGITHUB_CLIENT_SECRET = rb'''"+secret+"'''", id),
 	}
 	for _, example := range []struct{ name, input string }{
 		{"id alone", idLine},

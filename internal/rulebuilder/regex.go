@@ -154,8 +154,14 @@ const (
 
 	// boundaries for the secret
 	secretPrefixUnique = `\b(`
-	secretPadding      = `[\x60'"\s=]{0,5}`
-	secretPrefix       = secretPadding + `(`
+	// PythonBytesPrefix matches Python (and Rust) byte string literal prefixes
+	// (b, rb, br in any case). PythonBytesQuote requires an opening quote so
+	// unquoted secrets starting with "b" or "br" are never truncated, and uses
+	// {3} instead of triple single quotes so generated TOML literal strings stay valid.
+	PythonBytesPrefix = `(?i:r?b|br)`
+	PythonBytesQuote  = PythonBytesPrefix + `(?:"{3}|'{3}|["'])`
+	SecretPadding     = `(?:[\s=]{0,5}` + PythonBytesQuote + `|[\x60'"\s=]{0,5})`
+	secretPrefix      = SecretPadding + `(`
 
 	// A secret ends at a quote, whitespace, a closer, an escaped newline, or
 	// the end of the text.

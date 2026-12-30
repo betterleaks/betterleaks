@@ -36,6 +36,7 @@ var OAuthConventions = map[string]string{
 	"jvm flags":           "java -D{p}.client.id={id} -D{p}.client.secret={secret} -jar app.jar",
 	"cli flags":           "--{p}-client-id={id} --{p}-client-secret={secret}",
 	"python sdk":          "{p}client(client_id=\"{id}\", client_secret=\"{secret}\")",
+	"python bytes":        "{p}client(client_id=b\"{id}\", client_secret=rb'{secret}')",
 	"js sdk":              "new {p}({ clientid: '{id}', clientsecret: '{secret}' })",
 	"go struct":           "{p}.config{clientid: \"{id}\", clientsecret: \"{secret}\"}",
 	"ruby block":          "{p}.configure { |config| config.client_id = \"{id}\"; config.client_secret = \"{secret}\" }",

@@ -21,7 +21,7 @@ const (
 
 	// fieldOperator follows a field name, up to the value, which may start
 	// on the next line.
-	fieldOperator = `["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?["'\x60]?`
+	fieldOperator = `["'\x60]?[ \t]*(?:=>|[:=])[ \t]*(?:\r?\n[ \t]*)?(?:` + PythonBytesQuote + `|["'\x60])?`
 
 	// scopeText is a line of a bracketed scope: any characters but closing
 	// brackets, plus strings and flat groups, which may contain them. A flat
@@ -184,7 +184,7 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 	scoped := `(?:(?:` + bracket + `|` + table + `)` + body + owner + `|` + yaml + `)` + fieldAssignment
 	// A value labeled for the provider: {"name": "DEEPGRAM_API_KEY", "value": ...}
 	// or <add key="Deepgram:ApiKey" value="..."/>.
-	record := recordKey + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*["']?`
+	record := recordKey + recordLabel + `["']?` + recordGap + `["']?value["']?[ \t]*(?:=>|[:=])[ \t]*(?:` + PythonBytesQuote + `|["'])?`
 	if o := opts.oauth; o != nil && o.bare {
 		// client_id = "..." with no provider name.
 		record += `|` + oauthBareFieldStart + `["'\x60]?(?:` + bareField + `)` + fieldOperator
@@ -194,7 +194,7 @@ func providerAssignmentRegex(names []string, opts providerAssignmentOptions, sec
 	if insensitive {
 		sb.WriteString(caseInsensitive)
 	}
-	sb.WriteString(`(?:` + identifierCaseInsensitivePrefix + direct + assignmentQuotes + identifierCaseInsensitiveSuffix + operator + secretPadding)
+	sb.WriteString(`(?:` + identifierCaseInsensitivePrefix + direct + assignmentQuotes + identifierCaseInsensitiveSuffix + operator + SecretPadding)
 	sb.WriteString(`|(?i:` + scoped + `|` + record + `))(`)
 	sb.WriteString(secretRegex)
 	sb.WriteString(secretSuffix)
