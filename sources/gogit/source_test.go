@@ -60,8 +60,11 @@ func initRepoFormat(t *testing.T, objectFormat string) string {
 		args = append(args, "--object-format="+objectFormat)
 	}
 	gitFixture(t, repo, args...)
-	gitFixture(t, repo, "config", "user.name", "Coverage")
-	gitFixture(t, repo, "config", "user.email", "coverage@example.test")
+	// Append directly: two git config processes per repository add up on Windows.
+	config, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = config.WriteString("[user]\n\tname = Coverage\n\temail = coverage@example.test\n")
+	require.NoError(t, errors.Join(err, config.Close()))
 	return repo
 }
 
