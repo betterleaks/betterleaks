@@ -111,7 +111,7 @@ func TestScanFlagsAreCommandLocal(t *testing.T) {
 func TestRemovedProviderFlagsAreRejected(t *testing.T) {
 	for _, flag := range []string{
 		"--offline", "--offline=false", "--no-analysis", "--no-analysis=false",
-		"--validation", "--analysis", "--validation-extract-empty", "--no-validation",
+		"--analysis", "--validation-extract-empty", "--no-validation",
 		"--validation-workers=4", "--validation-debug", "--validation-timeout=2s",
 		"--validation-max-requests=5", "--validation-rps=1", "--validation-rps-rule=github-pat=1",
 		"--validation-env-vars=GITHUB_BASE_URL",
@@ -137,7 +137,9 @@ func TestRootHelpKeepsScanFlagsCommandLocal(t *testing.T) {
 
 	require.Contains(t, output.String(), "Scanning Options:")
 	require.Contains(t, output.String(), "Exit codes: 0 = clean/ok, 1 = findings (or --exit-code), 2 = error/incomplete.")
-	require.Contains(t, output.String(), "-v, --validate")
+	require.Contains(t, output.String(), "--validate ")
+	require.Contains(t, output.String(), "(alias: --validation)")
+	require.NotContains(t, output.String(), "-v, ")
 	require.Contains(t, output.String(), "-a, --analyze")
 	require.Contains(t, output.String(), "-V, --version")
 	require.Contains(t, output.String(), "BETTERLEAKS_IGNORE_FILE")
@@ -248,16 +250,14 @@ analyze = '''
 		{name: "detection only by default"},
 		{name: "provider options do not enable stages", flags: []string{"--provider-debug", "--provider-workers=2", "--provider-rps=10"}},
 		{name: "validate", flags: []string{"--validate"}, wantValidation: true},
-		{name: "short validate", flags: []string{"-v"}, wantValidation: true},
+		{name: "validation alias", flags: []string{"--validation"}, wantValidation: true},
 		{name: "analyze implies validation", flags: []string{"--analyze"}, wantValidation: true, wantAnalysis: true},
 		{name: "short analyze", flags: []string{"-a"}, wantValidation: true, wantAnalysis: true},
 		{name: "both long flags", flags: []string{"--analyze", "--validate"}, wantValidation: true, wantAnalysis: true},
-		{name: "bundled av", flags: []string{"-av"}, wantValidation: true, wantAnalysis: true},
-		{name: "bundled va", flags: []string{"-va"}, wantValidation: true, wantAnalysis: true},
 		{name: "analysis with status filter", flags: []string{"-a", "--status=valid"}, wantValidation: true, wantAnalysis: true},
 		{name: "analysis still implies validation", flags: []string{"--analyze", "--validate=false"}, wantValidation: true, wantAnalysis: true},
-		{name: "analysis disabled", flags: []string{"-av", "--analyze=false"}, wantValidation: true},
-		{name: "validation disabled", flags: []string{"-v", "--validate=false"}},
+		{name: "analysis disabled", flags: []string{"-a", "--validate", "--analyze=false"}, wantValidation: true},
+		{name: "validation disabled", flags: []string{"--validate", "--validation=false"}},
 		{name: "validation from environment", validationEnv: "true", wantValidation: true},
 		{name: "analysis from environment implies validation", analysisEnv: "true", wantValidation: true, wantAnalysis: true},
 		{name: "both from environment", validationEnv: "true", analysisEnv: "true", wantValidation: true, wantAnalysis: true},
@@ -266,7 +266,7 @@ analyze = '''
 		{name: "flag disables environment analysis", analysisEnv: "true", flags: []string{"--analyze=false"}},
 		{name: "validation only override", validationEnv: "true", analysisEnv: "true", flags: []string{"--analyze=false"}, wantValidation: true},
 		{name: "detection only override", validationEnv: "true", analysisEnv: "true", flags: []string{"--analyze=false", "--validate=false"}},
-		{name: "validate flag overrides false environment", validationEnv: "false", flags: []string{"-v"}, wantValidation: true},
+		{name: "validate flag overrides false environment", validationEnv: "false", flags: []string{"--validate"}, wantValidation: true},
 		{name: "analyze flag overrides false environment", analysisEnv: "false", flags: []string{"-a"}, wantValidation: true, wantAnalysis: true},
 		{name: "environment analysis still implies validation", analysisEnv: "true", flags: []string{"--validate=false"}, wantValidation: true, wantAnalysis: true},
 		{name: "environment validation with status filter", validationEnv: "true", flags: []string{"--status=valid"}, wantValidation: true},

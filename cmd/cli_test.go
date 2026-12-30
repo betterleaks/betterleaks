@@ -62,8 +62,8 @@ func TestAutoShorthand(t *testing.T) {
 		{name: "source limits", args: []string{".", "--max-target-megabytes=20", "--max-archive-depth=2"}},
 		{name: "flags after path", args: []string{".", "--analyze", "--follow-symlinks", "-j", "2"}},
 		{name: "flags before path", args: []string{"--analyze", "-j", "2", "."}},
-		{name: "bundled provider flags before path", args: []string{"-av", "."}},
-		{name: "bundled provider flags after path", args: []string{".", "-va"}},
+		{name: "provider flags before path", args: []string{"-a", "--validate", "."}},
+		{name: "provider flags after path", args: []string{".", "--validate", "-a"}},
 		{name: "global flag value matches command", args: []string{"--config", "git", "."}},
 		{name: "scan flag value matches command", args: []string{"--output", "git", "."}},
 		{name: "literal flag as path", args: []string{"--", "--analyze"}},
@@ -611,8 +611,8 @@ func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
 		{"boolean override", []string{"--no-banner", "fs", "--no-banner=false", "."}, []string{"fs", "--no-banner", "--no-banner=false", "."}},
 		{"repeated flags", []string{"-ir", "first", "fs", "--isolate-rule", "second", "."}, []string{"fs", "--isolate-rule", "first", "--isolate-rule", "second", "."}},
 		{"short flags", []string{"-sj2", "-oout.json", "fs", "."}, []string{"fs", "-sj2", "-oout.json", "."}},
-		{"bundled provider flags", []string{"-av", "fs", "."}, []string{"fs", "--analyze", "--validate", "."}},
-		{"reversed bundled provider flags", []string{"-va", "git", "."}, []string{"git", "--validate", "--analyze", "."}},
+		{"provider flags", []string{"-a", "--validate", "fs", "."}, []string{"fs", "--analyze", "--validate", "."}},
+		{"validation alias", []string{"--validation", "git", "."}, []string{"git", "--validate", "."}},
 		{"implicit redaction", []string{"--redact", "fs", "."}, []string{"fs", "--redact", "."}},
 		{"partial redaction", []string{"--redact=20", "fs", "."}, []string{"fs", "--redact=20", "."}},
 		{"command as output", []string{"--output", "git", "fs", "."}, []string{"fs", "--output", "git", "."}},
@@ -648,7 +648,7 @@ func TestLeadingFlagsAcrossCommands(t *testing.T) {
 		{"hf", "https://huggingface.co/example/repo"}, {"s3", "s3://example"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
-			prefix := []string{"-av", "--no-banner", "--redact", "--output=out.json"}
+			prefix := []string{"-a", "--validate", "--no-banner", "--redact", "--output=out.json"}
 			actual, err := parseCLIForTest(t, append(prefix, args...)...)
 			require.NoError(t, err)
 			local := append([]string{args[0]}, prefix...)
@@ -676,6 +676,13 @@ func TestLeadingFlagsRejectInvalidScopeAndValues(t *testing.T) {
 		{[]string{"git", "--unstaged", "--include=commit-messages"}, "unknown flag"},
 		{[]string{"--rule", "token", "fs", "."}, "unknown flag --rule"},
 		{[]string{"--bad-opt", "fs", "."}, "unknown flag --bad-opt"},
+		{[]string{"-v", "."}, removedShortVMessage},
+		{[]string{"-v", "fs", "."}, removedShortVMessage},
+		{[]string{"git", ".", "-v"}, removedShortVMessage},
+		{[]string{"fs", "-av", "."}, removedShortVMessage},
+		{[]string{"-va", "stdin"}, removedShortVMessage},
+		{[]string{"validate", "-v"}, "unknown flag -v"},
+		{[]string{"config", "show", "ids", "-v"}, "unknown flag -v"},
 		{[]string{"--max-target-megabytes=1", "git", "."}, "unknown flag --max-target-megabytes"},
 		{[]string{"s3", "s3://example", "--max-target-megabytes=1"}, "unknown flag --max-target-megabytes"},
 		{[]string{"stdin", "--max-target-megabytes=1"}, "unknown flag --max-target-megabytes"},

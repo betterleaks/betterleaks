@@ -6,8 +6,14 @@ Earlier v1 releases may require additional changes. See the
 [configuration reference](config.md) for rule and expression details.
 
 **Remove `-v` from scripts and CI jobs before your first v2 scan.** In v1 it
-enabled verbose output. In v2 it enables live validation, which can send
-detected credentials to providers. Findings now print by default.
+enabled verbose output. In v2.0.x it enables live validation, which can send
+detected credentials to providers. Since v2.1.0 it is rejected.
+
+**Findings, including secret values, now print by default.** A v1 CI job that
+logged only a summary will log secrets after the upgrade unless you change the
+command. Pass `--silent --output report.json` to log only the count and write
+full findings to a file, or `--redact` to mask secrets in both the log and any
+report.
 
 - **[Select custom configs and ignore files explicitly](#configuration-changes).** Pass `--config` and
   `--ignore-file` with paths to trusted files.
@@ -75,7 +81,7 @@ In v2, choose a mode for each scan.
 | Scan mode | Behavior |
 | :--- | :--- |
 | Default | Detect and filter locally without credential validation or analysis. |
-| `-v`, `--validate` | Validate supported credentials. |
+| `--validate` | Validate supported credentials. |
 | `-a`, `--analyze` | Validate, then analyze valid credentials when the rule supports it. |
 
 Analysis implies validation. `BETTERLEAKS_VALIDATE=true` and
@@ -101,7 +107,7 @@ expression.
 | `detect --pipe` | `stdin` |
 | `protect --source PATH`, `git --pre-commit PATH` | Pipe `git diff` into `betterleaks stdin --git-diff` |
 | `protect --staged --source PATH`, `git --staged PATH` | Pipe `git diff --cached` into `betterleaks stdin --git-diff` |
-| `--validation` | `--validate` / `-v`. Use `--analyze` / `-a` to also analyze identity and permissions. |
+| `--validation` | `--validate` (`--validation` also works since v2.1.0). Use `--analyze` / `-a` to also analyze identity and permissions. |
 | `--validation-status` | `--status` |
 | `--validation-workers`, `--validation-timeout`, `--validation-debug` | `--provider-workers`, `--provider-timeout`, `--provider-debug` |
 | `--validation-max-requests`, `--validation-rps`, `--validation-rps-rule`, `--validation-env-vars` | Corresponding `--provider-*` flags. |
@@ -114,7 +120,7 @@ expression.
 | `--report-path` / `-r` | `--output` / `-o` on scans. Direct credential commands write to stdout. |
 | `--report-format=json` | `--output report.json`, or `--output -` for stdout. |
 | `--report-format=jsonl` on `validate` | `--jsonl` |
-| `--verbose` / `-v` | Remove this flag. `-v` now enables validation. Use `-V` / `--version` for the version. |
+| `--verbose` / `-v` | Remove this flag. `-v` enables validation in v2.0.x and is rejected since v2.1.0. Use `-V` / `--version` for the version. |
 | `validate --rule-id ID` | `validate --rule ID` |
 | `validate --list` | `config show ids --validation` |
 
