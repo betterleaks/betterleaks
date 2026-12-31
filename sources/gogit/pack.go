@@ -113,15 +113,6 @@ func (s *objectStorage) openPacks() error {
 }
 
 func (s *objectStorage) openPack(store objectStore, path string, id gitobj.Hash, idxNum int, usePool bool, mappedSmallBytes int64) (*objectPack, int64, error) {
-	idxFile, err := store.openPack(path+".idx", usePool, true)
-	if err != nil {
-		return nil, 0, err
-	}
-	index, err := gitobj.OpenIndex(s.ctx, idxFile, id)
-	if err != nil {
-		idxFile.Close()
-		return nil, 0, err
-	}
 	mmapPack := false
 	if info, err := store.root.Stat(path + ".pack"); err == nil && info.Mode().IsRegular() {
 		sz := info.Size()
@@ -129,16 +120,18 @@ func (s *objectStorage) openPack(store objectStore, path string, id gitobj.Hash,
 	}
 	f, err := store.openPack(path+".pack", usePool, mmapPack)
 	if err != nil {
-		index.Close()
 		return nil, 0, err
 	}
+	var index *gitobj.Index
 	fail := func(err error) (*objectPack, int64, error) {
 		f.Close()
-		index.Close()
+		if index != nil {
+			index.Close()
+		}
 		return nil, 0, err
 	}
 	end := f.Size()
-	p := &objectPack{idx: idxNum, index: index, file: f, data: nil, end: end - int64(id.Size()), hashSize: id.Size()}
+	p := &objectPack{idx: idxNum, file: f, data: nil, end: end - int64(id.Size()), hashSize: id.Size()}
 	var mapped int64
 	if bf, isMapped := f.(interface{ Bytes() []byte }); isMapped && int64(len(bf.Bytes())) == end {
 		p.data, mapped = bf.Bytes(), end
@@ -154,14 +147,28 @@ func (s *objectStorage) openPack(store objectStore, path string, id gitobj.Hash,
 	if ver := binary.BigEndian.Uint32(header[4:8]); string(header[:4]) != "PACK" || (ver != 2 && ver != 3) {
 		return fail(errors.New("invalid git pack header"))
 	}
-	if int64(binary.BigEndian.Uint32(header[8:])) != index.Count() {
-		return fail(errors.New("git pack/index object count mismatch"))
-	}
 	if _, err := f.ReadAt(footer[:id.Size()], p.end); err != nil {
 		return fail(err)
 	}
-	if id.Compare(footer[:id.Size()]) != 0 {
-		return fail(errors.New("git pack/index checksum mismatch"))
+	// Validate the index against the packfile's embedded trailer checksum rather
+	// than the filename hash: JGit names packfiles using the hash of sorted object
+	// IDs, which legitimately differs from the pack trailer checksum.
+	var packChecksum gitobj.Hash
+	packChecksum.ResetBySize(id.Size())
+	_, _ = packChecksum.Write(footer[:id.Size()])
+
+	idxFile, err := store.openPack(path+".idx", usePool, true)
+	if err != nil {
+		return fail(err)
+	}
+	index, err = gitobj.OpenIndex(s.ctx, idxFile, packChecksum)
+	if err != nil {
+		idxFile.Close()
+		return fail(err)
+	}
+	p.index = index
+	if int64(binary.BigEndian.Uint32(header[8:])) != index.Count() {
+		return fail(errors.New("git pack/index object count mismatch"))
 	}
 	return p, mapped, nil
 }
