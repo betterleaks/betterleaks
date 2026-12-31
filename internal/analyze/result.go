@@ -3,6 +3,7 @@ package analyze
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/report"
@@ -117,14 +118,7 @@ func parseIdentity(value any) (*report.AnalysisIdentity, error) {
 		{key: "name", destination: &identity.Name},
 		{key: "email", destination: &identity.Email},
 	} {
-		key, destination := field.key, field.destination
-		if rawValue, exists := raw[key]; exists && rawValue != nil {
-			text, ok := rawValue.(string)
-			if !ok {
-				return nil, fmt.Errorf("analysis identity %s must be a string", key)
-			}
-			*destination = strings.TrimSpace(text)
-		}
+		*field.destination = identityText(raw[field.key])
 	}
 	if rawAccount, exists := raw["account"]; exists && rawAccount != nil {
 		account, err := parseAccount(rawAccount)
@@ -138,6 +132,25 @@ func parseIdentity(value any) (*report.AnalysisIdentity, error) {
 		return nil, nil
 	}
 	return &identity, nil
+}
+
+// identityText returns an identity field's value as text. The values usually come
+// straight from a provider's response, so a field of an unexpected type is left
+// out rather than losing the rest of the owner. Many providers use numbers as
+// IDs. JSON numbers are floats, which must not be written as 1.140645e+06.
+func identityText(value any) string {
+	switch value := value.(type) {
+	case string:
+		return strings.TrimSpace(value)
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(value)
+	case int64:
+		return strconv.FormatInt(value, 10)
+	default:
+		return ""
+	}
 }
 
 func parseAccount(value any) (*report.AnalysisAccount, error) {
@@ -157,14 +170,7 @@ func parseAccount(value any) (*report.AnalysisAccount, error) {
 		{key: "id", destination: &account.ID},
 		{key: "name", destination: &account.Name},
 	} {
-		key, destination := field.key, field.destination
-		if rawValue, exists := raw[key]; exists && rawValue != nil {
-			text, ok := rawValue.(string)
-			if !ok {
-				return nil, fmt.Errorf("analysis identity account %s must be a string", key)
-			}
-			*destination = strings.TrimSpace(text)
-		}
+		*field.destination = identityText(raw[field.key])
 	}
 	if rawDomains, exists := raw["domains"]; exists && rawDomains != nil {
 		domains, err := stringSlice(rawDomains, "analysis identity account domains")

@@ -3,11 +3,8 @@ package gitfs
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"sync"
-
-	"github.com/go-git/go-billy/v5"
 )
 
 // FilePool bounds open descriptors for unmapped, immutable pack/index files.
@@ -31,27 +28,28 @@ func NewFilePool(ctx context.Context, limit int) *FilePool {
 	return p
 }
 
-func (p *FilePool) open(fs *FS, name string) (billy.File, error) {
+// OpenRoot opens name under a persistent os.Root through the descriptor pool.
+// Callers must close the returned file before closing root.
+func (p *FilePool) OpenRoot(root *os.Root, name string, mmap bool) (ReadOnlyFile, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.makeRoom(); err != nil {
 		return nil, err
 	}
-	f, err := fs.open(name)
+	f, err := OpenFile(root, name, mmap)
 	if err != nil {
 		return nil, err
 	}
 	if f.reader != nil {
 		return f, nil // Mapped reads never acquire the pool lock.
 	}
-	result := &pooledFile{pool: p, base: fs.base, name: name, display: f.Name(), info: f.info, file: f.File} //nolint:exhaustruct // Cursor, readers and lifecycle start empty.
+	result := &pooledFile{pool: p, root: root, name: name, info: f.info, file: f.File} //nolint:exhaustruct // Readers and lifecycle start empty.
 	p.files[result] = struct{}{}
 	p.touch(result)
 	return result, nil
 }
 
-// makeRoom runs with mu held. Opening is serialized to include temporary root
-// descriptors in the bound: at most limit files plus one os.Root are open.
+// makeRoom runs with mu held.
 func (p *FilePool) makeRoom() error {
 	var stop func() bool
 	defer func() {
@@ -94,16 +92,14 @@ func (p *FilePool) touch(f *pooledFile) {
 	f.used = p.clock
 }
 
-// pooledFile keeps its logical cursor across evictions. As with File, ReadAt
-// supports concurrent callers, Read/Seek share a cursor, and Close follows all
-// readers. All handle and lifecycle fields are protected by pool.mu.
+// pooledFile reopens its descriptor under root on demand while validating that
+// the underlying immutable file has not changed. All handle and lifecycle
+// fields are protected by pool.mu.
 type pooledFile struct {
 	pool    *FilePool
-	base    string
+	root    *os.Root
 	name    string
-	display string
 	info    os.FileInfo
-	offset  int64
 	file    *os.File
 	readers int
 	used    uint64
@@ -125,10 +121,8 @@ func (f *pooledFile) acquire() (*os.File, error) {
 		if err := p.makeRoom(); err != nil {
 			return nil, err
 		}
-		// makeRoom can release the lock while waiting. Another reader may have
-		// reopened this file in the meantime.
 		if f.file == nil {
-			file, info, err := openRegular(f.base, f.name)
+			file, info, err := OpenRegular(f.root, f.name)
 			if err != nil {
 				return nil, err
 			}
@@ -155,8 +149,7 @@ func (f *pooledFile) release() {
 	p.mu.Unlock()
 }
 
-func (f *pooledFile) Name() string               { return f.display }
-func (f *pooledFile) Stat() (os.FileInfo, error) { return f.info, nil }
+func (f *pooledFile) Size() int64 { return f.info.Size() }
 func (f *pooledFile) ReadAt(b []byte, off int64) (int, error) {
 	file, err := f.acquire()
 	if err != nil {
@@ -164,33 +157,6 @@ func (f *pooledFile) ReadAt(b []byte, off int64) (int, error) {
 	}
 	defer f.release()
 	return file.ReadAt(b, off)
-}
-func (f *pooledFile) Read(b []byte) (int, error) {
-	n, err := f.ReadAt(b, f.offset)
-	f.offset += int64(n)
-	return n, err
-}
-func (f *pooledFile) Seek(off int64, whence int) (int64, error) {
-	f.pool.mu.Lock()
-	defer f.pool.mu.Unlock()
-	if f.closed {
-		return 0, os.ErrClosed
-	}
-	var base int64
-	switch whence {
-	case io.SeekStart:
-	case io.SeekCurrent:
-		base = f.offset
-	case io.SeekEnd:
-		base = f.info.Size()
-	default:
-		return 0, os.ErrInvalid
-	}
-	if off < -base || off > int64(^uint64(0)>>1)-base {
-		return 0, os.ErrInvalid
-	}
-	f.offset = base + off
-	return f.offset, nil
 }
 func (f *pooledFile) Close() error {
 	p := f.pool
@@ -207,9 +173,5 @@ func (f *pooledFile) Close() error {
 	}
 	return f.err
 }
-func (*pooledFile) Write([]byte) (int, error) { return 0, os.ErrPermission }
-func (*pooledFile) Truncate(int64) error      { return os.ErrPermission }
-func (*pooledFile) Lock() error               { return os.ErrPermission }
-func (*pooledFile) Unlock() error             { return os.ErrPermission }
 
-var _ billy.File = (*pooledFile)(nil)
+var _ ReadOnlyFile = (*pooledFile)(nil)

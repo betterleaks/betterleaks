@@ -95,7 +95,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "artifactory-jfrog-url",
 	Confidence:  "high",
 	Description: "Detected a JFrog Artifactory host, used as a component of Artifactory token validation.",
-	Regex:       `(?i)(?:^|[^a-z0-9-])([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.jfrog\.io)(?:$|[^a-z0-9-])`,
+	Regex:       rulebuilder.Subdomain("jfrog.io"),
 	Keywords:    []string{"jfrog.io"},
 	SkipReport:  true,
 	FilterExpr:  `entropy(finding["secret"]) < 2.5`,

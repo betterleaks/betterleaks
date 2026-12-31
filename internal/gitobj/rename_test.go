@@ -25,7 +25,10 @@ type v5Object struct {
 	id plumbing.Hash
 }
 
-func (o v5Object) Hash() plumbing.Hash { return o.id }
+func (o v5Object) Hash() plumbing.Hash           { return o.id }
+func (v5Object) SetType(plumbing.ObjectType)     {}
+func (v5Object) SetSize(int64)                   {}
+func (v5Object) Writer() (io.WriteCloser, error) { return nil, errors.New("read-only") }
 
 type testObjectStore map[Hash]EncodedObject
 
@@ -48,16 +51,13 @@ func newTextBlob(format ObjectFormat, raw string) *textBlobObject {
 	return &textBlobObject{id: h.Sum(), kind: BlobObject, raw: raw}
 }
 
-func (o *textBlobObject) Hash() Hash              { return o.id }
-func (o *textBlobObject) Type() ObjectType        { return o.kind }
-func (o *textBlobObject) SetType(kind ObjectType) { o.kind = kind }
-func (o *textBlobObject) Size() int64             { return int64(len(o.raw)) }
-func (*textBlobObject) SetSize(int64)             {}
-func (o *textBlobObject) Text() string            { return o.raw }
+func (o *textBlobObject) Hash() Hash       { return o.id }
+func (o *textBlobObject) Type() ObjectType { return o.kind }
+func (o *textBlobObject) Size() int64      { return int64(len(o.raw)) }
+func (o *textBlobObject) Text() string     { return o.raw }
 func (o *textBlobObject) Reader() (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(o.raw)), nil
 }
-func (*textBlobObject) Writer() (io.WriteCloser, error) { return nil, errors.New("read-only") }
 
 type v5RenameStore struct {
 	*memory.Storage
@@ -541,6 +541,16 @@ func TestDetectRenamesDifferentialV5(t *testing.T) {
 				return Changes{
 					f.del("a.txt", filemode.Regular, line63CRLF),
 					f.add("b.txt", filemode.Regular, line63LF),
+				}
+			},
+		},
+		{
+			name: "crlf_63_byte_exact_score_100",
+			opts: &DiffTreeOptions{DetectRenames: true, RenameScore: 100},
+			build: func(f *fixtureBuilder) Changes {
+				return Changes{
+					f.del("dir/same.txt", filemode.Regular, strings.Repeat("a", 63)+"\r\n"+strings.Repeat("b", 63)+"\r\n"),
+					f.add("dir/same.txt", filemode.Regular, strings.Repeat("a", 63)+"\n"+strings.Repeat("b", 63)+"\n"),
 				}
 			},
 		},

@@ -5,50 +5,45 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "lark-app-id",
-	Confidence:  "high",
-	Description: "Lark application ID, used as a component of the Lark application-secret rule.",
-	Regex:       `\b(cli_[A-Za-z0-9]{16})`,
-	Keywords:    []string{"cli_"},
-	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "LARK_APP_ID=cli_AbCdEfGhIjKlMnOp", "cli_AbCdEfGhIjKlMnOp"),
-		rulebuilder.NoMatchComponent("false positive 1", "LARK_APP_ID=cli_short"),
-	},
-})
+const (
+	larkTestAppID     = "cli_AbCdEfGhIjKlMnOp"
+	larkTestAppSecret = "5fbbd6p84oe7ut4qrttebiwar77s63do"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "lark-app-secret",
-	Confidence:  "high",
-	Description: "Lark application secret.",
-	Regex:       rulebuilder.Assignment([]string{"lark", "larksuite"}, `(?i)[A-Za-z0-9]{32}`),
-	Keywords:    []string{"lark"},
-	Components: []config.Component{
-		{RuleID: "lark-app-id"},
-	},
-	ValidateExpr: `let r = http.post("https://open.larksuite.com/open-apis/auth/v3/tenant_access_token/internal", {
-    "Content-Type": "application/json",
-    "Accept": "application/json"
-  }, "{\"app_id\":" + toJSON((components["lark-app-id"]?.secret ?? "")) + ",\"app_secret\":" + toJSON(finding["secret"]) + "}");
-let code = r.json?.code ?? -1;
-r.status == 200 && code == 0 ? {
-    "result": "valid"
-  } : r.status == 200 && code in [10003, 10005, 10014, 10015] ? {
-    "result": "invalid",
-    "reason": (r.json?.msg ?? "Invalid application credentials")
-  } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
+// larkAppSecretValidateExpr requests a tenant access token for the app.
+// Lark returns code 10014 for several outcomes, so msg tells them apart. A
+// code of 0 issues a tenant access token, which is never returned.
+// Valid: 200, `{"code":0,"msg":"ok","tenant_access_token":"...","expire":7200}`
+//
+//	200, `{"code":10014,"msg":"app unauthorized"}`
+//
+// Invalid: 200, `{"code":10014,"msg":"app secret invalid"}`
+//
+//	200, `{"code":10014,"msg":"app id not exists"}`
+//	200, `{"code":10217,"msg":"app has been deleted"}`
+const larkAppSecretValidateExpr = `let r = http.post("https://open.larksuite.com/open-apis/auth/v3/tenant_access_token/internal", {
+  "Content-Type": "application/json",
+  "Accept": "application/json"
+}, toJSON({"app_id": client_id, "app_secret": client_secret}));
+let code = type(r.json) == "map" && r.json?.code != nil ? string(r.json.code) : "";
+let msg = type(r.json) == "map" ? string(r.json?.msg ?? "") : "";
+r.status == 200 && code == "0" ? {"result": "valid", "reason": "App ID and secret accepted"} :
+r.status == 200 && code == "10014" && msg == "app unauthorized" ? {"result": "valid", "reason": "App ID and secret accepted; the app isn't authorized"} :
+r.status == 200 && code == "10014" && msg == "app secret invalid" ? {"result": "invalid", "reason": "App secret rejected"} :
+r.status == 200 && code == "10014" && msg == "app id not exists" ? {"result": "invalid", "reason": "App ID not found"} :
+r.status == 200 && code == "10217" && msg == "app has been deleted" ? {"result": "invalid", "reason": "App deleted"} :
+validate.unknown(r)`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords:     []string{"lark", "larksuite"},
+	ClientID:     rulebuilder.OAuthValue{ID: "lark-app-id", Pattern: `cli_[A-Za-z0-9]{16}`, PrefixKeywords: []string{"cli_"}},
+	ClientSecret: rulebuilder.OAuthValue{ID: "lark-app-secret", Pattern: `[A-Za-z0-9]{32}`},
+	ValidateExpr: larkAppSecretValidateExpr,
 	Tests: []config.RuleTest{
-		{
-			Name:  "true positive 1",
-			Input: "LARK_APP_SECRET=5fbbd6p84oe7ut4qrttebiwar77s63do\nLARK_APP_ID=cli_AbCdEfGhIjKlMnOp",
-			Expect: []config.ExpectedFinding{
-				{Secret: "5fbbd6p84oe7ut4qrttebiwar77s63do", ComponentSets: []map[string]string{{"lark-app-id": "cli_AbCdEfGhIjKlMnOp"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "LARK_APP_SECRET=short"),
-		rulebuilder.NoMatch("false positive 2", "OTHER_APP_SECRET=AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
+		rulebuilder.Pair("env file", "LARK_APP_SECRET="+larkTestAppSecret+"\nLARK_APP_ID="+larkTestAppID, larkTestAppID, larkTestAppSecret),
+		rulebuilder.Match("secret alone", "LARK_APP_SECRET="+larkTestAppSecret, larkTestAppSecret),
+		rulebuilder.NoMatch("too short", "LARK_APP_SECRET=short"),
+		rulebuilder.NoMatch("no provider", "OTHER_APP_SECRET=AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
+		rulebuilder.NoMatchComponent("too short", "LARK_APP_ID=cli_short"),
 	},
-})
+}.Rules()...)

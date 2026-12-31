@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -79,35 +80,29 @@ func DecodeCommit(_ ObjectReader, o EncodedObject) (*Commit, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Commit{Hash: o.Hash()}
 	header, message, _ := strings.Cut(raw, "\n\n")
-	c.Message = message
-	state := 0
+	c, state := &Commit{Hash: o.Hash(), Message: message}, 0
 	for line := range strings.SplitSeq(header, "\n") {
 		key, value, _ := strings.Cut(line, " ")
 		if state == 0 {
 			if key != "tree" {
 				return nil, errors.New("malformed Git commit: tree header must be first")
 			}
-			c.TreeHash, err = parseID(value, c.Hash.Size())
-			if err != nil {
+			if c.TreeHash, err = parseID(value, c.Hash.Size()); err != nil {
 				return nil, err
 			}
 			state = 1
 			continue
 		}
-		if state == 1 {
-			if key == "parent" {
-				id, err := parseID(value, c.Hash.Size())
-				if err != nil {
-					return nil, err
-				}
-				c.ParentHashes = append(c.ParentHashes, id)
-				continue
+		if state == 1 && key == "parent" {
+			id, err := parseID(value, c.Hash.Size())
+			if err != nil {
+				return nil, err
 			}
-			state = 2
+			c.ParentHashes = append(c.ParentHashes, id)
+			continue
 		}
-		if state == 2 {
+		if state <= 2 {
 			state = 3
 			if key == "author" {
 				c.Author.Decode([]byte(value))
@@ -132,10 +127,8 @@ func DecodeTag(_ ObjectReader, o EncodedObject) (*Tag, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tag{Hash: o.Hash()}
 	header, message, _ := strings.Cut(raw, "\n\n")
-	t.Message = message
-	state := 0
+	t, state := &Tag{Hash: o.Hash(), Message: message}, 0
 	for line := range strings.SplitSeq(header, "\n") {
 		key, value, _ := strings.Cut(line, " ")
 		switch state {
@@ -148,7 +141,7 @@ func DecodeTag(_ ObjectReader, o EncodedObject) (*Tag, error) {
 			if key != "type" {
 				return nil, errors.New("malformed Git tag: type header must follow object")
 			}
-			t.TargetType, err = parseType(value)
+			t.TargetType, err = ParseObjectType(value)
 		case 2:
 			if key != "tag" {
 				return nil, errors.New("malformed Git tag: tag header must follow type")
@@ -182,22 +175,16 @@ func DecodeTag(_ ObjectReader, o EncodedObject) (*Tag, error) {
 	if last >= 0 {
 		t.Message = message[:last]
 	}
-
 	return t, nil
 }
 
-func parseType(s string) (ObjectType, error) {
-	switch s {
-	case "commit":
-		return CommitObject, nil
-	case "tree":
-		return TreeObject, nil
-	case "blob":
-		return BlobObject, nil
-	case "tag":
-		return TagObject, nil
+// ParseObjectType parses a canonical non-delta Git object type name.
+func ParseObjectType(s string) (ObjectType, error) {
+	typ, err := plumbing.ParseObjectType(s)
+	if err != nil || typ.IsDelta() || typ == AnyObject {
+		return AnyObject, fmt.Errorf("invalid Git object type %q", s)
 	}
-	return AnyObject, fmt.Errorf("invalid Git object type %q", s)
+	return typ, nil
 }
 
 // OpenTree returns the tree and its encoded entries. Entry names decoded from
@@ -266,7 +253,7 @@ func DecodeTree(store ObjectReader, o EncodedObject) (*Tree, error) {
 	return t, nil
 }
 
-func (t *Tree) Encode(o EncodedObject) error {
+func (t *Tree) Encode(o *MemoryObject) error {
 	o.SetType(TreeObject)
 	w, err := o.Writer()
 	if err != nil {

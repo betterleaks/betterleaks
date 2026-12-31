@@ -94,17 +94,16 @@ let r = http.get("https://api.acmecloud.example/tokens/self", {
   "Authorization": "Bearer " + finding["secret"]
 });
 r.status == 200 && type(r.json) == "map" && r.json?.active == true ? {
-  "result": "valid",
-  "analysis": {"owner": r.json?.owner ?? "", "scopes": r.json?.scopes ?? []}
+  "result": "valid"
 } : r.status == 401 && type(r.json) == "map" && r.json?.error == "invalid_token" ? {
   "result": "invalid"
 } : validate.unknown(r)
 '''
 
 analyze = '''
-let scopes = validation.analysis.scopes;
+let scopes = validation.json?.scopes ?? [];
 {
-  "identity": {"username": validation.analysis.owner},
+  "identity": {"username": validation.json?.owner},
   "capabilities": analysis.capabilities({
     "read": "read" in scopes,
     "write": "write" in scopes
@@ -115,8 +114,8 @@ let scopes = validation.analysis.scopes;
 
 An HTTP 200 alone is insufficient. Return `unknown` for ambiguous responses,
 including permission failures. The [analysis expression](config.md#validation-and-credential-analysis)
-reuses the owner and scopes from `validation.analysis` without a second
-request. Map only grants the provider confirms. Keep secrets out of metadata
+reads the owner and scopes from the same response, `validation.json`, without a
+second request. Map only grants the provider confirms. Keep secrets out of metadata
 and logs.
 
 ## Make revocation observable
@@ -172,8 +171,26 @@ with your format and expressions. The TOML `filter`, `validate`, `analyze`, and
 `revoke` fields correspond to `FilterExpr`, `ValidateExpr`, `AnalyzeExpr`, and
 `RevokeExpr` on the Go `config.Rule`.
 
+For validation that takes one `GET` request, `rulebuilder.HTTPCheck` writes the
+expression for you. This is the `validate` example above:
+
+```golang
+ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+    URL:     "https://api.acmecloud.example/tokens/self",
+    Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+    Responses: rulebuilder.Responses{
+        200: rulebuilder.Conditions{rulebuilder.JSONEquals("active", true): rulebuilder.Valid},
+        401: rulebuilder.Conditions{rulebuilder.JSONEquals("error", "invalid_token"): rulebuilder.Invalid},
+    },
+}),
+```
+
+See [checking a credential with one request](../.github/CONTRIBUTING.md#checking-a-credential-with-one-request).
+
 Use `rulebuilder.Match` and `rulebuilder.NoMatch` to port the fixtures to the
 Go rule's `Tests` field. Add cases for boundaries and incorrect lengths.
+Add `rulebuilder.Validation` tests for what each provider response means; see
+[testing validation](../.github/CONTRIBUTING.md#testing-validation).
 Rules register with `rulebuilder.Add`. Run the focused tests, then regenerate
 the default configuration.
 

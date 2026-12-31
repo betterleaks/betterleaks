@@ -65,6 +65,33 @@ func TestAnalysisReceivesValidationBinding(t *testing.T) {
 	assert.Equal(t, []string{"read", "write"}, value["capabilities"])
 }
 
+func TestReadsResponseJSON(t *testing.T) {
+	runtime, err := New(nil)
+	require.NoError(t, err)
+	for expression, want := range map[string]bool{
+		`{"identity": {"id": validation.json?.user?.id}}`:               true,
+		`{"identity": {"id": validation?.json?.id}}`:                    true,
+		`{"identity": {"id": validation["json"]?.id}}`:                  true,
+		`{"identity": {"id": validation[lower("JSON")]?.id}}`:           true,
+		`{"identity": {"id": get(validation, "json")?.id}}`:             true,
+		`let v = validation; {"identity": {"id": v.json?.id}}`:          true,
+		`{"identity": {"id": $env["validation"].json?.id}}`:             true,
+		`{"identity": {"id": validation.analysis?.id}}`:                 false,
+		`{"identity": {"id": validation["analysis"]["json"]}}`:          false,
+		`let r = http.get("https://a.example", {}); {"id": r.json}`:     false,
+		`{"metadata": {"json": validation.status + validation.reason}}`: false,
+		`{"capabilities": []}`:                                          false,
+	} {
+		program, err := runtime.CompileAnalysis(expression)
+		require.NoError(t, err, expression)
+		require.Equal(t, want, program.ReadsResponseJSON(), expression)
+	}
+	program, err := runtime.CompileValidation(`{"result": "valid"}`)
+	require.NoError(t, err)
+	require.False(t, program.ReadsResponseJSON())
+	require.False(t, Program(nil).ReadsResponseJSON())
+}
+
 func TestAnalysisRejectsInvalidRegexPattern(t *testing.T) {
 	runtime, err := New(nil)
 	require.NoError(t, err)

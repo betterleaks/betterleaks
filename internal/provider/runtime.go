@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
@@ -41,7 +40,9 @@ func ConfigureRuntime(runtime *exprruntime.Runtime, options RuntimeOptions) erro
 	}
 	runtime.AllowedEnv = exprruntime.ParseValidationEnvAllowlist(options.EnvVars)
 	if options.Timeout > 0 {
-		runtime.SetHTTPClient(&http.Client{Timeout: options.Timeout})
+		client := exprruntime.DefaultHTTPClient()
+		client.Timeout = options.Timeout
+		runtime.SetHTTPClient(client)
 	}
 	if err := runtime.SetValidationRequestLimits(exprruntime.ValidationRequestLimits{
 		MaxRequestsPerTarget:    options.MaxRequestsPerTarget,

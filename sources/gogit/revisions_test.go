@@ -14,6 +14,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func resolveRev(t *testing.T, s *objectStorage, rev string) (*gitobj.Hash, error) {
+	t.Helper()
+	c, err := s.resolveCommit(t.Context(), gitobj.Revision(rev))
+	if err != nil {
+		return nil, err
+	}
+	return &c.Hash, nil
+}
+
 func TestRevisionObjectDisambiguation(t *testing.T) {
 	for _, format := range []gitobj.ObjectFormat{gitobj.SHA1, gitobj.SHA256} {
 		t.Run(string(format), func(t *testing.T) {
@@ -74,17 +83,17 @@ func TestRevisionObjectDisambiguation(t *testing.T) {
 					gitInput(t, repo, []byte(id+"\n"), "pack-objects", ".git/objects/pack/pack")
 					gitInput(t, repo, []byte(id+"\n"+blob+"\n"), "pack-objects", ".git/objects/pack/pack")
 				}
-				r, close, err := (&Source{RepoPath: repo}).open(t.Context())
+				store, close, err := (&Source{RepoPath: repo}).open(t.Context())
 				require.NoError(t, err)
-				r.Storer.(*objectStorage).limit = 256 // Non-commit candidates exceed the reconstruction budget.
-				got, err := r.ResolveRevision(gitobj.Revision(prefix))
+				store.limit = 256 // Non-commit candidates exceed the reconstruction budget.
+				got, err := resolveRev(t, store, prefix)
 				require.NoError(t, err, "one commit plus a matching blob still identifies a unique commit")
 				require.Equal(t, id, got.String())
 				require.Equal(t, id, gitFixture(t, repo, "rev-parse", "--verify", prefix+"^{commit}"))
 				for _, name := range []string{blob, missing} {
-					_, err := r.ResolveRevision(gitobj.Revision(name))
+					_, err := resolveRev(t, store, name)
 					require.Error(t, err, "a full object ID must not fall through to a same-named branch")
-					got, err := r.ResolveRevision(gitobj.Revision("refs/heads/" + name))
+					got, err := resolveRev(t, store, "refs/heads/"+name)
 					require.NoError(t, err, "explicit ref names remain usable")
 					require.Equal(t, id, got.String())
 				}
@@ -99,7 +108,7 @@ func TestRevisionObjectDisambiguation(t *testing.T) {
 			r, close, err := (&Source{RepoPath: repo}).open(t.Context())
 			require.NoError(t, err)
 			defer close()
-			_, err = r.ResolveRevision(gitobj.Revision(prefix))
+			_, err = resolveRev(t, r, prefix)
 			require.ErrorContains(t, err, "ambiguous revision")
 			cmd := exec.Command("git", "-C", repo, "rev-parse", "--verify", prefix+"^{commit}")
 			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
@@ -127,7 +136,7 @@ func TestShortRevisionIgnoresUnrelatedObjects(t *testing.T) {
 		r, close, err := (&Source{RepoPath: repo}).open(t.Context())
 		require.NoError(t, err)
 		defer close()
-		got, err := r.ResolveRevision(gitobj.Revision(id[:1]))
+		got, err := resolveRev(t, r, id[:1])
 		require.NoError(t, err, "one-nibble lookups must not enumerate unrelated fanout directories")
 		require.Equal(t, id, got.String())
 	}
@@ -182,28 +191,33 @@ func TestNonHexRevisionIgnoresUnrelatedObjects(t *testing.T) {
 
 func TestPseudoRefsAndShortObjectIDs(t *testing.T) {
 	for _, format := range []string{"sha1", "sha256"} {
-		repo := t.TempDir()
-		gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+format)
-		gitFixture(t, repo, "config", "user.name", "Test")
-		gitFixture(t, repo, "config", "user.email", "test@example.test")
+		repo := initRepoFormat(t, format)
 		id := commitFile(t, repo, "file", "TOKEN_PSEUDO_REF\n", "initial")
+		_, reftableErr := os.Stat(filepath.Join(repo, ".git", "reftable"))
+		isReftable := reftableErr == nil
 		// Native Git and main prefer the object over a same-named ref, even if
 		// that ref is malformed. Full hashes must not consult unrelated refs.
-		require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", id), []byte("broken"), 0600))
+		if !isReftable {
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "refs", "heads", id), []byte("broken"), 0600))
+		}
 		require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: id})))
-		require.NoError(t, os.Remove(filepath.Join(repo, ".git", "refs", "heads", id)))
-		for _, name := range []string{"ORIG_HEAD", "MERGE_HEAD", "FETCH_HEAD"} {
-			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", name), []byte(id+"\n"), 0600))
+		if !isReftable {
+			require.NoError(t, os.Remove(filepath.Join(repo, ".git", "refs", "heads", id)))
+		}
+		gitFixture(t, repo, "update-ref", "ORIG_HEAD", id)
+		require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: "ORIG_HEAD"})))
+		for name, rest := range map[string]string{"MERGE_HEAD": "\n" + id + "\n", "FETCH_HEAD": "\tnot-for-merge\tbranch 'main' of example.test\n"} {
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", name), []byte(id+rest), 0600))
 			require.Equal(t, map[string]string{"TOKEN_PSEUDO_REF\n": "file:1"}, textOccurrences(collect(t, &Source{RepoPath: repo, Revision: name})))
 		}
 		for _, packed := range []bool{false, true} {
 			if packed {
 				gitFixture(t, repo, "repack", "-adq")
 			}
-			r, close, err := (&Source{RepoPath: repo}).open(t.Context())
+			store, close, err := (&Source{RepoPath: repo}).open(t.Context())
 			require.NoError(t, err)
 			for n := 1; n <= 3; n++ {
-				got, err := r.ResolveRevision(gitobj.Revision(id[:n]))
+				got, err := resolveRev(t, store, id[:n])
 				require.NoError(t, err)
 				require.Equal(t, id, got.String())
 			}
@@ -234,20 +248,20 @@ func TestResolveRevisionAgainstGit(t *testing.T) {
 			require.NoError(t, err)
 			defer close()
 			for _, rev := range []string{strings.ToUpper(id), strings.ToUpper(id[:8]), strings.ToUpper(id[:9])} {
-				got, err := r.ResolveRevision(gitobj.Revision(rev))
+				got, err := resolveRev(t, r, rev)
 				require.NoError(t, err)
 				require.Equal(t, id, got.String())
 			}
 			for _, rev := range []string{"HEAD", "@", "main", "heads/main", "refs/heads/main", "release", "release^{}", "release^{commit}", "light", "üñicode", "origin", "origin/main", "HEAD^", "HEAD^^", "HEAD~", "HEAD~2", "HEAD~^", "HEAD^0", "HEAD~0", "HEAD^{/initial}", "HEAD^{/!-last}", "HEAD^{/!!important}", id, id[:8], id[:9]} {
 				t.Run(rev, func(t *testing.T) {
 					want := gitFixture(t, dir, "rev-parse", rev+"^{commit}")
-					got, err := r.ResolveRevision(gitobj.Revision(rev))
+					got, err := resolveRev(t, r, rev)
 					require.NoError(t, err)
 					require.Equal(t, want, got.String())
 				})
 			}
 			for _, rev := range []string{"", "missing", "HEAD^2", "HEAD~3", "HEAD^{/missing}", "HEAD^{/!reserved}", "HEAD^{/[}", "HEAD^{", "HEAD~x", "HEAD^999999999999999999999"} {
-				_, err := r.ResolveRevision(gitobj.Revision(rev))
+				_, err := resolveRev(t, r, rev)
 				require.Error(t, err, rev)
 			}
 		})

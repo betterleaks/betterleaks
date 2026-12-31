@@ -61,6 +61,8 @@ func TestContextGuardGenericAPIKey(t *testing.T) {
 		{"def access_level_for(user)", false},
 		{"user.token_count + 1", false},
 		{"api_key = '" + value + "'", true},
+		{"api_key = b'" + value + "'", true},
+		{"api_key = rb\"" + value + "\"", true},
 		{`"credential": {"value": "` + value + `"}`, true},
 		{"<cfg:API_KEYS>\n<site>" + value + "</site>", true},
 		{"secret\n\t= " + value, true},
@@ -72,8 +74,11 @@ func TestContextGuardGenericAPIKey(t *testing.T) {
 // Every default rule that gets a context guard must report the same
 // findings as an unguarded, unwindowed scan of generated matches.
 func TestContextGuardsPreserveGeneratedMatches(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	require.NoError(t, err)
+	prefix := strings.Repeat("ordinary text\n", 50)
+	middle := strings.Repeat("other text\n", 50)
 	guarded := 0
 	for _, rule := range cfg.Rules {
 		if rule.Regex == "" || len(rule.Keywords) == 0 {
@@ -86,6 +91,7 @@ func TestContextGuardsPreserveGeneratedMatches(t *testing.T) {
 		}
 		guarded++
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			// Filters and components could hide a missed match; keep only the regex.
 			isolated := &config.Config{Rules: []config.Rule{{ID: rule.ID, Regex: rule.Regex, Keywords: rule.Keywords, ValueGroup: rule.ValueGroup}}}
 			narrowed := mustNew(t, isolated)
@@ -99,7 +105,7 @@ func TestContextGuardsPreserveGeneratedMatches(t *testing.T) {
 			generator.SetSeed(1)
 			for range 20 {
 				value := generator.Generate(16)
-				raw := strings.Repeat("ordinary text\n", 50) + value + "\n" + strings.Repeat("other text\n", 50) + value
+				raw := prefix + value + "\n" + middle + value
 				fragment := sources.Fragment{Raw: raw, StartLine: 1}
 				require.Equal(t, original.detectFragment(t.Context(), fragment), narrowed.detectFragment(t.Context(), fragment), "generated %q", value)
 			}
@@ -138,8 +144,11 @@ func TestContextGuardKeepsWindowsOfRejectedHits(t *testing.T) {
 //
 //nolint:exhaustruct // Isolate the rule's regex and keywords from unrelated filters and metadata.
 func TestAllRuleNarrowingPreservesGeneratedMatches(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	require.NoError(t, err)
+	prefix := strings.Repeat("ordinary text\n", 40)
+	middle := strings.Repeat("other text\n", 40)
 	checked := 0
 	for _, rule := range cfg.Rules {
 		if rule.Regex == "" {
@@ -155,6 +164,7 @@ func TestAllRuleNarrowingPreservesGeneratedMatches(t *testing.T) {
 		}
 		checked++
 		t.Run(rule.ID, func(t *testing.T) {
+			t.Parallel()
 			original := mustNew(t, isolated)
 			clearNarrowing(original)
 			generator, err := reggen.NewGenerator(rule.Regex)
@@ -162,7 +172,7 @@ func TestAllRuleNarrowingPreservesGeneratedMatches(t *testing.T) {
 			generator.SetSeed(1)
 			for range 15 {
 				value := generator.Generate(16)
-				raw := strings.Repeat("ordinary text\n", 40) + value + "\n" + strings.Repeat("other text\n", 40) + value
+				raw := prefix + value + "\n" + middle + value
 				fragment := sources.Fragment{Raw: raw, StartLine: 1}
 				require.Equal(t, original.detectFragment(t.Context(), fragment), narrowed.detectFragment(t.Context(), fragment), "generated %q", value)
 			}

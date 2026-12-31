@@ -27,6 +27,7 @@ import (
 
 //nolint:exhaustruct // Fixtures set only the fields relevant to each scenario.
 func TestOuterArchiveAliases(t *testing.T) {
+	t.Parallel()
 	alias := tarEntry{name: "legacy/layer.tar", kind: tar.TypeSymlink, link: "../physical.tar"}
 	physical := tarEntry{name: "physical.tar", content: "layer bytes"}
 	for _, tc := range []struct {
@@ -216,6 +217,7 @@ func TestPlatformSelectionWithoutDescriptorPlatform(t *testing.T) {
 
 //nolint:exhaustruct // The fixture sets only the artifact and callback fields.
 func TestLargeJSONArtifact(t *testing.T) {
+	t.Parallel()
 	// A JSON artifact larger than the old 16 MiB cap must retain both raw and
 	// decoded scanning, including escaped credentials after the large field.
 	raw := `{"padding":"` + strings.Repeat("x", 17<<20) + `","token":"large\u002dmetadata\u002dsecret"}`
@@ -241,6 +243,7 @@ func TestLargeJSONArtifact(t *testing.T) {
 }
 
 func TestDecodedMetadataLimitAndCancellation(t *testing.T) {
+	t.Parallel()
 	raw := jsonBytes(t, map[string]any{strings.Repeat("k", 32<<10): make([]int, maxMetadataSize/(32<<10)+1), "escape": "\n"})
 	decodedBytes := 0
 	r := &session{s: &Source{}, yield: func(f sources.Fragment, err error) error {
@@ -619,6 +622,7 @@ func TestGlobalPAXHeaderDoesNotHideFile(t *testing.T) {
 
 //nolint:exhaustruct // Fixtures set only the fields relevant to each scenario.
 func TestXZDictionaryLimitAndIntegrity(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.setIndex(f.image("amd64", nil, "tar"))
 	var encoded bytes.Buffer
@@ -660,6 +664,7 @@ func TestXZDictionaryLimitAndIntegrity(t *testing.T) {
 
 //nolint:exhaustruct // Fixtures set only the fields relevant to each scenario.
 func TestRepeatedIndexWorkLimit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	d := f.image("amd64", nil, "tar")
 	// Only five stored manifests, but 11,111 occurrences if walked naively.
@@ -683,8 +688,10 @@ func TestRepeatedIndexWorkLimit(t *testing.T) {
 
 //nolint:exhaustruct // Fixtures set only the fields relevant to each scenario.
 func TestFailedManifestWorkLimit(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{maxManifestVisits - 1, maxManifestVisits} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			t.Parallel()
 			missing := v1.Descriptor{Digest: sum([]byte("missing")), Size: 2, MediaType: types.OCIManifestSchema1}
 			children := make([]v1.Descriptor, count)
 			for i := range children {

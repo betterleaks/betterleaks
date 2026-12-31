@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +41,13 @@ type compiledProgram struct {
 	tokenCounterProvider func() *tokenizer.Counter
 	bindings             bindings
 	attributeMatch       func(map[string]string) (bool, error)
+	readsResponseJSON    bool
+}
+
+// ReadsResponseJSON reports whether an analysis program may read
+// validation.json, so callers can drop the response when nothing will.
+func (prg *compiledProgram) ReadsResponseJSON() bool {
+	return prg != nil && prg.readsResponseJSON
 }
 
 var emptyStringMap = map[string]string{}
@@ -63,14 +72,18 @@ type EvalOptions struct {
 }
 
 type EvalResult struct {
-	Value           any
+	Value any
+	// ResponseJSON is r.json of the last http.get or http.post response, or nil
+	// if there was none. It can contain secrets, so it must not be reported.
+	ResponseJSON    any
 	Debug           map[string]any
 	RequestLimitHit *ValidationRequestLimitHit
 }
 
 type evalState struct {
-	debug bool
-	meta  map[string]any
+	debug        bool
+	meta         map[string]any
+	responseJSON any
 
 	limitMu  sync.Mutex
 	limitHit *ValidationRequestLimitHit
@@ -140,9 +153,75 @@ type Runtime struct {
 
 type bindings = map[string]any
 
-// DefaultHTTPClient returns an HTTP client with a timeout and provider User-Agent.
+// DefaultHTTPClient sets a timeout and provider User-Agent and only follows
+// redirects with matching scheme and authority and no URL user information.
 func DefaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 10 * time.Second, Transport: wrapUserAgentTransport(nil)}
+	var client *http.Client
+	client = &http.Client{
+		Jar:       nil,
+		Timeout:   10 * time.Second,
+		Transport: wrapUserAgentTransport(nil),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// Keep provider headers on the original endpoint. Compare the full
+			// authority conservatively (ASCII case-insensitive host, exact
+			// explicit port and IPv6 zone).
+			first := via[0].URL
+			if req.URL.Scheme != first.Scheme || !sameRedirectHost(req.URL.Host, first.Host) || req.URL.User != nil {
+				return http.ErrUseLastResponse
+			}
+			// Installing CheckRedirect replaces net/http's default hop limit.
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			// net/http's shouldCopyHeaderOnRedirect preserves ASCII case via
+			// idnaASCII, so a case-only host redirect strips sensitive headers
+			// before calling CheckRedirect. Restore them for this same endpoint.
+			restoreSameEndpointHeaders(req, via[0], client.Jar != nil)
+			return nil
+		},
+	}
+	return client
+}
+
+func restoreSameEndpointHeaders(req, first *http.Request, hasJar bool) {
+	for k, vals := range first.Header {
+		if _, present := req.Header[k]; present {
+			continue
+		}
+		switch http.CanonicalHeaderKey(k) {
+		case "Authorization", "Www-Authenticate", "Proxy-Authorization", "Proxy-Authenticate":
+			req.Header[k] = slices.Clone(vals)
+		case "Cookie", "Cookie2":
+			if !hasJar {
+				req.Header[k] = slices.Clone(vals)
+			}
+		}
+	}
+}
+
+// sameRedirectHost compares URL authorities case-insensitively for ASCII while
+// keeping explicit ports, trailing dots, non-ASCII characters, and IPv6 zone
+// IDs exact.
+func sameRedirectHost(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if strings.ContainsRune(a, '%') || strings.ContainsRune(b, '%') {
+		return a == b
+	}
+	for i := range len(a) {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 func (e *Runtime) SetHTTPClient(c *http.Client) {
@@ -235,6 +314,9 @@ func (e *Runtime) compile(mode compileMode, expression string, counter *tokenize
 	}
 	if mode == modePrefilter {
 		prg.attributeMatch = e.compileAttributeMatch(vmPrg.Node())
+	}
+	if mode == modeAnalysis {
+		prg.readsResponseJSON = readsResponseJSON(vmPrg.Node())
 	}
 
 	e.mu.Lock()
@@ -448,6 +530,7 @@ func (e *Runtime) evalProviderProgram(ctx context.Context, prg Program, finding,
 	val, err := expr.Run(prg.vm, b)
 	return EvalResult{
 		Value:           val,
+		ResponseJSON:    state.responseJSON,
 		Debug:           state.meta,
 		RequestLimitHit: state.validationLimitHit(),
 	}, err
@@ -459,6 +542,7 @@ func emptyValidationMap() map[string]any {
 		"reason":   "",
 		"metadata": map[string]any{},
 		"analysis": map[string]any{},
+		"json":     nil,
 	}
 }
 

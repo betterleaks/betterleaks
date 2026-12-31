@@ -5,6 +5,7 @@ package sources
 const (
 	GitResourceTypeHistory            = "history"
 	GitResourceTypeMerges             = "merges"
+	GitResourceTypeMergeEdits         = "merge-edits"
 	GitResourceTypeCommitMessages     = "commit-messages"
 	GitResourceTypeNotes              = "notes"
 	GitResourceTypeTagMessages        = "tag-messages"

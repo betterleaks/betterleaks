@@ -63,7 +63,7 @@ func genericCredential() config.Rule {
 		Confidence:  "low",
 		Description: "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
 		Regex: `(?i)(?:` + identifier + operator + `|` + xmlIdentifier + `)` + structuredValuePrefix + `(?:<!\[CDATA\[)?` +
-			`[\x60'"\s=]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
+			rulebuilder.SecretPadding + `(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
 		Keywords: []string{
 			"access",
 			"api",
@@ -156,6 +156,14 @@ let _ = setConfidence(level);
 		rulebuilder.Match("word filter only examines value", "authtype_api_key = RFbD56TI2smTyVsGd5Xav0yu99ZAMP", "RFbD56TI2smTyVsGd5Xav0yu99ZAMP"),
 		rulebuilder.Match("key starting with C.", `api_key = "C.A1B2C3D4E5F6G7H8I9J0K1"`, "C.A1B2C3D4E5F6G7H8I9J0K1"),
 		rulebuilder.Match("key starting with C. 2", `api_key = "C.A1B2_C3D4E5F6G7H8I9J0K1"`, "C.A1B2_C3D4E5F6G7H8I9J0K1"),
+		rulebuilder.Match("python bytes", `api_key = b"m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("python single-quoted bytes", `api_key = b'm7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I='`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("python raw bytes rb", `api_key = rb"m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("python raw bytes br", `api_key = br'm7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I='`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("python triple-quoted bytes", `api_key = b"""m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="""`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("python dict bytes", `{"api_key": b"m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="}`, "m7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.Match("unquoted value starting with b", `api_key = b7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I=`, "b7R2b9Q4+F8n1Z6s/P3w5K0xD9f2H7j4C6a8B1e5G1I="),
+		rulebuilder.NoMatch("python empty bytes", `api_key = b""`),
 		rulebuilder.NoMatch("Access", `"accessor":"rA1wk0Y45YCufyfq",`),
 		rulebuilder.NoMatch("false positive 1", "report_access_id: e8e4df51-2054-49b0-ab1c-516ac95c691d"),
 		rulebuilder.NoMatch("false positive 2", `accessibilityYesOptionId = "0736f5ef-7e88-499a-80cc-90c85d2a5180"`),

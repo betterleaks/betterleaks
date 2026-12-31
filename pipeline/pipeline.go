@@ -81,6 +81,8 @@ type ScanSummary struct {
 	EmittedFindings int
 	// ValidationCounts counts every resolved status before output filtering.
 	ValidationCounts map[report.ValidationStatus]int
+	// Metadata holds optional source-reported summary information for this scan.
+	Metadata map[string]any
 }
 
 // ValidationEnabled reports whether this pipeline can validate credentials.
@@ -135,5 +137,6 @@ func (p *Pipeline) Scan(ctx context.Context, source sources.Source, handler func
 	}
 	summary.BytesInspected = scanned.BytesInspected
 	summary.DetectedFindings = scanned.Findings
+	summary.Metadata = scanned.Metadata
 	return summary, err
 }

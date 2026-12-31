@@ -134,6 +134,35 @@ regex = "valid"
 	}
 }
 
+func TestRuleValidationTestSchema(t *testing.T) {
+	ok := ValidationTest{Response: MockResponse{Status: 200, Headers: nil, Body: ""}, Result: "valid", Reason: ""}
+	for _, tc := range []struct {
+		name   string
+		change func(*Rule)
+		want   string
+	}{
+		{"valid", func(*Rule) {}, ""},
+		{"no validate expression", func(r *Rule) { r.ValidateExpr = "" }, "needs the rule to have a validate expression"},
+		{"input", func(r *Rule) { r.Tests[0].Input = "TOKEN" }, "can't set mode, input, attributes or expect"},
+		{"expect", func(r *Rule) { r.Tests[0].Expect = []ExpectedFinding{} }, "can't set mode, input, attributes or expect"},
+		{"status", func(r *Rule) { r.Tests[0].Validation.Response.Status = 0 }, "0 is not an HTTP status"},
+		{"result", func(r *Rule) { r.Tests[0].Validation.Result = "" }, "needs an expected result"},
+		{"duplicate name", func(r *Rule) { r.Tests = append(r.Tests, r.Tests[0]) }, "nonempty and unique"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			validation := ok
+			rule := Rule{ID: "key", Regex: "TOKEN", ValidateExpr: `{"result": "valid"}`, Tests: []RuleTest{{Name: "active key", Validation: &validation}}}
+			tc.change(&rule)
+			err := rule.Validate()
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestRuleTestSchema(t *testing.T) {
 	const rule = "[[rules]]\nid='key'\nregex='TOKEN'\n"
 	for _, tc := range []struct{ name, ruleFields, test, want string }{
@@ -150,6 +179,7 @@ func TestRuleTestSchema(t *testing.T) {
 		{"unknown component", "", "name='component'\nexpect=[{secret='TOKEN',componentSets=[{other='VALUE'}]}]", "unknown expected component"},
 		{"unknown field", "", "name='typo'\nexpect=[]\ninpt='TOKEN'", "rules.tests.inpt"},
 		{"unknown expected field", "", "name='typo'\nexpect=[{secrt='TOKEN'}]", "rules.tests.expect.secrt"},
+		{"validation", "", "name='validation'\nexpect=[]\nvalidation={result='valid'}", "rules.tests.validation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := ParseTOMLString(rule+tc.ruleFields+"[[rules.tests]]\n"+tc.test, "fixtures.toml")

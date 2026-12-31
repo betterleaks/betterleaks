@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
 	"github.com/betterleaks/betterleaks/v2/sources"
@@ -78,11 +79,13 @@ func (s *Files) walkFiles(ctx context.Context, yield func(filePath) error) error
 			}
 			realPath, err := filepath.EvalSymlinks(path)
 			if err != nil {
+				sources.AddMetadataCount(ctx, "fs.files_skipped", 1)
 				logger.Warn("skipping symlink", "path", path, "error", err)
 				return nil
 			}
 			info, err = os.Stat(realPath)
 			if err != nil {
+				sources.AddMetadataCount(ctx, "fs.files_skipped", 1)
 				logger.Warn("skipping symlink", "path", path, "error", err)
 				return nil
 			}
@@ -107,6 +110,7 @@ func (s *Files) walkFiles(ctx context.Context, yield func(filePath) error) error
 				var err error
 				info, err = entry.Info()
 				if err != nil {
+					sources.AddMetadataCount(ctx, "fs.files_skipped", 1)
 					logger.Warn("skipping file", "path", path, "error", err)
 					return nil
 				}
@@ -115,6 +119,7 @@ func (s *Files) walkFiles(ctx context.Context, yield func(filePath) error) error
 				return nil
 			}
 			if info.Size() > int64(s.MaxFileSize) {
+				sources.AddMetadataCount(ctx, "fs.files_skipped", 1)
 				logger.Warn("skipping file: too large", "path", path,
 					"max_size_mb", s.MaxFileSize/1_000_000, "size_mb", info.Size()/1_000_000)
 				return nil
@@ -162,6 +167,11 @@ func (s *Files) Fragments(ctx context.Context, yield sources.FragmentsFunc) erro
 }
 
 func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc) error {
+	var scanned, skipped atomic.Int64
+	defer func() {
+		sources.AddMetadataCount(ctx, "fs.files_scanned", scanned.Load())
+		sources.AddMetadataCount(ctx, "fs.files_skipped", skipped.Load())
+	}()
 	g, groupCtx := errgroup.WithContext(ctx)
 	// Extra readers retain buffers and decompressor workspaces while detection catches up.
 	workers := max(runtime.GOMAXPROCS(0), 1)
@@ -172,7 +182,7 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 				if err := groupCtx.Err(); err != nil {
 					return err
 				}
-				if err := s.readFile(groupCtx, name, owned, yield); err != nil {
+				if err := s.readFile(groupCtx, name, owned, &scanned, &skipped, yield); err != nil {
 					return err
 				}
 			}
@@ -194,9 +204,10 @@ func (s *Files) fragments(ctx context.Context, owned bool, yield ownedYieldFunc)
 	return errors.Join(producerErr, workerErr, ctx.Err())
 }
 
-func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield ownedYieldFunc) error {
+func (s *Files) readFile(ctx context.Context, name filePath, owned bool, scanned, skipped *atomic.Int64, yield ownedYieldFunc) error {
 	f, err := os.Open(name.path)
 	if err != nil {
+		skipped.Add(1)
 		if os.IsPermission(err) {
 			logging.OrDiscard(s.Logger).Warn("skipping file: permission denied", "path", name.path)
 		}
@@ -216,5 +227,9 @@ func (s *Files) readFile(ctx context.Context, name filePath, owned bool, yield o
 		prefiltered:           true,
 	}
 
-	return file.fragments(ctx, owned, yield, false, true)
+	if err := file.fragments(ctx, owned, yield, false, true); err != nil {
+		return err
+	}
+	scanned.Add(1)
+	return nil
 }

@@ -5,26 +5,22 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	Description: "Found a Looker Client ID, risking unauthorized access to a Looker account and exposing sensitive data.",
-	ID:          "looker-client-id",
-	Confidence:  "medium",
-	Regex:       rulebuilder.Assignment([]string{"looker"}, `(?i)[a-z0-9]{20}`),
-	Keywords:    []string{"looker"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
-	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `lookerToken = "5fbbd6p84oe7ut4qrtte"`, "5fbbd6p84oe7ut4qrtte"),
-	},
-})
+const (
+	lookerTestClientID     = "5fbbd6p84oe7ut4qrtte"
+	lookerTestClientSecret = "5fbbd6p84oe7ut4qrttebiwa"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	Description: "Found a Looker Client Secret, risking unauthorized access to a Looker account and exposing sensitive data.",
-	ID:          "looker-client-secret",
-	Confidence:  "medium",
-	Regex:       rulebuilder.ProviderAssignment([]string{"looker"}, `(?i)[a-z0-9]{24}`),
-	Keywords:    []string{"looker"},
-	FilterExpr:  `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`,
+// Looker API credentials authenticate at each instance's own /api/4.0/login,
+// whose host can't be pinned, so there is no validation.
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords:     []string{"looker"},
+	ClientID:     rulebuilder.OAuthValue{ID: "looker-client-id", Pattern: `(?i)[a-z0-9]{20}`},
+	ClientSecret: rulebuilder.OAuthValue{ID: "looker-client-secret", Pattern: `(?i)[a-z0-9]{24}`, FilterExpr: rulebuilder.MinEntropyAndTokenEfficiency},
 	Tests: []config.RuleTest{
-		rulebuilder.Match("assignment", `lookerToken = "5fbbd6p84oe7ut4qrttebiwa"`, "5fbbd6p84oe7ut4qrttebiwa"),
+		rulebuilder.Pair("looker.ini", "[Looker]\nbase_url=https://example.cloud.looker.com\nclient_id="+lookerTestClientID+"\nclient_secret="+lookerTestClientSecret, lookerTestClientID, lookerTestClientSecret),
+		rulebuilder.Pair("SDK env", "LOOKERSDK_CLIENT_ID="+lookerTestClientID+"\nLOOKERSDK_CLIENT_SECRET="+lookerTestClientSecret, lookerTestClientID, lookerTestClientSecret),
+		rulebuilder.Match("secret alone", "LOOKER_CLIENT_SECRET="+lookerTestClientSecret, lookerTestClientSecret),
+		rulebuilder.NoMatch("token field", `lookerToken = "`+lookerTestClientSecret+`"`),
+		rulebuilder.NoMatchComponent("token field", `lookerToken = "`+lookerTestClientID+`"`),
 	},
-})
+}.Rules()...)
