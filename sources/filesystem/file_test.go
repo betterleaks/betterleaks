@@ -427,7 +427,7 @@ func TestArchiveExpansionBudget(t *testing.T) {
 			file.Path = "data.tar"
 			file.MaxArchiveDepth = 2
 			file.StrictArchives = tc.strict
-			file.budget = &archiveBudget{bytesLeft: tc.size, entriesLeft: tc.count, err: nil}
+			file.budget = newArchiveBudget(tc.size, tc.count)
 			var got int
 			var failure error
 			err := file.Fragments(t.Context(), func(_ sources.Fragment, err error) error {
@@ -459,6 +459,18 @@ func TestArchiveNestedReads(t *testing.T) {
 	require.Zero(t, b.bytesLeft)
 }
 
+func TestArchiveCopyLimit(t *testing.T) {
+	var dst bytes.Buffer
+	require.NoError(t, copyArchive(t.Context(), &dst, strings.NewReader("data"), 4))
+	require.Equal(t, "data", dst.String())
+	dst.Reset()
+	require.ErrorContains(t, copyArchive(t.Context(), &dst, strings.NewReader("data!"), 4), "temporary archive copy")
+	require.Equal(t, "data", dst.String())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, copyArchive(ctx, io.Discard, strings.NewReader("data"), 4), context.Canceled)
+}
+
 func TestArchiveStreamLimits(t *testing.T) {
 	var plain, compressed, packed bytes.Buffer
 	tw := tar.NewWriter(&plain)
@@ -480,26 +492,39 @@ func TestArchiveStreamLimits(t *testing.T) {
 	_, err = io.WriteString(entry, "ok")
 	require.NoError(t, err)
 	require.NoError(t, zw.Close())
+	var nested bytes.Buffer
+	tw = tar.NewWriter(&nested)
+	var header tar.Header
+	header.Name, header.Size = "inner.zip", int64(packed.Len())
+	require.NoError(t, tw.WriteHeader(&header))
+	_, err = tw.Write(packed.Bytes())
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
 	var wrapped bytes.Buffer
 	gz.Reset(&wrapped)
 	_, err = gz.Write(packed.Bytes())
 	require.NoError(t, err)
 	require.NoError(t, gz.Close())
 	for _, tc := range []struct {
-		name    string
-		content []byte
-		limit   int
-		want    string
-		fail    bool
+		name           string
+		content        []byte
+		limit, entries int
+		want           string
+		fail           bool
 	}{
-		{"filtered.tar", plain.Bytes(), 2, "ok", false},
-		{"limited.tar.gz", compressed.Bytes(), 1, "", true},
-		{"exact.tar.gz", compressed.Bytes(), plain.Len() + 2, "ok", false},
-		{"short.tar.gz", compressed.Bytes(), plain.Len() + 1, "ok", true},
-		{"exact.zip", packed.Bytes(), packed.Len() + 2, "ok", false},
-		{"short.zip", packed.Bytes(), packed.Len() - 1, "", true},
-		{"exact.zip.gz", wrapped.Bytes(), packed.Len() + 2, "ok", false},
-		{"short.zip.gz", wrapped.Bytes(), packed.Len() - 1, "", true},
+		{"filtered.tar", plain.Bytes(), 2, 2, "ok", false},
+		{"limited.tar.gz", compressed.Bytes(), 1, 2, "", true},
+		{"exact.tar.gz", compressed.Bytes(), plain.Len() + 2, 2, "ok", false},
+		{"short.tar.gz", compressed.Bytes(), plain.Len() + 1, 2, "ok", true},
+		{"exact.zip", packed.Bytes(), 2, 1, "ok", false},
+		{"short.zip", packed.Bytes(), 1, 1, "", true},
+		{"seekable-exact.zip", packed.Bytes(), 2, 1, "ok", false},
+		{"seekable-short.zip", packed.Bytes(), 1, 1, "", true},
+		{"nested-exact.tar", nested.Bytes(), packed.Len() + 2, 2, "ok", false},
+		{"nested-short.tar", nested.Bytes(), packed.Len() + 1, 2, "", true},
+		{"nested-entries.tar", nested.Bytes(), packed.Len() + 2, 1, "", true},
+		{"exact.zip.gz", wrapped.Bytes(), packed.Len() + 2, 1, "ok", false},
+		{"short.zip.gz", wrapped.Bytes(), packed.Len() - 1, 1, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			modes := []bool{true, false}
@@ -510,11 +535,14 @@ func TestArchiveStreamLimits(t *testing.T) {
 			for _, strict := range modes {
 				var file File
 				file.Content = bytes.NewBuffer(tc.content)
+				if strings.HasPrefix(tc.name, "seekable-") {
+					file.Content = bytes.NewReader(tc.content)
+				}
 				file.Path = tc.name
 				file.MaxArchiveDepth = 3
 				file.StrictArchives = strict
 				file.Prefilter = func(attrs map[string]string) bool { return strings.HasSuffix(attrs[sources.AttrPath], "ignored.txt") }
-				file.budget = &archiveBudget{bytesLeft: int64(tc.limit), entriesLeft: 10, err: nil}
+				file.budget = newArchiveBudget(int64(tc.limit), tc.entries)
 				var output strings.Builder
 				var failures []error
 				err := file.Fragments(t.Context(), func(fragment sources.Fragment, err error) error {

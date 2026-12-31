@@ -680,10 +680,14 @@ at least one level of expansion.
 Each top-level file has a limit of 100,000 archive entries and 2 GiB of
 expanded reads across all nested layers. Each decoded stream and regular
 entry is limited to 512 MiB. Reading a decoded container and reading its
-entries both count. Copying an already counted stream to a temporary file
-does not count it twice. Betterleaks can skip an oversized entry and stops
-traversal when the shared limit is exhausted. Strict archive mode reports
-incomplete coverage.
+entries both count. Betterleaks can skip an oversized entry and stops
+traversal when the shared limit is exhausted.
+
+ZIP and 7z need seekable input. If the input is a stream, Betterleaks copies
+it to a temporary file with a separate 2 GiB limit per copy. Raw top-level
+input does not count as expansion. Copying a decoded stream or nested entry
+does not count its bytes twice. Seekable input needs no copy. Strict archive
+mode reports incomplete coverage when any of these limits is exceeded.
 
 Betterleaks recognizes supported archive formats by content, even when a filename has
 no extension or uses a different one such as `.jar`, `.apk`, `.gem`, or `.crate`.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/betterleaks/betterleaks/v2/internal/logging"
@@ -27,14 +28,61 @@ type seekReaderAt interface {
 // One budget per traversal. Nested decoders charge each layer of work,
 // including nested entry probes and strict checksum verification.
 type archiveBudget struct {
+	mu          sync.Mutex
 	bytesLeft   int64
 	entriesLeft int
 	err         error
 }
 
 const maxArchiveStream = 512 << 20
+const maxArchiveSpool = 2 << 30
 
 var errArchiveLimit = errors.New("archive expansion limit exceeded")
+
+func newArchiveBudget(size int64, entries int) *archiveBudget {
+	var b archiveBudget
+	b.bytesLeft, b.entriesLeft = size, entries
+	return &b
+}
+
+func (b *archiveBudget) remaining() (int64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytesLeft, b.err
+}
+
+func (b *archiveBudget) startEntry() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entriesLeft == 0 {
+		b.err = errArchiveLimit
+	}
+	if b.err == nil {
+		b.entriesLeft--
+	}
+	return b.err
+}
+
+func (b *archiveBudget) checkSize(size int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if size > b.bytesLeft {
+		b.err = errArchiveLimit
+	}
+	return b.err
+}
+
+func (b *archiveBudget) charge(n int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > b.bytesLeft {
+		b.bytesLeft = 0
+		b.err = errArchiveLimit
+	} else {
+		b.bytesLeft -= n
+	}
+	return b.err
+}
 
 type archiveReader struct {
 	src    io.Reader
@@ -43,9 +91,9 @@ type archiveReader struct {
 }
 
 func (r *archiveReader) Read(p []byte) (int, error) {
-	b := r.budget
-	if b.err != nil {
-		return 0, b.err
+	left, err := r.budget.remaining()
+	if err != nil {
+		return 0, err
 	}
 	if len(p) == 0 {
 		return 0, nil
@@ -53,16 +101,14 @@ func (r *archiveReader) Read(p []byte) (int, error) {
 	if r.left < 0 {
 		return 0, errArchiveLimit
 	}
-	remaining := min(r.left, b.bytesLeft)
+	remaining := min(r.left, left)
 	// Probe one byte at the boundary so an exact fit still reaches EOF.
+	// Never hold the budget lock across Read. A decoder can read ahead on
+	// another goroutine or charge this same budget recursively.
 	n, err := r.src.Read(p[:min(int64(len(p)), max(1, remaining))])
-	// The underlying reader may itself debit this budget during Read.
-	if int64(n) > b.bytesLeft {
-		b.bytesLeft = 0
-		b.err = errArchiveLimit
-		return 0, b.err
+	if limitErr := r.budget.charge(int64(n)); limitErr != nil {
+		return 0, limitErr
 	}
-	b.bytesLeft -= int64(n)
 	r.left -= int64(n)
 	if r.left < 0 {
 		return 0, errArchiveLimit
@@ -96,7 +142,7 @@ func (s *File) withArchiveBudget(yield ownedYieldFunc) (*File, ownedYieldFunc) {
 	}
 	root := *s
 	if root.budget == nil {
-		root.budget = &archiveBudget{bytesLeft: 2 << 30, entriesLeft: 100_000, err: nil}
+		root.budget = newArchiveBudget(2<<30, 100_000)
 	}
 	if !s.StrictArchives {
 		return &root, yield
@@ -397,11 +443,7 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 				_ = os.Remove(tmpfile.Name())
 			}()
 
-			// Only an uncompressed root lacks an entry or decoder meter.
-			if _, metered := reader.(*archiveReadCloser); s.archiveDepth == 0 && !metered {
-				reader = &archiveReader{reader, s.budget, maxArchiveStream}
-			}
-			_, err = io.Copy(tmpfile, reader)
+			err = copyArchive(ctx, tmpfile, reader, maxArchiveSpool)
 			if err != nil {
 				logging.OrDiscard(s.Logger).Warn("could not copy archive file", "error", err, "path", s.FullPath())
 				s.archiveFailure(yield, err)
@@ -413,13 +455,9 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 	}
 
 	err := extractor.Extract(ctx, reader, func(_ context.Context, d archives.FileInfo) error {
-		if s.budget.entriesLeft == 0 {
-			s.budget.err = errArchiveLimit
+		if err := s.budget.startEntry(); err != nil {
+			return err
 		}
-		if s.budget.err != nil {
-			return s.budget.err
-		}
-		s.budget.entriesLeft--
 		path := filepath.Clean(d.NameInArchive)
 		if !d.Mode().IsRegular() {
 			logging.OrDiscard(s.Logger).Log(ctx, logging.LevelTrace, "skipping non-regular file", "path", path)
@@ -437,9 +475,8 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 			logging.OrDiscard(s.Logger).Warn("skipping oversized archive entry", "path", path)
 			return s.archiveFailure(yield, fmt.Errorf("entry %q: %w", path, errArchiveLimit))
 		}
-		if d.Size() > s.budget.bytesLeft {
-			s.budget.err = errArchiveLimit
-			return s.budget.err
+		if err := s.budget.checkSize(d.Size()); err != nil {
+			return err
 		}
 		innerReader, err := d.Open()
 		if err != nil {
@@ -467,7 +504,8 @@ func (s *File) extractorFragmentsOwned(ctx context.Context, extractor archives.E
 		if err := file.fragments(ctx, owned, yield, false, false); err != nil {
 			return err
 		}
-		return s.budget.err
+		_, err = s.budget.remaining()
+		return err
 	})
 
 	if err != nil {
@@ -522,6 +560,25 @@ func (s *File) decompressorFragmentsOwned(ctx context.Context, decompressor arch
 			s.archiveFailure(yield, err)
 		}
 	}
+}
+
+// Temporary storage has its own limit. Only the upstream entry or decoder
+// reader charges expanded bytes. Probe EOF without writing past the cap.
+func copyArchive(ctx context.Context, dst io.Writer, src io.Reader, limit int64) error {
+	r := archiveDrainReader{ctx: ctx, reader: src}
+	n, err := io.Copy(dst, io.LimitReader(r, limit))
+	if err != nil || n < limit {
+		return err
+	}
+	var probe [1]byte
+	_, err = io.ReadFull(r, probe[:])
+	if err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("temporary archive copy exceeds %d bytes", limit)
 }
 
 // Drain through Read, not an optional WriterTo fast path. In particular, LZ4's
