@@ -202,6 +202,12 @@ func Test_createScmLink(t *testing.T) {
 			finding:   scmLinkFinding("20553ad96a4a080c94a54d677db97eed8ce2560d", "metrics/% of sales/.env", 25, 25),
 			want:      "https://github.com/gitleaks/test/blob/20553ad96a4a080c94a54d677db97eed8ce2560d/metrics/%25%20of%20sales/.env#L25",
 		},
+		"github - fragment and query characters in path": {
+			platform:  "github",
+			remoteURL: "https://github.com/gitleaks/test",
+			finding:   scmLinkFinding("20553ad96a4a080c94a54d677db97eed8ce2560d", "src/C#/why?.cs", 7, 7),
+			want:      "https://github.com/gitleaks/test/blob/20553ad96a4a080c94a54d677db97eed8ce2560d/src/C%23/why%3F.cs#L7",
+		},
 		"github - multi line": {
 			platform:  "github",
 			remoteURL: "https://github.com/gitleaks/test",
@@ -241,6 +247,13 @@ func Test_createScmLink(t *testing.T) {
 			remoteURL: "https://dev.azure.com/exampleorganisation/exampleproject/_git/exampleRepository",
 			finding:   scmLinkFinding("20553ad96a4a080c94a54d677db97eed8ce2560d", "examplefile.json", 25, 25),
 			want:      "https://dev.azure.com/exampleorganisation/exampleproject/_git/exampleRepository/commit/20553ad96a4a080c94a54d677db97eed8ce2560d?path=/examplefile.json&line=25&lineStartColumn=1&lineEndColumn=10000000&type=2&lineStyle=plain&_a=files",
+		},
+
+		"azuredevops - fragment character in path": {
+			platform:  "azuredevops",
+			remoteURL: "https://dev.azure.com/exampleorganisation/exampleproject/_git/exampleRepository",
+			finding:   scmLinkFinding("20553ad96a4a080c94a54d677db97eed8ce2560d", "src/C#/app.json", 25, 25),
+			want:      "https://dev.azure.com/exampleorganisation/exampleproject/_git/exampleRepository/commit/20553ad96a4a080c94a54d677db97eed8ce2560d?path=/src/C%23/app.json&line=25&lineStartColumn=1&lineEndColumn=10000000&type=2&lineStyle=plain&_a=files",
 		},
 
 		// Azure DevOps
