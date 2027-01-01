@@ -1559,6 +1559,38 @@ func TestGenericCredentialURI(t *testing.T) {
 	assert.Equal(t, []string{"mongodb-connection-string"}, mongodbRules)
 }
 
+func TestJWTBase64URLHeaderDefaultConfig(t *testing.T) {
+	cfg, err := config.Default()
+	require.NoError(t, err)
+
+	headerStart := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXl"
+	headerEnd := "In0"
+	payload := "eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0"
+	signature := "ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5"
+	tests := map[string]string{
+		"hyphen":     headerStart + "-fn5-" + headerEnd + "." + payload + "." + signature,
+		"underscore": headerStart + "_Pz8_" + headerEnd + "." + payload + "." + signature,
+	}
+	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
+		t.Run(engine.Version(), func(t *testing.T) {
+			scanner := mustNew(t, cfg, WithRegexEngine(engine), WithWorkers(1))
+			for name, token := range tests {
+				t.Run(name, func(t *testing.T) {
+					detected := scanner.ScanString("token = \"" + token + "\"")
+					var findings []report.Finding
+					for _, finding := range detected {
+						if finding.RuleID == "jwt" {
+							findings = append(findings, finding)
+						}
+					}
+					require.Len(t, findings, 1)
+					assert.Equal(t, token, findings[0].Match.Value)
+				})
+			}
+		})
+	}
+}
+
 func TestComponentProximity(t *testing.T) {
 	tests := []struct {
 		name              string
