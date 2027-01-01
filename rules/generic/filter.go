@@ -66,6 +66,12 @@ func buildGenericAPIKeyFilter() string {
 || containsAny(finding["secret"], ` + exprStringListInline(genericAPIKeyStopWords) + `)
 || (matchesAny(finding["secret"], [` + "`^C\\.[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$`" + `]) && matchesAny(finding["match"], [` + "`=[ \\t]*C\\.`" + `]))
 || matchesAny(genericMatchContext, [` + "`" + genericAPIKeyMatchFilter + "`" + `])
+// GitHub Actions cache steps print the cache key, a name plus a file hash.
+// A match that runs into JSON or the next line is still reported.
+|| (matchesAny(finding["match"], [` + "`^key: [A-Za-z0-9]`" + `])
+  && matchesAny(finding["fragment_raw"][
+    max(finding["match_start_idx"] - 40, finding["match_line_start_idx"]):finding["match_start_idx"]
+  ], [` + "`\\bCache (?:restored from|saved with(?: the)?) $`" + `]))
 || matchesAny(finding["line"], [
   ` + "`--mount=type=secret,`" + `,
   ` + "`import[ \\t]+{[ \\t\\w,]+}[ \\t]+from[ \\t]+['\"][^'\"]+['\"]`" + `
