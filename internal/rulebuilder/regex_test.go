@@ -436,6 +436,7 @@ func TestUniqueTokenRegex(t *testing.T) {
 				"{secret: abc}",        // flow map
 				"{{{abc}}}",
 				"<str>abc</str>", // element content
+				"abc\x00next",    // string in a binary
 			},
 			invalidStrings: []string{
 				"abcabc",
@@ -729,6 +730,7 @@ func TestURLQueryParamSecretSuffix(t *testing.T) {
 		{"space", at(" rest"), true},
 		{"newline", at("\nrest"), true},
 		{"tab", at("\trest"), true},
+		{"NUL", at("\x00rest"), true},
 		{"escaped n", at(`\nrest`), true},
 		{"escaped r", at(`\rrest`), true},
 		{"percent-encoded ampersand", at("%26other=1"), true},

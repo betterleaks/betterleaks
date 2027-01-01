@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
@@ -918,13 +919,26 @@ func searchable(classes []byte, i int) bool {
 	return common*4 >= common+absent
 }
 
-// decodeText classifies raw blob content as text or binary and serves as the
-// single seam for text decoding (e.g., UTF-16).
+// decodeText classifies raw blob content as text or binary and decodes UTF-16
+// text so that it diffs by line.
 func decodeText(ctx context.Context, raw string) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
-	return raw, strings.IndexByte(raw[:min(len(raw), binarySniffBytes)], 0) >= 0, nil
+	if isBinary(raw) {
+		return raw, true, nil
+	}
+	return codec.DecodeUTF16(raw), false, nil
+}
+
+// isBinary is Git's binary check, except that NULs don't count if nearly all of
+// them pad UTF-16 text. A few can remain in such a file: a stray NUL, or
+// characters like U+4E00 that come before the first ASCII. The shortest text
+// that is recognized has eight, so one can always remain.
+func isBinary(raw string) bool {
+	raw = raw[:min(len(raw), binarySniffBytes)]
+	nuls := strings.Count(raw, "\x00")
+	return nuls > 0 && strings.Count(codec.DecodeUTF16(raw), "\x00")*8 > nuls
 }
 
 func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool) (string, bool, error) {

@@ -60,7 +60,7 @@ var _ = rulebuilder.Add(config.Rule{
 	// After inspecting dozens of secrets, I'm fairly confident that they start with `xxx\dQ~`.
 	// However, this may not be (entirely) true, and this rule might need to be further refined in the future.
 	// Furthermore, it's possible that secrets have a checksum that could be used to further constrain this pattern.
-	Regex: `(?:^|[\\'"\x60\s>=:(,)])([a-zA-Z0-9_~.]{3}\dQ~[a-zA-Z0-9_~.-]{31,34})(?:$|[\\'"\x60\s<),])`, // wtf, Go? https://github.com/golang/go/issues/18221
+	Regex: `(?:^|[\\'"\x60\s>=:(,)\x00])([a-zA-Z0-9_~.]{3}\dQ~[a-zA-Z0-9_~.-]{31,34})(?:$|[\\'"\x60\s<),\x00])`, // wtf, Go? https://github.com/golang/go/issues/18221
 	// The regex requires a digit immediately before `Q~`, so enumerate
 	// the ten digit-prefixed forms instead of the much looser `q~`.
 	Keywords: []string{
@@ -82,6 +82,13 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	AnalyzeExpr: azureServicePrincipalAnalyzeExpr,
 	Tests: []config.RuleTest{
+		{
+			Name:  "string in a binary",
+			Input: "azure_tenant_id=72f988bf-86f1-41af-91ab-2d7cd011db47\x00azure_client_id=f47ac10b-58cc-4372-a567-0e02b2c3d479\x00bP88Q~rcBcYjzzOhg1Hnn76Wm3jGgakZiZ.8vMgR\x00next",
+			Expect: []config.ExpectedFinding{
+				{Secret: "bP88Q~rcBcYjzzOhg1Hnn76Wm3jGgakZiZ.8vMgR", ComponentSets: []map[string]string{{"azure-client-id": "f47ac10b-58cc-4372-a567-0e02b2c3d479", "azure-tenant-id": "72f988bf-86f1-41af-91ab-2d7cd011db47"}}},
+			},
+		},
 		{
 			Name:  "true positive 1",
 			Input: "client_secret=bP88Q~rcBcYjzzOhg1Hnn76Wm3jGgakZiZ.8vMgR\nazure_tenant_id=72f988bf-86f1-41af-91ab-2d7cd011db47\nazure_client_id=f47ac10b-58cc-4372-a567-0e02b2c3d479",

@@ -392,6 +392,7 @@ var assignmentContexts = map[string]string{
 	// "": "",
 
 	// Miscellaneous
+	"string in a binary": "\x00{I}_TOKEN={s}\x00next\x00",
 	// TODO: "url - basic auth":      `https://{i}:{s}@example.com/`,
 	// TODO: "url - query parameter": "https://example.com?{i}Token={s}&fooBar=baz",
 	// TODO: "comment - slash": "//{s} is the password",

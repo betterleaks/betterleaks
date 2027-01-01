@@ -646,6 +646,15 @@ common image and font extensions. Binary files that pass
 the configured path exclusions are scanned for matching byte sequences; this
 does not extract rendered text from documents or images.
 
+UTF-16 text is decoded before detection in files, Git content, patches and
+stdin, including text in a file that also contains other encodings. Text from
+provider APIs, such as issues and gists, is scanned as received. Without a
+byte-order mark at the start of the file, UTF-16 is recognized by eight
+consecutive ASCII characters, and non-ASCII text before them can stay undecoded.
+Reported lines and columns refer to the decoded text. UTF-16 inside Base64, as
+in PowerShell's `-EncodedCommand`, is decoded by the same rules, but without a
+byte-order mark it must also be little-endian and start with a Latin character.
+
 ```sh
 # current directory
 betterleaks filesystem .
@@ -972,9 +981,10 @@ link that 404s. Findings without a link show
 ### Limits and incomplete scans
 
 Git history scans compare text lines. If a changed file contains a NUL byte
-in its first 8,000 bytes, Betterleaks checks it for a supported archive and
-skips the binary diff. Use `--include=objects` to scan the stored blobs,
-including binary content, subject to the configured limits.
+in its first 8,000 bytes and isn't mostly [UTF-16 text](#filesystem-scanning),
+Betterleaks checks it for a supported archive and skips the binary diff. Use
+`--include=objects` to scan the stored blobs, including binary content, subject
+to the configured limits.
 
 - A blob larger than `--git-max-blob-mib` (default 64) is skipped with a
   warning. If rename detection would have to read a blob that large, that
@@ -2312,7 +2322,8 @@ and writes redacted text to stdout. It operates locally without provider
 requests. Use a separate output file so the shell doesn't truncate the input.
 To mask credentials in scan findings, use the [`--redact` flag](#finding-output).
 
-**Inputs excluded by the config's `prefilter` pass through unchanged.**
+**Inputs excluded by the config's `prefilter` pass through unchanged**, except
+that decoded [UTF-16 text](#filesystem-scanning) is written as UTF-8.
 Named files set the `path` attribute automatically. Use `--set-attr path=...`
 to supply or override it on stdin or files.
 

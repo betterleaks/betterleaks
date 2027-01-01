@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/alecthomas/kong"
 	configpkg "github.com/betterleaks/betterleaks/v2/config"
@@ -1284,4 +1286,71 @@ func TestGitMisnamedArchiveKeepsScanComplete(t *testing.T) {
 		paths = append(paths, f.Location.Path)
 	}
 	require.ElementsMatch(t, []string{"bundle.gz!sample.txt", "other.txt"}, paths)
+}
+
+func TestUTF16AcrossCommands(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN_[0-9]{6}'")
+	const token = "TOKEN_123456"
+	const text = "# é\r\n$token = \"" + token + "\"\r\n"
+	encode := func(order binary.AppendByteOrder, s string) []byte {
+		var out []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			out = order.AppendUint16(out, u)
+		}
+		return out
+	}
+	files := map[string][]byte{
+		"utf8.ps1":     []byte(text),
+		"le.ps1":       encode(binary.LittleEndian, text),
+		"le-bom.ps1":   encode(binary.LittleEndian, "\ufeff"+text),
+		"be.ps1":       encode(binary.BigEndian, text),
+		"be-bom.ps1":   encode(binary.BigEndian, "\ufeff"+text),
+		"appended.env": append([]byte("# é\r\n"), encode(binary.LittleEndian, "$token = \""+token+"\"\r\n")...),
+	}
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q")
+	fsArgs := []string{"fs"}
+	for name, data := range files {
+		path := filepath.Join(repo, name)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		fsArgs = append(fsArgs, path)
+	}
+	gitCmdT(t, repo, "add", ".")
+	gitCmdT(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixtures")
+
+	run := func(stdin []byte, args ...string) []report.Finding {
+		root, stdout := newTestCLI(t)
+		root.SetIn(bytes.NewReader(stdin))
+		root.SetArgs(append(args, "--validate=false", "--no-banner", "--exit-code=0", "--output=-"))
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Equal(t, report.ScanStateComplete, metadata.State)
+		return findings
+	}
+	want := run(files["utf8.ps1"], "stdin")
+	require.Len(t, want, 1)
+	require.Equal(t, 2, want[0].Location.StartLine)
+	requireSame := func(findings []report.Finding) {
+		t.Helper()
+		for _, f := range findings {
+			require.Equal(t, want[0].Match, f.Match, f.Location.Path)
+			require.Equal(t, want[0].Location.StartLine, f.Location.StartLine, f.Location.Path)
+			require.Equal(t, want[0].Location.StartColumn, f.Location.StartColumn, f.Location.Path)
+		}
+	}
+	for name, data := range files {
+		findings := run(data, "stdin")
+		require.Len(t, findings, 1, name)
+		requireSame(findings)
+	}
+	for _, args := range [][]string{
+		fsArgs,
+		{"git", repo},
+		{"git", repo, "--include=objects", "--exclude=history"},
+	} {
+		findings := run(nil, args...)
+		require.Len(t, findings, len(files), "%v", args)
+		requireSame(findings)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
 	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/redact"
@@ -99,7 +100,7 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 			content = input
 		}
 		var input strings.Builder
-		if _, err := io.Copy(&input, content); err != nil {
+		if _, err := io.Copy(&input, &codec.UTF16Reader{Source: content}); err != nil {
 			return err
 		}
 		out, err := r.Fragment(rt.Context, sources.Fragment{Raw: input.String(), Attributes: attrs})
@@ -123,7 +124,7 @@ func (c *RedactCmd) Run(cli *CLI, rt *commandRuntime) error {
 		}
 		if c.LineBuffered {
 			// Drain submitted lines before reporting a terminal input error.
-			lineErr = readRedactLines(ctx, input, func(line string) error {
+			lineErr = readRedactLines(ctx, &codec.UTF16Reader{Source: input}, func(line string) error {
 				return yield(sources.Fragment{Raw: line, Attributes: attrs}, nil)
 			})
 			return nil

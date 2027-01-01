@@ -29,6 +29,46 @@ func TestDecode(t *testing.T) {
 			expected: `token: longer-encoded-secret-test`,
 		},
 		{
+			name:     "UTF-16 in Base64, as in PowerShell's -EncodedCommand",
+			chunk:    `powershell -e JABrAGUAeQAgAD0AIAAiAHQAZQBzAHQALQBzAGUAYwByAGUAdAAiAAoA`,
+			expected: "powershell -e $key = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 with an accented comment",
+			chunk:    `powershell -e IwAgAGMAYQBmAOkACgAkAGsAZQB5ACAAPQAgACIAdABlAHMAdAAtAHMAZQBjAHIAZQB0ACIACgA=`,
+			expected: "powershell -e # café\n$key = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 that starts with an accent",
+			chunk:    `powershell -e 6QAgAD0AIAAiAHQAZQBzAHQALQBzAGUAYwByAGUAdAAiAAoA`,
+			expected: "powershell -e é = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 with a Japanese comment",
+			chunk:    `powershell -e IwAtippbCgAkAGsAZQB5ACAAPQAgACIAdABlAHMAdAAtAHMAZQBjAHIAZQB0ACIACgA=`,
+			expected: "powershell -e #設定\n$key = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 with a byte-order mark",
+			chunk:    `powershell -e //4tippbCgAkAGsAZQB5ACAAPQAgACIAdABlAHMAdAAtAHMAZQBjAHIAZQB0ACIACgA=`,
+			expected: "powershell -e 設定\n$key = \"test-secret\"\n",
+		},
+		{
+			name:     "big-endian UTF-16 in Base64, as from Java's UTF_16",
+			chunk:    `data: /v8AJABrAGUAeQAgAD0AIAAiAHQAZQBzAHQALQBzAGUAYwByAGUAdAAiAAo=`,
+			expected: "data: $key = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 with replacement character",
+			chunk:    "powershell -e " + base64.StdEncoding.EncodeToString([]byte(encodeUTF16("lossy \ufffd $key = \"test-secret\"\n", utf16LE))),
+			expected: "powershell -e lossy \ufffd $key = \"test-secret\"\n",
+		},
+		{
+			name:     "UTF-16 in Base64 with invalid trailing UTF-8 stays encoded",
+			chunk:    "data: " + base64.StdEncoding.EncodeToString([]byte(encodeUTF16("\ufeff$key = \"test-secret\"", utf16LE)+"\x00\xd8")),
+			expected: "data: " + base64.StdEncoding.EncodeToString([]byte(encodeUTF16("\ufeff$key = \"test-secret\"", utf16LE)+"\x00\xd8")),
+		},
+		{
 			name:     "no chunk",
 			chunk:    ``,
 			expected: ``,
@@ -321,6 +361,8 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte("\t\n\v\f\r\x1b~"))
 	f.Add([]byte("\xff\xfe\x00"))
+	f.Add([]byte("\xfe\xff\xff\x80"))
+	f.Add([]byte("k\x00e\x00y\x00=\x001\x00"))
 	f.Add([]byte("雪\u0301"))
 	f.Add([]byte(strings.Repeat("printable!", 31) + "\x7f"))
 	allBytes := make([]byte, 256)
@@ -336,12 +378,10 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 		// The suffix clears the minimum length and includes '+' (or '-') in
 		// every alignment, so the decoder's identifier heuristic admits it.
 		value := string(body) + "~~~~~~~~~~~~"
-		accept := true
-		for _, b := range body {
-			if b < 0x09 || b > 0x7e {
-				accept = false
-				break
-			}
+		text, accept := value, isPrintableASCII([]byte(value))
+		if value[1] == 0 || strings.HasPrefix(value, "\xff\xfe") || strings.HasPrefix(value, "\xfe\xff") {
+			text = DecodeUTF16(value)
+			accept = isText(text)
 		}
 		const prefix = "雪\x00\x1b\x7f!"
 		const neighbor = "fixture 1234~~~~"
@@ -351,14 +391,14 @@ func FuzzDecodeBase64Payload(f *testing.F) {
 			raw := prefix + token + "!" + next
 			want, count := token, 1
 			if accept {
-				want, count = value, 2
+				want, count = text, 2
 			}
 			decoded, segments := Decode(raw, nil)
 			if decoded != prefix+want+"!"+neighbor || len(segments) != count {
 				t.Fatalf("padding/alphabet %q, body %x: incorrect decoded text or segment count", enc.EncodeToString([]byte("~~~!")), body)
 			}
 			if accept {
-				start, end := OriginalRange(segments, len(prefix), len(prefix)+len(value))
+				start, end := OriginalRange(segments, len(prefix), len(prefix)+len(text))
 				assert.Equal(t, len(prefix), start)
 				assert.Equal(t, len(prefix)+len(token), end)
 			}

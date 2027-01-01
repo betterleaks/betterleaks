@@ -98,6 +98,15 @@ func TestOptionsAndGuards(t *testing.T) {
 
 	require.Error(t, r.RedactSource(t.Context(), nil, &sources.Reader{Content: strings.NewReader("x")}))
 	require.Error(t, r.RedactSource(t.Context(), io.Discard, nil))
+
+	// A string is already text. A stream may still need decoding.
+	const mixed = "\xff\xfek\x00e\x00y\x00=\x00H\x00I\x00G\x00H\x00\n\x00HIGH HIGH\n"
+	got, err = r.String(mixed)
+	require.NoError(t, err)
+	require.Equal(t, strings.ReplaceAll(mixed, "HIGH", "***"), got)
+	var streamed strings.Builder
+	require.NoError(t, r.Redact(t.Context(), &streamed, strings.NewReader(mixed)))
+	require.Equal(t, "key=***\n*** ***\n", streamed.String())
 }
 
 func TestDecodedCaptureSpans(t *testing.T) {

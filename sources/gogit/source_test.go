@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/stretchr/testify/require"
@@ -631,4 +633,64 @@ func TestObjectScanCancellationAndLinks(t *testing.T) {
 	require.NoError(t, os.Remove(dir))
 	require.NoError(t, os.Symlink(filepath.Dir(outside), dir))
 	require.ErrorContains(t, s.Fragments(t.Context(), func(sources.Fragment, error) error { t.Fatal("yield from linked object directory"); return nil }), "not a directory")
+}
+
+func TestUTF16(t *testing.T) {
+	encode := func(s string) string {
+		var out []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			out = binary.LittleEndian.AppendUint16(out, u)
+		}
+		return string(out)
+	}
+	const filler = "# 以上の設定\r\nkey = value\r\n"
+	repo := initRepo(t)
+	commitFile(t, repo, "late.env", strings.Repeat("# plain\n", 2000)+encode("TOKEN_LATE\r\n"), "append past the binary check")
+	commitFile(t, repo, "app.exe", "MZ\x00\x00\x01\x00"+encode("TOKEN_BINARY")+"\x00\x00", "binary")
+	// Neither file is binary, even with U+4E00 / U+3000 NULs before any ASCII.
+	commitFile(t, repo, "zh.env", encode("第一章\r\nTOKEN_CHINESE\r\n"), "U+4E00 before any ASCII")
+	commitFile(t, repo, "short.env", encode("第一章\r\nTOKEN_SHORT"), "U+4E00 and few other NULs")
+	commitFile(t, repo, "two_u4e00.env", encode("一一TOKEN_TWO_U4E00"), "two U+4E00 directly before token")
+	commitFile(t, repo, "wide.env", encode("　　　　設定\r\nTOKEN_WIDE\r\n"), "wide spaces before any ASCII")
+	commitFile(t, repo, "stray.env", encode("\ufeff"+filler+"\x00\r\nTOKEN_NUL\r\n"), "stray NUL")
+	commitFile(t, repo, "app.ps1", encode("\ufeff"+filler+"TOKEN_FIRST\r\n"), "create")
+	commitFile(t, repo, "app.ps1", encode("\ufeff"+filler+"TOKEN_FIRST\r\nTOKEN_SECOND\r\n"), "edit")
+	commitFile(t, repo, "app.ps1", filler+"TOKEN_FIRST\r\nTOKEN_SECOND\r\n", "convert to UTF-8")
+	// Blobs this large are checked for NULs before a delta is applied.
+	big := "\ufeff" + strings.Repeat(filler, 60_000)
+	commitFile(t, repo, "big.reg", encode(big+"TOKEN_BIG\r\n"), "big")
+	commitFile(t, repo, "big.reg", encode(big+"TOKEN_BIG\r\nTOKEN_DELTA\r\n"), "big edit")
+
+	check := func(t *testing.T) {
+		for _, archives := range []Source{
+			{RepoPath: repo},
+			{RepoPath: repo, MaxArchiveDepth: 2},
+			{RepoPath: repo, MaxArchiveDepth: 2, BuiltinArchiveFormats: true},
+		} {
+			got := map[string]string{}
+			for _, f := range collect(t, &archives) {
+				for i, line := range strings.Split(f.Raw, "\r\n") {
+					if idx := strings.Index(line, "TOKEN_"); idx >= 0 {
+						tok := line[idx:]
+						require.NotContains(t, got, tok, "reported twice")
+						got[tok] = fmt.Sprintf("%s:%d", f.Attr(sources.AttrPath), f.StartLine+i)
+					}
+				}
+			}
+			delete(got, "TOKEN_LATE") // Its fragment mixes line endings.
+			require.Equal(t, map[string]string{
+				"TOKEN_FIRST": "app.ps1:3", "TOKEN_SECOND": "app.ps1:4",
+				"TOKEN_CHINESE": "zh.env:2", "TOKEN_SHORT": "short.env:2",
+				"TOKEN_TWO_U4E00": "two_u4e00.env:1", "TOKEN_WIDE": "wide.env:2",
+				"TOKEN_NUL": "stray.env:4",
+				"TOKEN_BIG": "big.reg:120001", "TOKEN_DELTA": "big.reg:120002",
+			}, got)
+			require.True(t, slices.ContainsFunc(collect(t, &archives), func(f sources.Fragment) bool {
+				return strings.HasSuffix(f.Raw, "# plain\nTOKEN_LATE\r\n")
+			}))
+		}
+	}
+	t.Run("loose", check)
+	gitFixture(t, repo, "repack", "-adfq")
+	t.Run("packed", check)
 }
