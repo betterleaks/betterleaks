@@ -163,9 +163,9 @@ const (
 	SecretPadding     = `(?:[\s=]{0,5}` + PythonBytesQuote + `|[\x60'"\s=]{0,5})`
 	secretPrefix      = SecretPadding + `(`
 
-	// A secret ends at a quote, whitespace, a closer, an escaped newline, or
-	// the end of the text.
-	secretTerminator = `\\?['"\x60]|[\s;)]|\\[nr]|$`
+	// A secret ends at a quote, whitespace, a closer, a NUL (as strings in
+	// binaries do), an escaped newline, or the end of the text.
+	secretTerminator = `\\?['"\x60]|[\s;)\x00]|\\[nr]|$`
 	secretSuffix     = `)(?:` + secretTerminator + `)`
 	// A distinctive token also ends at a query or user-info delimiter, a
 	// comment, a list or flow-map separator, a pipe, a closing bracket, or the

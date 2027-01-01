@@ -16,7 +16,8 @@ func init() {
 	}
 }
 
-// decodeBase64 decodes base64 encoded printable ASCII characters
+// decodeBase64 decodes base64 encoded printable ASCII characters, including
+// those in UTF-16, as in PowerShell's -EncodedCommand.
 func decodeBase64(encodedValue string) string {
 	// Exit early if it doesn't seem like base64
 	if !hasByte(encodedValue, likelyBase64Chars) {
@@ -41,7 +42,16 @@ func decodeBase64(encodedValue string) string {
 	}
 	for _, encoding := range base64Encodings {
 		n, err := encoding.Decode(buffer, raw)
-		if err == nil && isPrintableASCII(buffer[:n]) {
+		if err != nil {
+			continue
+		}
+		if n > 1 && maybeUTF16(buffer[0], buffer[1]) {
+			if text := DecodeUTF16(string(buffer[:n])); isText(text) {
+				return text
+			}
+			continue
+		}
+		if isPrintableASCII(buffer[:n]) {
 			return string(buffer[:n])
 		}
 	}
@@ -84,5 +94,13 @@ func possibleBase64Prefix(value string) bool {
 	if a|b|c|d == 0xff {
 		return true
 	}
-	return printableASCII[a<<2|b>>4] && printableASCII[b<<4|c>>2] && printableASCII[c<<6|d]
+	first, second, third := a<<2|b>>4, b<<4|c>>2, c<<6|d
+	return maybeUTF16(first, second) || printableASCII[first] && printableASCII[second] && printableASCII[third]
+}
+
+// maybeUTF16 reports whether UTF-16 text can start with these bytes: a
+// byte-order mark, or a character padded with a NUL. Big-endian text needs the
+// mark, which Java writes, because other binary data often starts with a NUL.
+func maybeUTF16(first, second byte) bool {
+	return second == 0 && first != 0 || first == 0xff && second == 0xfe || first == 0xfe && second == 0xff
 }

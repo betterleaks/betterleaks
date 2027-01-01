@@ -5,7 +5,8 @@ const InnerPathSeparator = "!"
 
 // Fragment represents a fragment of a source with its meta data
 type Fragment struct {
-	// Raw is the raw content of the fragment
+	// Raw is the raw content of the fragment. Sources decode UTF-16; scanning
+	// does not.
 	Raw string
 
 	// StartLine is the line number this fragment starts on (SetDefaults sets it to 1 if unset)

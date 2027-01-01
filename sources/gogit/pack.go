@@ -432,8 +432,8 @@ func (p *packInflater) readBody(ctx context.Context, size int, prefix []byte) (s
 }
 
 func (p binarySkipPolicy) skipBinary(prefix []byte) bool {
-	return bytes.IndexByte(prefix, 0) >= 0 &&
-		(!p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix))))
+	raw := unsafe.String(unsafe.SliceData(prefix), len(prefix))
+	return isBinary(raw) && (!p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, raw))
 }
 
 var (

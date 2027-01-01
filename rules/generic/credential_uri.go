@@ -22,7 +22,7 @@ func genericCredentialURI() config.Rule {
 		ID:          "generic-credential-uri",
 		Confidence:  "medium",
 		Description: "Detected a password embedded in a service connection URI, which may expose direct access to the referenced service.",
-		Regex:       `(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://(?P<username>[^:/@\s'"\x60]{0,128}):(?P<password>[^/@\s'"\x60]{1,256})@(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)(?:[\s'"\x60#<>{}\[\],;)]|\\[nr]|$)`,
+		Regex:       `(?i)\b(?P<uri>(?P<scheme>https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|ldaps?|smtps?|ftps?|ssh)://(?P<username>[^:/@\s'"\x60\x00]{0,128}):(?P<password>[^/@\s'"\x60\x00]{1,256})@(?P<host>(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252}))(?::[0-9]{1,5})?(?:,(?:\[[0-9a-f:.%]+\]|[a-z0-9][a-z0-9._-]{0,252})(?::[0-9]{1,5})?)*(?:[/?][a-z0-9._~!$&(*+,;=:@%/?-]*)?)(?:[\s'"\x60#<>{}\[\],;)\x00]|\\[nr]|$)`,
 		ValueGroup:  4,
 		Keywords: []string{
 			"http://",
@@ -107,6 +107,13 @@ isInstructionalPlaceholder
 ])`,
 	}
 	r.Tests = []config.RuleTest{
+		{
+			Name:  "strings in a binary",
+			Input: "http://\x00:\x00@\x00postgresql://alice:hunter2@db.internal/app\x00next",
+			Expect: []config.ExpectedFinding{
+				{Secret: "hunter2", Captures: map[string]string{"host": "db.internal", "password": "hunter2", "scheme": "postgresql", "uri": "postgresql://alice:hunter2@db.internal/app", "username": "alice"}},
+			},
+		},
 		{
 			Name:  "true positive 1",
 			Input: `DATABASE_URL="postgresql://alice:hunter2@db.internal/app"`,

@@ -179,3 +179,34 @@ func TestReadUntilSafeBoundaryDoesNotRefillPastBoundary(t *testing.T) {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestFinishLine(t *testing.T) {
+	base64 := strings.Repeat("QUJD", 2000)
+	words := strings.Repeat("some text ", 500)
+	for name, tc := range map[string]struct {
+		data, rest string
+		added      int
+	}{
+		"at a line end":             {"key = value\n", "next\n", 0},
+		"inside a line":             {"key = va", "lue\nnext\n", 4},
+		"at the last byte":          {"key = value", "\n", 1},
+		"long line of words":        {words, words, base64Group + 1},
+		"token after a kilobyte":    {words, words[:base64Group-4] + "TOKEN_123456 " + words, base64Group + 9},
+		"aligned Base64":            {base64[:2*base64Group], base64, 0},
+		"Base64":                    {"cert: '" + base64[:1500], base64, 2*base64Group - 1500},
+		"Base64 that starts late":   {words, words[:1000] + base64, 1000 + base64Group},
+		"Base64 that ends the line": {base64[:1500], "QUJD\n" + base64, 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := bufio.NewReaderSize(strings.NewReader(tc.rest), 16)
+			got, err := finishLine(r, []byte(tc.data))
+			require.NoError(t, err)
+			require.Equal(t, tc.data+tc.rest[:tc.added], string(got))
+			require.Less(t, tc.added, 2*base64Group)
+		})
+	}
+
+	got, err := finishLine(bufio.NewReader(strings.NewReader("lue")), []byte("key = va"))
+	require.ErrorIs(t, err, io.EOF)
+	require.Equal(t, "key = value", string(got))
+}

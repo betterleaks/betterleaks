@@ -13,7 +13,7 @@ import (
 // Redact reads the same fragments as betterleaks stdin and writes them in
 // order. A secret split across fragments can be missed. Use [Redactor.String]
 // or [Redactor.Bytes] for a complete message, or [Redactor.RedactSource] for
-// application-defined record boundaries.
+// application-defined record boundaries. UTF-16 text is written as UTF-8.
 func (r *Redactor) Redact(ctx context.Context, dst io.Writer, src io.Reader) error {
 	return r.RedactSource(ctx, dst, &sources.Reader{Content: src})
 }

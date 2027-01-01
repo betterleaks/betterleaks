@@ -32,6 +32,9 @@ confidence = "low"
 regex = 'LOWSECRET'`)
 	// Cross a scanner fragment, blank lines, and individual reader boundaries.
 	inside := strings.Repeat("payload\n\n", 14000)
+	const utf16Text = "\xff\xfeB\x00E\x00G\x00I\x00N\x00a\x00E\x00N\x00D\x00\r\x00\n\x00BEGINvalueEND\n"
+	const utf16CJKLE = "\xff\xfe4l-N\tg}vTQ"
+	const utf16CJKBE = "\xfe\xffl4N-g\tv}QT"
 	for _, tc := range []struct {
 		file, input, want string
 		args              []string
@@ -52,6 +55,15 @@ regex = 'LOWSECRET'`)
 		{"allowed.log", "BEGINvalueEND", "BEGIN[REDACTED]END", nil},
 		{"ignored.skip", "BEGINvalueEND", "BEGINvalueEND", nil},
 		{"override.skip", "BEGINvalueEND", "BEGIN[REDACTED]END", []string{"--set-attr", "path=override.log"}},
+		{"utf16.log", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", nil},
+		{"utf16.log", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", []string{"--whole"}},
+		{"", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", []string{"--line-buffered"}},
+		{"cjk-le.txt", utf16CJKLE, "水中有白兔", nil},
+		{"cjk-le.txt", utf16CJKLE, "水中有白兔", []string{"--whole"}},
+		{"", utf16CJKLE, "水中有白兔", []string{"--line-buffered"}},
+		{"cjk-be.txt", utf16CJKBE, "水中有白兔", nil},
+		{"cjk-be.txt", utf16CJKBE, "水中有白兔", []string{"--whole"}},
+		{"", utf16CJKBE, "水中有白兔", []string{"--line-buffered"}},
 	} {
 		cli, out := newTestCLI(t)
 		var stderr bytes.Buffer
@@ -189,6 +201,13 @@ func TestRedactLineBufferedFlushesImmediately(t *testing.T) {
 	line, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "first [REDACTED]\n", line)
+
+	// The same goes for a finished line of UTF-16.
+	_, err = io.WriteString(inW, "k\x00=\x00T\x00O\x00K\x00E\x00N\x00 \x00\x2d\x4e\n\x00")
+	require.NoError(t, err)
+	line, err = reader.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "k=[REDACTED] 中\n", line)
 
 	_, err = io.WriteString(inW, "second clean")
 	require.NoError(t, err)

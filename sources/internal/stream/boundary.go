@@ -5,7 +5,12 @@ import (
 	"bytes"
 )
 
-const maxPeekSize = 25 * 1_000 // 25 KB
+const (
+	maxPeekSize = 25 * 1_000 // 25 KB
+	// base64Group is a multiple of 4 Base64 characters even after four more
+	// layers of Base64 inside it, each of which is a quarter shorter.
+	base64Group = 1024
+)
 
 var isWhitespace [256]bool
 
@@ -106,4 +111,51 @@ func readUntilSafeBoundary(r *bufio.Reader, data []byte, initialSize int, maxPee
 			return data, err
 		}
 	}
+}
+
+// finishLine extends a chunk that has no safe boundary, so that it doesn't end
+// inside a secret. It reads to the end of the line, or on a long line to the
+// end of a token. A chunk can only end inside a Base64 value at a multiple of
+// base64Group, so that the next chunk still decodes. It adds less than 2 KiB.
+func finishLine(r *bufio.Reader, data []byte) ([]byte, error) {
+	if len(data) == 0 || data[len(data)-1] == '\n' {
+		return data, nil
+	}
+	run := 0 // Base64 characters at the end of data
+	for run < len(data) && isBase64(data[len(data)-1-run]) {
+		run++
+	}
+	if run > 0 && run%base64Group == 0 {
+		return data, nil
+	}
+	if avail := r.Buffered(); avail > 0 {
+		limit := base64Group - run%base64Group
+		if peek, _ := r.Peek(min(avail, limit)); len(peek) > 0 {
+			if nl := bytes.IndexByte(peek, '\n'); nl >= 0 {
+				data = append(data, peek[:nl+1]...)
+				_, err := r.Discard(nl + 1)
+				return data, err
+			}
+		}
+	}
+	for added := 0; data[len(data)-1] != '\n'; added++ {
+		if run%base64Group == 0 && (run > 0 || added >= base64Group) {
+			break
+		}
+		c, err := r.ReadByte()
+		if err != nil {
+			return data, err
+		}
+		data = append(data, c)
+		if isBase64(c) {
+			run++
+		} else {
+			run = 0
+		}
+	}
+	return data, nil
+}
+
+func isBase64(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_'
 }

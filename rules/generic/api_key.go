@@ -63,7 +63,7 @@ func genericCredential() config.Rule {
 		Confidence:  "low",
 		Description: "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
 		Regex: `(?i)(?:` + identifier + operator + `|` + xmlIdentifier + `)` + structuredValuePrefix + `(?:<!\[CDATA\[)?` +
-			rulebuilder.SecretPadding + `(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
+			rulebuilder.SecretPadding + `(` + token + `)(?:\\?['"\x60]|[\s;\x00]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
 		Keywords: []string{
 			"access",
 			"api",
@@ -135,6 +135,7 @@ let _ = setConfidence(level);
 	}
 	r.Tests = []config.RuleTest{
 		rulebuilder.Match("assignment", `genericToken = "CLOJARS_34bf0e88955ff5a1c328d6a7491acc4f48e865a7b8dd4d70a70749037443"`, "CLOJARS_34bf0e88955ff5a1c328d6a7491acc4f48e865a7b8dd4d70a70749037443"),
+		rulebuilder.Match("string in a binary", "\x00genericToken=Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB\x00next\x00", "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
 		rulebuilder.Match("generic assignment 2", `genericToken = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"`, "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
 		rulebuilder.Match("true positive 1", "'access_token': 'eyJ0eXAioiJKV1slS3oASx=='", "eyJ0eXAioiJKV1slS3oASx=="),
 		rulebuilder.Match("true positive 2", `some_api_token_123 = "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmnt"`, "RFbD56TI2smTyVsGd5Xav0yu99ZAMPTA7z7s575klKiz9pyKl17ltLSvQmnt"),

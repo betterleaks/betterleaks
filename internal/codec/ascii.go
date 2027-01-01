@@ -1,5 +1,7 @@
 package codec
 
+import "unicode/utf8"
+
 var printableASCII [256]bool
 
 func init() {
@@ -18,6 +20,19 @@ func isPrintableASCII(b []byte) bool {
 		}
 	}
 
+	return true
+}
+
+// isText is like isPrintableASCII, but also allows other valid UTF-8 characters.
+func isText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; c < utf8.RuneSelf && !printableASCII[c] {
+			return false
+		}
+	}
 	return true
 }
 

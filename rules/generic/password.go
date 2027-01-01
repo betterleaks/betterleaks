@@ -13,7 +13,7 @@ func genericPassword() config.Rule {
 	quotedPassword := rulebuilder.PythonBytesPrefix + `?` + dqPassword
 	// Newline/container padding is only for quoted literals. Applying it to
 	// unquoted values would turn YAML child fields into passwords.
-	passwordLiteral := structuredValuePrefix + `(?:` + rulebuilder.PythonBytesPrefix + `?(?:` + dqPassword + `|` + sqPassword + `)|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;][^\s'"\x60,;]{4,249})`
+	passwordLiteral := structuredValuePrefix + `(?:` + rulebuilder.PythonBytesPrefix + `?(?:` + dqPassword + `|` + sqPassword + `)|\x60((?:\\.|[^\x60\\\r\n]){5,250})\x60)|[ \t]{0,5}([^:=\s'"\x60,;\x00][^\s'"\x60,;\x00]{4,249})`
 	passwordAssignmentRegex := `(?:passw(?:or)?d|psw|[_.-]pw)\b[ \t'"\\]{0,3}(?:(?:=>|:=|=|:)(?:` + passwordLiteral + `)|,` + jsonRecordValue + quotedPassword + `)(?:[ \t]*[,;)}\]\x60\r\n]|[ \t]+(?:#|//|/\*|--)|[ \t]*$|\\[nr])`
 	// Require an opening tag as well as a closing tag, so URLs ending in
 	// "password>" cannot lend context to HTML link text.
@@ -235,6 +235,7 @@ matchesAny(finding["secret"], [
 	}
 	r.Tests = []config.RuleTest{
 		rulebuilder.Match("true positive 1", "password: hunter2", "hunter2"),
+		rulebuilder.NoMatch("strings in a binary", "setPassword:\x00Mismatch\x00connect(\x00host=db\x00\n"),
 		rulebuilder.Match("true positive 2", "password: Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB", "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"),
 		rulebuilder.Match("true positive 3", `password = "the quick brown fox jumps over lazy dogs"`, "the quick brown fox jumps over lazy dogs"),
 		rulebuilder.Match("true positive 4", `password = "MyPassword123!"`, "MyPassword123!"),
