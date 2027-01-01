@@ -513,6 +513,71 @@ func TestGitLabValidationKeepsGranularInputPrivate(t *testing.T) {
 	assert.Nil(t, result.Analysis["scopes"])
 }
 
+func TestGitLabJobTokenValidationUsesJobEndpoint(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		status     report.ValidationStatus
+	}{
+		{
+			name:       "running job",
+			statusCode: http.StatusOK,
+			body:       `{"id":8,"status":"running","web_url":"https://gitlab.com/group/project/-/jobs/8"}`,
+			status:     report.ValidationStatusValid,
+		},
+		{
+			name:       "finished job",
+			statusCode: http.StatusUnauthorized,
+			body:       `{"message":"401 Unauthorized"}`,
+			status:     report.ValidationStatusInvalid,
+		},
+		{
+			name:       "forbidden",
+			statusCode: http.StatusForbidden,
+			body:       `{"message":"403 Forbidden"}`,
+			status:     report.ValidationStatusUnknown,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests := 0
+			runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(request *http.Request) (*http.Response, error) {
+				requests++
+				assert.Equal(t, http.MethodGet, request.Method)
+				assert.Equal(t, "https://gitlab.com/api/v4/job", request.URL.String())
+				assert.Equal(t, "fixture-secret", request.Header.Get("JOB-TOKEN"))
+				assert.Empty(t, request.Header.Get("PRIVATE-TOKEN"))
+				return &http.Response{
+					StatusCode: test.statusCode,
+					Body:       io.NopCloser(strings.NewReader(test.body)),
+				}, nil
+			})})
+			require.NoError(t, err)
+
+			program, err := runtime.CompileValidation(gitlabJobTokenExpr)
+			require.NoError(t, err)
+			value, err := runtime.EvalValidation(
+				t.Context(),
+				program,
+				map[string]string{"rule_id": "gitlab-cicd-job-token", "secret": "fixture-secret"},
+				nil,
+				nil,
+				exprruntime.EvalOptions{},
+			)
+			require.NoError(t, err)
+			result := provider.ParseResult(value.Value)
+
+			assert.Equal(t, 1, requests)
+			assert.Equal(t, test.status, result.Status)
+			if test.status == report.ValidationStatusValid {
+				assert.Equal(t, map[string]any{"web_url": "https://gitlab.com/group/project/-/jobs/8"}, result.Metadata)
+			}
+		})
+	}
+}
+
 func TestGitLabAnalysisLooksUpMissingFineGrainedPermissionDetails(t *testing.T) {
 	var requests []string
 	runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(request *http.Request) (*http.Response, error) {
