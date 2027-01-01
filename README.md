@@ -274,6 +274,7 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 - [Chainloop](https://github.com/chainloop-dev/chainloop)
 - [Chezmoi](https://github.com/twpayne/chezmoi)
 - [CodeRabbit](https://www.coderabbit.ai/)
+- [Douve](https://github.com/soulbah/douve)
 - [Entire.io](https://entire.io/)
 - [GAMSPy](https://github.com/GAMS-dev/gamspy)
 - [Kingfisher](https://github.com/mongodb/kingfisher)
