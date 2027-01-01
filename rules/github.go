@@ -135,17 +135,28 @@ var _ = rulebuilder.Add(config.Rule{
 	},
 })
 
+// GET /app accepts only a GitHub App JWT, so it rejects every ghu_ and ghs_
+// token. A user access token (ghu_) can read the authenticated user; an
+// installation token (ghs_) can always list the repositories it was granted.
+// https://docs.github.com/en/rest/users/users#get-the-authenticated-user
+// https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation
 // TODO add permissions once the config schema has a stable place for them.
-const githubAppTokenExpr = `let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com"); (let r = http.get(base_url + "/app", {
-      "Accept": "application/vnd.github+json",
-      "Authorization": "Bearer " + finding["secret"]
-    }); r.status == 200 && (r.json?.slug ?? "") != "" ? {
-      "result": "valid",
-      "metadata": {"slug": (r.json?.slug ?? ""), "name": (r.json?.name ?? ""), "html_url": (r.json?.html_url ?? ""), "external_url": (r.json?.external_url ?? "")}
-    } : r.status in [401, 403] ? {
-      "result": "invalid",
-      "reason": "Unauthorized"
-    } : validate.unknown(r))`
+const githubAppTokenExpr = `let base_url = env.getOrDefault("GITHUB_BASE_URL", "https://api.github.com");
+let installation = finding["secret"] startsWith "ghs_";
+let r = http.get(base_url + (installation ? "/installation/repositories?per_page=1" : "/user"), {
+  "Accept": "application/vnd.github+json",
+  "Authorization": "Bearer " + finding["secret"]
+});
+installation && r.status == 200 && r.json?.total_count != nil ? {
+  "result": "valid",
+  "metadata": {"repository_selection": (r.json?.repository_selection ?? ""), "total_count": r.json.total_count}
+} : !installation && r.status == 200 && (r.json?.login ?? "") != "" ? {
+  "result": "valid",
+  "metadata": {"login": (r.json?.login ?? ""), "html_url": (r.json?.html_url ?? "")}
+} : r.status == 401 ? {
+  "result": "invalid",
+  "reason": "Unauthorized"
+} : validate.unknown(r)`
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:           "github-app-token",
