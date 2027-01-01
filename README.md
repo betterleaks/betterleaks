@@ -281,6 +281,7 @@ Projects and organizations that run Betterleaks. Open a pull request to add your
 - [MegaLinter](https://megalinter.io)
 - [Moyai](https://moyai.ai/)
 - [Nhost](https://github.com/nhost/nhost)
+- [OKForest](https://github.com/okforest/validate-action)
 - [Pipeleek](https://github.com/CompassSecurity/pipeleek)
 - [Siemens](https://github.com/siemens)
 - [Veridox](https://veridox.ai)
