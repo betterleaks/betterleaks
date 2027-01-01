@@ -25,6 +25,7 @@ type Result struct {
 	Reason   string                  // human-readable explanation
 	Metadata map[string]any          // explicit public metadata
 	Analysis map[string]any          // private fields passed only to credential analysis
+	JSON     any                     // private response JSON passed only to credential analysis
 }
 
 // ParseResult interprets the expression output value into a Result.

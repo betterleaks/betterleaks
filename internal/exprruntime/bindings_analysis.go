@@ -2,6 +2,8 @@ package exprruntime
 
 import (
 	"fmt"
+
+	"github.com/expr-lang/expr/ast"
 )
 
 // The result parser remains the authority for the public capability schema.
@@ -14,6 +16,37 @@ var analysisCapabilityOrder = [...]string{
 	"create_credentials",
 	"manage_users",
 	"admin",
+}
+
+// validationUses counts how a program uses validation: every mention, and those
+// that only read a named field other than json, such as validation.analysis.
+type validationUses struct {
+	all, otherFields int
+}
+
+func (u *validationUses) Visit(node *ast.Node) {
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		if n.Value == "validation" || n.Value == "$env" {
+			u.all++
+		}
+	case *ast.MemberNode:
+		object, ok := n.Node.(*ast.IdentifierNode)
+		if !ok || object.Value != "validation" {
+			return
+		}
+		if field, ok := n.Property.(*ast.StringNode); ok && field.Value != "json" {
+			u.otherFields++
+		}
+	}
+}
+
+// readsResponseJSON is true unless every use of validation names another field,
+// so an indirect read such as let v = validation; v.json counts.
+func readsResponseJSON(node ast.Node) bool {
+	var uses validationUses
+	ast.Walk(&node, &uses)
+	return uses.all > uses.otherFields
 }
 
 func analysisNamespace() map[string]any {

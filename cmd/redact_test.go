@@ -32,6 +32,9 @@ confidence = "low"
 regex = 'LOWSECRET'`)
 	// Cross a scanner fragment, blank lines, and individual reader boundaries.
 	inside := strings.Repeat("payload\n\n", 14000)
+	const utf16Text = "\xff\xfeB\x00E\x00G\x00I\x00N\x00a\x00E\x00N\x00D\x00\r\x00\n\x00BEGINvalueEND\n"
+	const utf16CJKLE = "\xff\xfe4l-N\tg}vTQ"
+	const utf16CJKBE = "\xfe\xffl4N-g\tv}QT"
 	for _, tc := range []struct {
 		file, input, want string
 		args              []string
@@ -52,6 +55,15 @@ regex = 'LOWSECRET'`)
 		{"allowed.log", "BEGINvalueEND", "BEGIN[REDACTED]END", nil},
 		{"ignored.skip", "BEGINvalueEND", "BEGINvalueEND", nil},
 		{"override.skip", "BEGINvalueEND", "BEGIN[REDACTED]END", []string{"--set-attr", "path=override.log"}},
+		{"utf16.log", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", nil},
+		{"utf16.log", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", []string{"--whole"}},
+		{"", utf16Text, "BEGIN[REDACTED]END\r\nBEGIN[REDACTED]END\n", []string{"--line-buffered"}},
+		{"cjk-le.txt", utf16CJKLE, "水中有白兔", nil},
+		{"cjk-le.txt", utf16CJKLE, "水中有白兔", []string{"--whole"}},
+		{"", utf16CJKLE, "水中有白兔", []string{"--line-buffered"}},
+		{"cjk-be.txt", utf16CJKBE, "水中有白兔", nil},
+		{"cjk-be.txt", utf16CJKBE, "水中有白兔", []string{"--whole"}},
+		{"", utf16CJKBE, "水中有白兔", []string{"--line-buffered"}},
 	} {
 		cli, out := newTestCLI(t)
 		var stderr bytes.Buffer
@@ -89,26 +101,37 @@ func TestRedactWorkerDefaults(t *testing.T) {
 }
 
 func TestRedactEncodedGitHubToken(t *testing.T) {
-	t.Setenv("BETTERLEAKS_CONFIG", "")
-	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	parallel := os.Getenv("BETTERLEAKS_CONFIG") == "" && os.Getenv("BETTERLEAKS_CONFIG_TOML") == ""
+	if parallel {
+		t.Parallel()
+	} else {
+		t.Setenv("BETTERLEAKS_CONFIG", "")
+		t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	}
 	payload := "token=ghp_" + strings.Repeat("aB3dE5fG7hI9", 3)
 	input := "echo " + base64.StdEncoding.EncodeToString([]byte(payload)) + "\n"
 	const masked = "echo [REDACTED]\n"
 	for _, tc := range []struct {
+		name  string
 		flags []string
 		want  string
 	}{
-		{nil, masked},
-		{[]string{"--whole"}, masked},
-		{[]string{"--line-buffered"}, masked},
-		{[]string{"--line-buffered", "-j", "1"}, masked},
-		{[]string{"--max-decode-depth=0"}, input},
+		{"default", nil, masked},
+		{"whole", []string{"--whole"}, masked},
+		{"line-buffered", []string{"--line-buffered"}, masked},
+		{"line-buffered-1", []string{"--line-buffered", "-j", "1"}, masked},
+		{"no-decode", []string{"--max-decode-depth=0"}, input},
 	} {
-		cli, out := newTestCLI(t)
-		cli.SetIn(strings.NewReader(input))
-		cli.SetArgs(append([]string{"redact"}, tc.flags...))
-		require.NoError(t, cli.Execute())
-		require.Equal(t, tc.want, out.String(), "flags: %v", tc.flags)
+		t.Run(tc.name, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
+			cli, out := newTestCLI(t)
+			cli.SetIn(strings.NewReader(input))
+			cli.SetArgs(append([]string{"redact"}, tc.flags...))
+			require.NoError(t, cli.Execute())
+			require.Equal(t, tc.want, out.String(), "flags: %v", tc.flags)
+		})
 	}
 }
 
@@ -178,6 +201,13 @@ func TestRedactLineBufferedFlushesImmediately(t *testing.T) {
 	line, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	require.Equal(t, "first [REDACTED]\n", line)
+
+	// The same goes for a finished line of UTF-16.
+	_, err = io.WriteString(inW, "k\x00=\x00T\x00O\x00K\x00E\x00N\x00 \x00\x2d\x4e\n\x00")
+	require.NoError(t, err)
+	line, err = reader.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "k=[REDACTED] 中\n", line)
 
 	_, err = io.WriteString(inW, "second clean")
 	require.NoError(t, err)
@@ -259,8 +289,13 @@ func TestRedactShortWriteFailsAllModes(t *testing.T) {
 }
 
 func TestRedactRepeatedSecrets(t *testing.T) {
-	t.Setenv("BETTERLEAKS_CONFIG", "")
-	t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	parallel := os.Getenv("BETTERLEAKS_CONFIG") == "" && os.Getenv("BETTERLEAKS_CONFIG_TOML") == ""
+	if parallel {
+		t.Parallel()
+	} else {
+		t.Setenv("BETTERLEAKS_CONFIG", "")
+		t.Setenv("BETTERLEAKS_CONFIG_TOML", "")
+	}
 
 	basicCred := "admin:" + "Hunter2Secret99"
 	bearerTok := "cfcabd11c7ed9a41" + "b1a3e063c32d5114"
@@ -268,26 +303,30 @@ func TestRedactRepeatedSecrets(t *testing.T) {
 		`TOKEN=` + bearerTok + ` && curl -H "Authorization: Bearer ` + bearerTok + `" https://example.com` + "\n"
 	want := "PASS=[REDACTED_1] && curl -u [REDACTED_1] https://example.com\n" +
 		`TOKEN=[REDACTED_2] && curl -H "Authorization: Bearer [REDACTED_2]" https://example.com` + "\n"
-
-	for _, flags := range [][]string{nil, {"--whole"}, {"--line-buffered"}} {
-		cli, out := newTestCLI(t)
-		cli.SetIn(strings.NewReader(input))
-		cli.SetArgs(append([]string{"redact", "--confidence=high", "--replacement=[REDACTED_{n}]"}, flags...))
-		require.NoError(t, cli.Execute())
-		require.Equal(t, want, out.String(), "flags: %v", flags)
-	}
-
 	// Cross-line uncontextualized repeat is masked with --whole, while --line-buffered stays per line.
 	multiLine := "PASS=" + basicCred + "\ncurl -u " + basicCred + " https://example.com\n"
-	cliWhole, outWhole := newTestCLI(t)
-	cliWhole.SetIn(strings.NewReader(multiLine))
-	cliWhole.SetArgs([]string{"redact", "--confidence=high", "--whole"})
-	require.NoError(t, cliWhole.Execute())
-	require.Equal(t, "PASS=[REDACTED]\ncurl -u [REDACTED] https://example.com\n", outWhole.String())
 
-	cliLine, outLine := newTestCLI(t)
-	cliLine.SetIn(strings.NewReader(multiLine))
-	cliLine.SetArgs([]string{"redact", "--confidence=high", "--line-buffered"})
-	require.NoError(t, cliLine.Execute())
-	require.Equal(t, "PASS="+basicCred+"\ncurl -u [REDACTED] https://example.com\n", outLine.String())
+	for _, tc := range []struct {
+		name  string
+		input string
+		args  []string
+		want  string
+	}{
+		{"default", input, []string{"redact", "--confidence=high", "--replacement=[REDACTED_{n}]"}, want},
+		{"whole", input, []string{"redact", "--confidence=high", "--replacement=[REDACTED_{n}]", "--whole"}, want},
+		{"line-buffered", input, []string{"redact", "--confidence=high", "--replacement=[REDACTED_{n}]", "--line-buffered"}, want},
+		{"multiline-whole", multiLine, []string{"redact", "--confidence=high", "--whole"}, "PASS=[REDACTED]\ncurl -u [REDACTED] https://example.com\n"},
+		{"multiline-line-buffered", multiLine, []string{"redact", "--confidence=high", "--line-buffered"}, "PASS=" + basicCred + "\ncurl -u [REDACTED] https://example.com\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if parallel {
+				t.Parallel()
+			}
+			cli, out := newTestCLI(t)
+			cli.SetIn(strings.NewReader(tc.input))
+			cli.SetArgs(tc.args)
+			require.NoError(t, cli.Execute())
+			require.Equal(t, tc.want, out.String(), "args: %v", tc.args)
+		})
+	}
 }

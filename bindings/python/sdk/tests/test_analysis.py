@@ -1,5 +1,6 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 from threading import Thread
 
 import pytest
@@ -28,6 +29,16 @@ let account = http.get("ORIGIN/account", {"X-Fixture": finding.secret}).json;
 """
 
 
+class _LocalHTTPServer(HTTPServer):
+    def server_bind(self):
+        # Skip HTTPServer's socket.getfqdn() call, which stalls ~35s on macOS
+        # CI runners waiting for reverse DNS on 127.0.0.1.
+        TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 @pytest.fixture
 def provider():
     credentials = {"DEMO_SAMPLE": "valid"}
@@ -48,7 +59,7 @@ def provider():
             self.end_headers()
             self.wfile.write(response.encode())
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    with _LocalHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
         try:

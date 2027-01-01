@@ -48,7 +48,7 @@ func TestObjectCachePrefersCostlyObjects(t *testing.T) {
 type referenceCache struct {
 	max, bytes int64
 	clock      float64
-	entries    map[Hash]*cacheEntry
+	entries    map[Hash]*gdsEntry[Hash, EncodedObject]
 }
 
 func (r *referenceCache) get(id Hash) bool {
@@ -67,10 +67,10 @@ func (r *referenceCache) put(id Hash, size int64, work float64) {
 		return
 	}
 	value := work / float64(max(size, 1))
-	r.entries[id] = &cacheEntry{id: id, object: nil, size: FileSize(size), value: value, priority: r.clock + value}
+	r.entries[id] = &gdsEntry[Hash, EncodedObject]{id: id, valueObj: nil, size: FileSize(size), value: value, priority: r.clock + value}
 	r.bytes += size
 	for r.bytes > r.max {
-		var lowest *cacheEntry
+		var lowest *gdsEntry[Hash, EncodedObject]
 		for _, e := range r.entries {
 			if lowest == nil || e.priority < lowest.priority {
 				lowest = e
@@ -85,7 +85,7 @@ func (r *referenceCache) put(id Hash, size int64, work float64) {
 func TestObjectCacheMatchesReference(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	c := NewObjectCache(4096)
-	ref := &referenceCache{max: 4096, bytes: 0, clock: 0, entries: map[Hash]*cacheEntry{}}
+	ref := &referenceCache{max: 4096, bytes: 0, clock: 0, entries: map[Hash]*gdsEntry[Hash, EncodedObject]{}}
 	sizes := map[int]int64{}
 	for range 20_000 {
 		n := rng.IntN(300)
@@ -111,4 +111,19 @@ func TestObjectCacheMatchesReference(t *testing.T) {
 		}
 	}
 	require.Len(t, c.queue, len(c.entries))
+}
+
+func TestUint64Cache(t *testing.T) {
+	c := NewCache[uint64, string](200)
+	c.Put(1, "cheap", 100, 100)
+	c.Put(2, "costly", 100, 10_000)
+	c.Put(3, "newer", 100, 5_000)
+	_, ok := c.Get(1)
+	require.False(t, ok)
+	v, ok := c.Get(2)
+	require.True(t, ok)
+	require.Equal(t, "costly", v)
+	c.Clear()
+	_, ok = c.Get(2)
+	require.False(t, ok)
 }

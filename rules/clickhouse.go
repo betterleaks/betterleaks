@@ -16,14 +16,15 @@ var _ = rulebuilder.Add(config.Rule{
 	Components: []config.Component{
 		{RuleID: "clickhouse-cloud-key-id"},
 	},
-	ValidateExpr: `let r = http.get("https://api.clickhouse.cloud/v1/organizations", {
-    "Authorization": "Basic " + base64.encode(bytes((components["clickhouse-cloud-key-id"]?.secret ?? "") + ":" + finding["secret"]))
-  }); r.status == 200 && (r.body contains "\"id\":") && (r.body contains "\"name\":") ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)`,
+	ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+		URL:       "https://api.clickhouse.cloud/v1/organizations",
+		BasicAuth: "{clickhouse-cloud-key-id}:{secret}",
+		Responses: rulebuilder.Responses{
+			200: rulebuilder.Conditions{rulebuilder.BodyHas(`"id":`, `"name":`): rulebuilder.Valid},
+			401: rulebuilder.Invalid,
+			403: rulebuilder.Invalid,
+		},
+	}),
 	FilterExpr: `entropy(finding["secret"]) < 3.5`,
 	Tests: []config.RuleTest{
 		{
@@ -42,6 +43,10 @@ var _ = rulebuilder.Add(config.Rule{
 		},
 		rulebuilder.NoMatch("Low entropy", "key = 4b1dXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"),
 		rulebuilder.NoMatch("Not start of a word", "key = adf4b1dbRdW3rOcB7xLthrM4BTBGK1qPLkHigpN1bXD6z"),
+		rulebuilder.Validation("active key", rulebuilder.MockResponse{Status: 200, Body: `{"id": "1", "name": "Acme"}`}, rulebuilder.Valid),
+		rulebuilder.Validation("no name", rulebuilder.MockResponse{Status: 200, Body: `{"id": "1"}`}, rulebuilder.Unknown),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("forbidden", rulebuilder.MockResponse{Status: 403}, rulebuilder.Invalid),
 	},
 })
 

@@ -9,8 +9,9 @@ const (
 	// BufferSize is the initial number of bytes read for each chunk.
 	BufferSize = 100 * 1_000 // 100 KB
 	// MaxPeekSize is the spare capacity kept in each pooled buffer for safe
-	// boundary lookahead without reallocating.
-	MaxPeekSize = 25 * 1_000 // 25 KB
+	// boundary lookahead without reallocating: 25 KB to find a blank line, and
+	// 2 KiB to finish the last line.
+	MaxPeekSize = 25*1_000 + 2*1024
 )
 
 var pool = sync.Pool{

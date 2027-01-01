@@ -10,9 +10,9 @@ import (
 	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
 )
 
-// Reader yields fragments from arbitrary text read from Content. It does not
-// infer a resource type or other provenance; callers can supply that context
-// through Attributes.
+// Reader yields fragments from arbitrary text read from Content, decoding any
+// UTF-16. It does not infer a resource type or other provenance; callers can
+// supply that context through Attributes.
 type Reader struct {
 	// Content is the stream to scan. Reader does not close it. The caller must
 	// cancel or close the underlying reader to interrupt a blocked Read;

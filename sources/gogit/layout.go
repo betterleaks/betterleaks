@@ -3,32 +3,26 @@ package gogit
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/betterleaks/betterleaks/v2/internal/gitfs"
+	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	git "github.com/go-git/go-git/v5"
 )
 
 // ErrExternalStore reports Git storage outside the scanned repository. A
-// repository can name other directories through a .git file, commondir, or
-// objects/info/alternates, and Git itself names them through
-// GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES. Following them
-// would scan content the caller did not select, so the source refuses unless
-// AllowExternalObjects is set.
+// repository can name other directories through a .git file, commondir,
+// symlinked objects directory, or objects/info/alternates, and Git itself names
+// them through GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES.
 var ErrExternalStore = errors.New("git storage is outside the scanned repository")
 
-// layout locates a repository's Git directories.
 type layout struct {
-	root   string // Work tree, or the Git directory of a bare repository.
-	gitDir string // Per-worktree state such as HEAD and logs/HEAD.
-	common string // Objects, refs, config, and branch reflogs.
+	root, gitDir, common string // Worktree/bare root, per-worktree gitDir, shared common dir.
 }
 
-// discover finds the repository containing path the way Git does: from path
-// upward, each directory is checked for a .git entry and then for being a Git
-// directory itself.
 func discover(path string) (layout, error) {
 	dir, err := filepath.Abs(path)
 	if err != nil {
@@ -43,19 +37,19 @@ func discover(path string) (layout, error) {
 	}
 	for {
 		dotGit := filepath.Join(dir, ".git")
-		info, err := os.Stat(dotGit)
-		switch {
-		case err == nil && info.IsDir():
-			return newLayout(dir, dotGit)
-		case err == nil && info.Mode().IsRegular():
+		if info, err := os.Stat(dotGit); err == nil {
+			if info.IsDir() {
+				return newLayout(dir, dotGit)
+			}
+			if !info.Mode().IsRegular() {
+				return layout{}, fmt.Errorf("%s is not a file or directory", dotGit)
+			}
 			gitDir, err := readGitFile(dotGit)
 			if err != nil {
 				return layout{}, err
 			}
 			return newLayout(dir, gitDir)
-		case err == nil:
-			return layout{}, fmt.Errorf("%s is not a file or directory", dotGit)
-		case !errors.Is(err, os.ErrNotExist):
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return layout{}, err
 		}
 		if isGitDir(dir) {
@@ -71,8 +65,7 @@ func discover(path string) (layout, error) {
 
 func newLayout(root, gitDir string) (layout, error) {
 	l := layout{root: root, gitDir: gitDir, common: gitDir}
-	common, err := readSmallFile(filepath.Join(gitDir, "commondir"))
-	if err == nil {
+	if common, err := readSmallFile(filepath.Join(gitDir, "commondir")); err == nil {
 		l.common = resolveFrom(gitDir, strings.TrimSpace(common))
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return layout{}, err
@@ -85,7 +78,6 @@ func newLayout(root, gitDir string) (layout, error) {
 	return l, nil
 }
 
-// A Git directory has HEAD plus objects and refs, or a commondir that holds them.
 func isGitDir(dir string) bool {
 	if info, err := os.Stat(filepath.Join(dir, "HEAD")); err != nil || !info.Mode().IsRegular() {
 		return false
@@ -93,9 +85,9 @@ func isGitDir(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, "commondir")); err == nil {
 		return true
 	}
-	objects, objectsErr := os.Stat(filepath.Join(dir, "objects"))
-	refs, refsErr := os.Stat(filepath.Join(dir, "refs"))
-	return objectsErr == nil && refsErr == nil && objects.IsDir() && refs.IsDir()
+	objects, oErr := os.Stat(filepath.Join(dir, "objects"))
+	refs, rErr := os.Stat(filepath.Join(dir, "refs"))
+	return oErr == nil && rErr == nil && objects.IsDir() && refs.IsDir()
 }
 
 func readGitFile(path string) (string, error) {
@@ -111,20 +103,14 @@ func readGitFile(path string) (string, error) {
 	return resolveFrom(filepath.Dir(path), strings.TrimSpace(target)), nil
 }
 
-// storeRoot returns the directory that must contain all Git storage. A linked
-// worktree's Git directory lives in its main repository; it is accepted when
-// that repository registered this worktree, which an unrelated directory
-// cannot forge.
 func (l layout) storeRoot() (string, error) {
 	root, err := filepath.EvalSymlinks(l.root)
 	if err != nil {
 		return "", err
 	}
-	inside, err := within(root, l.gitDir)
-	if err != nil {
+	if inside, err := within(root, l.gitDir); err != nil {
 		return "", err
-	}
-	if !inside {
+	} else if !inside {
 		main, ok := l.registeredWorktree()
 		if !ok {
 			return "", fmt.Errorf("%w: %s", ErrExternalStore, l.gitDir)
@@ -137,8 +123,6 @@ func (l layout) storeRoot() (string, error) {
 	return root, nil
 }
 
-// git worktree add creates <main>/worktrees/<name> and records the worktree's
-// .git file in its gitdir file.
 func (l layout) registeredWorktree() (string, bool) {
 	worktrees := filepath.Dir(l.gitDir)
 	if filepath.Base(worktrees) != "worktrees" || !samePath(l.common, filepath.Dir(worktrees)) {
@@ -156,63 +140,27 @@ func (l layout) registeredWorktree() (string, bool) {
 	return main, err == nil
 }
 
-// alternates lists the object directories Git would read, in Git's precedence
-// order: the directories named by GIT_OBJECT_DIRECTORY and
-// GIT_ALTERNATE_OBJECT_DIRECTORIES come before objects/info/alternates. A
-// receive-pack quarantine names its objects this way, so a hook that inherits
-// the environment can scan the pushed objects in-process.
-func (l layout) alternates() ([]string, error) {
-	fromFile, err := readAlternates(storageFS(l.common))
-	if err != nil {
-		return nil, err
-	}
-	fromEnv, err := objectDirsFromEnv()
-	if err != nil {
-		return nil, err
-	}
-	return append(fromEnv, fromFile...), nil
-}
-
-// objectDirsFromEnv returns the object directories named by the environment, as
-// absolute paths. GIT_OBJECT_DIRECTORY names one directory; it is taken
-// literally, as Git does. GIT_ALTERNATE_OBJECT_DIRECTORIES names a list
-// separated by filepath.ListSeparator, where an entry beginning with '"' is a
-// C-quoted path that may itself contain the separator; other entries are
-// literal, including surrounding whitespace. Git resolves relative paths
-// against the working directory, which the process shares, so each path is made
-// absolute here for the confinement check.
 func objectDirsFromEnv() ([]string, error) {
-	var dirs []string
-	add := func(path string) error {
-		if path == "" {
-			return nil
-		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return err
-		}
-		dirs = append(dirs, abs)
-		return nil
-	}
-	if err := add(os.Getenv("GIT_OBJECT_DIRECTORY")); err != nil {
-		return nil, err
-	}
 	entries, err := splitAlternateList(os.Getenv("GIT_ALTERNATE_OBJECT_DIRECTORIES"))
 	if err != nil {
 		return nil, err
 	}
+	if objDir := os.Getenv("GIT_OBJECT_DIRECTORY"); objDir != "" {
+		entries = append([]string{objDir}, entries...)
+	}
+	dirs := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if err := add(entry); err != nil {
+		abs, err := filepath.Abs(entry)
+		if err != nil {
 			return nil, err
 		}
+		dirs = append(dirs, abs)
 	}
 	return dirs, nil
 }
 
 // splitAlternateList parses GIT_ALTERNATE_OBJECT_DIRECTORIES with Git's grammar:
-// entries are separated by filepath.ListSeparator; an entry beginning with '"'
-// is C-quoted and may contain the separator inside the quotes; other entries
-// are literal. Empty entries are dropped. Git does not trim unquoted entries.
+// entries are separated by filepath.ListSeparator; '"' starts a C-quoted path.
 func splitAlternateList(value string) ([]string, error) {
 	sep := byte(filepath.ListSeparator)
 	var entries []string
@@ -224,82 +172,62 @@ func splitAlternateList(value string) ([]string, error) {
 			}
 			entries = append(entries, unquoted)
 			i = next
-			// A separator must follow a quoted entry; skip it.
 			if i < len(value) && value[i] == sep {
 				i++
 			}
 			continue
 		}
-		j := i
-		for j < len(value) && value[j] != sep {
-			j++
-		}
-		if entry := value[i:j]; entry != "" {
-			entries = append(entries, entry)
-		}
-		i = j
-		if i < len(value) {
-			i++ // skip separator
+		if j := strings.IndexByte(value[i:], sep); j < 0 {
+			if value[i:] != "" {
+				entries = append(entries, value[i:])
+			}
+			break
+		} else {
+			if j > 0 {
+				entries = append(entries, value[i:i+j])
+			}
+			i += j + 1
 		}
 	}
 	return entries, nil
 }
 
-// unquoteCStyle decodes a C-quoted path beginning at value[start] (which is a
-// '"') the way Git's unquote_c_style does, returning the decoded path and the
-// index just past the closing quote.
 func unquoteCStyle(value string, start int) (string, int, error) {
+	const escChars, escBytes = "abfnrtv\\\"", "\a\b\f\n\r\t\v\\\""
 	var b strings.Builder
-	i := start + 1 // past opening quote
-	for i < len(value) {
+	for i := start + 1; i < len(value); {
 		c := value[i]
 		i++
-		switch c {
-		case '"':
+		if c == '"' {
 			return b.String(), i, nil
-		case '\\':
-			if i >= len(value) {
-				return "", 0, errors.New("unterminated escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
-			}
-			e := value[i]
-			i++
-			switch e {
-			case 'a':
-				b.WriteByte('\a')
-			case 'b':
-				b.WriteByte('\b')
-			case 'f':
-				b.WriteByte('\f')
-			case 'n':
-				b.WriteByte('\n')
-			case 'r':
-				b.WriteByte('\r')
-			case 't':
-				b.WriteByte('\t')
-			case 'v':
-				b.WriteByte('\v')
-			case '\\', '"':
-				b.WriteByte(e)
-			case '0', '1', '2', '3', '4', '5', '6', '7':
-				// Up to three octal digits, Git-style.
-				oct := e - '0'
-				for k := 0; k < 2 && i < len(value) && value[i] >= '0' && value[i] <= '7'; k++ {
-					oct = oct*8 + (value[i] - '0')
-					i++
-				}
-				b.WriteByte(oct)
-			default:
-				return "", 0, fmt.Errorf("unsupported escape %q in GIT_ALTERNATE_OBJECT_DIRECTORIES", e)
-			}
-		default:
+		}
+		if c != '\\' {
 			b.WriteByte(c)
+			continue
+		}
+		if i >= len(value) {
+			return "", 0, errors.New("unterminated escape in GIT_ALTERNATE_OBJECT_DIRECTORIES")
+		}
+		e := value[i]
+		i++
+		if idx := strings.IndexByte(escChars, e); idx >= 0 {
+			b.WriteByte(escBytes[idx])
+		} else if e >= '0' && e <= '7' {
+			oct := e - '0'
+			for k := 0; k < 2 && i < len(value) && value[i] >= '0' && value[i] <= '7'; k++ {
+				oct = oct*8 + (value[i] - '0')
+				i++
+			}
+			b.WriteByte(oct)
+		} else {
+			return "", 0, fmt.Errorf("unsupported escape %q in GIT_ALTERNATE_OBJECT_DIRECTORIES", e)
 		}
 	}
 	return "", 0, errors.New("unterminated quote in GIT_ALTERNATE_OBJECT_DIRECTORIES")
 }
 
-func readAlternates(fs readOnlyFS) ([]string, error) {
-	data, err := readLimited(fs, "objects/info/alternates", maxAlternatesBytes)
+func readAlternates(root *os.Root) ([]string, error) {
+	data, err := readLimitedRoot(root, "info/alternates", maxAlternatesBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -308,11 +236,9 @@ func readAlternates(fs readOnlyFS) ([]string, error) {
 	}
 	var paths []string
 	for line := range strings.SplitSeq(data, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		// Preserve the source's existing absolute-alternate contract.
 		if !filepath.IsAbs(line) {
 			return nil, errors.New("relative object alternates are not supported")
 		}
@@ -321,14 +247,14 @@ func readAlternates(fs readOnlyFS) ([]string, error) {
 	return paths, nil
 }
 
-// within reports whether path resolves inside root, which is already resolved.
 func within(root, path string) (bool, error) {
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return false, err
-	}
+	return err == nil && withinResolved(root, resolved), err
+}
+
+func withinResolved(root, resolved string) bool {
 	rel, err := filepath.Rel(root, resolved)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)), nil
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func samePath(a, b string) bool {
@@ -344,11 +270,59 @@ func resolveFrom(dir, path string) string {
 	return filepath.Clean(path)
 }
 
-// readSmallFile reads a regular pointer file such as .git or commondir.
 func readSmallFile(path string) (string, error) {
-	return readLimited(storageFS(filepath.Dir(path)), filepath.Base(path), maxPathFileBytes)
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	return readLimitedRoot(root, filepath.Base(path), maxPathFileBytes)
 }
 
-func storageFS(root string) readOnlyFS {
-	return readOnlyFS{Filesystem: gitfs.New(root), objectRoot: root, pool: nil}
+func readLimitedRoot(root *os.Root, path string, limit int64) (string, error) {
+	f, _, err := gitfs.OpenRegular(root, path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("%s exceeds %d bytes", path, limit)
+	}
+	return string(data), nil
+}
+
+type objectStore struct {
+	root *os.Root
+	pool *gitfs.FilePool
+}
+
+func (s objectStore) openPack(name string, usePool, mmap bool) (gitfs.ReadOnlyFile, error) {
+	if usePool && s.pool != nil {
+		return s.pool.OpenRoot(s.root, name, mmap)
+	}
+	f, err := gitfs.OpenFile(s.root, name, mmap)
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
+}
+
+func (s objectStore) readFanoutDir(prefix string) ([]os.FileInfo, error) {
+	if info, err := s.root.Lstat(prefix); err == nil && !info.IsDir() {
+		return nil, fmt.Errorf("loose object directory %q is not a directory", prefix)
+	}
+	entries, err := gitfs.ReadDir(s.root, prefix)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if gitobj.IsHash(prefix+entry.Name()) && !entry.Mode().IsRegular() {
+			return nil, fmt.Errorf("loose object %s is not a regular file", prefix+entry.Name())
+		}
+	}
+	return entries, nil
 }

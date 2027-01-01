@@ -3,7 +3,10 @@ package scan_test
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/betterleaks/betterleaks/v2/config"
@@ -19,42 +22,75 @@ import (
 // The default rule fixtures carry the expected values independently of the
 // scanner. Every reported value, including every component, needs a raw span.
 func TestDefaultCaptureSpans(t *testing.T) {
+	t.Parallel()
 	cfg, err := rulebuilder.Config()
 	require.NoError(t, err)
 	s, err := scan.New(cfg, scan.WithRegexEngine(re2.RE2{}), scan.WithAllowSignatures())
 	require.NoError(t, err)
-	count := 0
+	type fixture struct {
+		ruleID string
+		tc     config.RuleTest
+	}
+	var fixtures []fixture
 	for _, rule := range cfg.Rules {
+		if rule.Regex == "" {
+			continue // path findings have no public value
+		}
 		for _, tc := range rule.Tests {
-			if len(tc.Expect) == 0 || tc.Mode == "match" || rule.Regex == "" {
-				continue // standalone component probes and path findings have no public value
+			if len(tc.Expect) == 0 || tc.Mode == "match" {
+				continue // standalone component probes have no public value
 			}
-			spans, err := s.ScanSpans(t.Context(), sources.Fragment{Raw: tc.Input, Attributes: tc.Attributes})
-			require.NoError(t, err, "%s/%s", rule.ID, tc.Name)
-			covered := func(secret string) bool {
-				for _, span := range spans {
-					if strings.Contains(tc.Input[span.Start:span.End], secret) {
-						return true
+			fixtures = append(fixtures, fixture{ruleID: rule.ID, tc: tc})
+		}
+	}
+	workers := min(len(fixtures), max(1, runtime.GOMAXPROCS(0)))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(fixtures) {
+					return
+				}
+				f := fixtures[idx]
+				spans, err := s.ScanSpans(t.Context(), sources.Fragment{
+					Raw:               f.tc.Input,
+					Attributes:        f.tc.Attributes,
+					StartLine:         0,
+					StartColumnOffset: 0,
+				})
+				if err != nil {
+					t.Errorf("%s/%s: %v", f.ruleID, f.tc.Name, err)
+					continue
+				}
+				covered := func(secret string) bool {
+					for _, span := range spans {
+						if strings.Contains(f.tc.Input[span.Start:span.End], secret) {
+							return true
+						}
 					}
+					return false
 				}
-				return false
-			}
-			for _, want := range tc.Expect {
-				if want.Secret != "" && !covered(want.Secret) {
-					t.Errorf("%s/%s: missing primary span", rule.ID, tc.Name)
-				}
-				for _, set := range want.ComponentSets {
-					for id, value := range set {
-						if value != "" && !covered(value) {
-							t.Errorf("%s/%s: missing %s span", rule.ID, tc.Name, id)
+				for _, want := range f.tc.Expect {
+					if want.Secret != "" && !covered(want.Secret) {
+						t.Errorf("%s/%s: missing primary span", f.ruleID, f.tc.Name)
+					}
+					for _, set := range want.ComponentSets {
+						for id, value := range set {
+							if value != "" && !covered(value) {
+								t.Errorf("%s/%s: missing %s span", f.ruleID, f.tc.Name, id)
+							}
 						}
 					}
 				}
 			}
-			count++
-		}
+		}()
 	}
-	t.Logf("checked %d positive content fixtures", count)
+	wg.Wait()
+	t.Logf("checked %d positive content fixtures", len(fixtures))
 }
 
 func TestScanSpansOptionsAndGuards(t *testing.T) {

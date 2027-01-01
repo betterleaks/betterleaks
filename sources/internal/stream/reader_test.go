@@ -2,6 +2,8 @@ package stream
 
 import (
 	"bytes"
+	"encoding/binary"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
 	"github.com/stretchr/testify/assert"
@@ -21,12 +24,9 @@ func TestReaderFragmentsTracksLinesAcrossChunks(t *testing.T) {
 		StartLine int
 	}
 	var fragments []chunk
-	err := read(
+	err := Read(
 		t.Context(),
-		strings.NewReader("one\n\ntwo"),
-		make([]byte, 3),
-		0,
-		false,
+		io.MultiReader(strings.NewReader("one"), strings.NewReader("\n\ntwo")),
 		func(raw string, line, _ int, err error) error {
 			fragment := chunk{Raw: raw, StartLine: line}
 			require.NoError(t, err)
@@ -94,60 +94,94 @@ func TestReadaheadKeepsChunkBoundaries(t *testing.T) {
 }
 
 func TestPreloadedMatchesDirectReads(t *testing.T) {
+	encodings := map[string]func(string) string{
+		"UTF-8": func(s string) string { return s },
+		"UTF-16": func(s string) string {
+			out := []byte("\xff\xfe")
+			for _, u := range utf16.Encode([]rune(s)) {
+				out = binary.LittleEndian.AppendUint16(out, u)
+			}
+			return string(out)
+		},
+		// Half of the text, so that the switch lands on every kind of chunk.
+		"UTF-8 then UTF-16": func(s string) string {
+			split := strings.LastIndexByte(s[:len(s)/2], '\n') + 1
+			out := []byte(s[:split])
+			for _, u := range utf16.Encode([]rune(s[split:])) {
+				out = binary.LittleEndian.AppendUint16(out, u)
+			}
+			return string(out)
+		},
+	}
+	for _, size := range []int{0, 100, 512, 8191, 8192, BufferSize - 1, BufferSize, BufferSize + 1, 3*BufferSize + 17} {
+		for name, encode := range encodings {
+			testPreloaded(t, fmt.Sprintf("%s size=%d", name, size), strings.Repeat("line of text é 設定\n", size/21+1), encode)
+		}
+	}
+}
+
+func testPreloaded(t *testing.T, name, text string, encode func(string) string) {
+	t.Helper()
 	type chunk struct {
 		Raw          string
 		Line, Column int
 	}
-	for _, size := range []int{0, 100, 512, 8191, 8192, BufferSize - 1, BufferSize, BufferSize + 1, 3*BufferSize + 17} {
-		data := bytes.Repeat([]byte("line of text\n"), size/13+1)[:size]
-		path := filepath.Join(t.TempDir(), "sample.txt")
-		require.NoError(t, os.WriteFile(path, data, 0o600))
+	path := filepath.Join(t.TempDir(), "sample.txt")
+	require.NoError(t, os.WriteFile(path, []byte(encode(text)), 0o600))
 
-		var want []chunk
-		f, err := os.Open(path)
+	var want []chunk
+	f, err := os.Open(path)
+	require.NoError(t, err)
+	require.NoError(t, Read(t.Context(), f, func(raw string, line, col int, err error) error {
 		require.NoError(t, err)
-		require.NoError(t, Read(t.Context(), f, func(raw string, line, col int, err error) error {
-			require.NoError(t, err)
-			want = append(want, chunk{raw, line, col})
-			return nil
-		}))
-		require.NoError(t, f.Close())
+		want = append(want, chunk{raw, line, col})
+		return nil
+	}))
+	require.NoError(t, f.Close())
 
-		// Test ReadPreloaded
-		f, err = os.Open(path)
-		require.NoError(t, err)
-		buf := chunkpool.Get()
-		n, rerr := io.ReadAtLeast(f, *buf, 512)
-		eof := rerr == io.EOF || rerr == io.ErrUnexpectedEOF
-		if !eof {
-			require.NoError(t, rerr)
-		}
-		var got []chunk
-		require.NoError(t, ReadPreloaded(t.Context(), f, buf, n, eof, func(raw string, line, col int, err error) error {
-			require.NoError(t, err)
-			got = append(got, chunk{raw, line, col})
-			return nil
-		}))
-		require.NoError(t, f.Close())
-		require.Equal(t, want, got, "ReadPreloaded size=%d", size)
-
-		// Test ReadOwnedPreloaded
-		f, err = os.Open(path)
-		require.NoError(t, err)
-		buf = chunkpool.Get()
-		n, rerr = io.ReadAtLeast(f, *buf, 512)
-		eof = rerr == io.EOF || rerr == io.ErrUnexpectedEOF
-		if !eof {
-			require.NoError(t, rerr)
-		}
-		var gotOwned []chunk
-		require.NoError(t, ReadOwnedPreloaded(t.Context(), f, buf, n, eof, func(raw string, owned *[]byte, line, col int, err error) error {
-			require.NoError(t, err)
-			gotOwned = append(gotOwned, chunk{strings.Clone(raw), line, col})
-			chunkpool.Put(owned)
-			return nil
-		}))
-		require.NoError(t, f.Close())
-		require.Equal(t, want, gotOwned, "ReadOwnedPreloaded size=%d", size)
+	// Positions refer to the decoded text, wherever the chunks were cut.
+	read := ""
+	for _, c := range want {
+		require.Equal(t, strings.Count(read, "\n")+1, c.Line, name)
+		require.Equal(t, len(read)-strings.LastIndexByte(read, '\n')-1, c.Column, name)
+		read += c.Raw
 	}
+	require.True(t, text == read, "%s: text changed", name)
+
+	// Test ReadPreloaded
+	f, err = os.Open(path)
+	require.NoError(t, err)
+	buf := chunkpool.Get()
+	n, rerr := io.ReadAtLeast(f, *buf, 512)
+	eof := rerr == io.EOF || rerr == io.ErrUnexpectedEOF
+	if !eof {
+		require.NoError(t, rerr)
+	}
+	var got []chunk
+	require.NoError(t, ReadPreloaded(t.Context(), f, buf, n, eof, func(raw string, line, col int, err error) error {
+		require.NoError(t, err)
+		got = append(got, chunk{raw, line, col})
+		return nil
+	}))
+	require.NoError(t, f.Close())
+	require.Equal(t, want, got, "ReadPreloaded %s", name)
+
+	// Test ReadOwnedPreloaded
+	f, err = os.Open(path)
+	require.NoError(t, err)
+	buf = chunkpool.Get()
+	n, rerr = io.ReadAtLeast(f, *buf, 512)
+	eof = rerr == io.EOF || rerr == io.ErrUnexpectedEOF
+	if !eof {
+		require.NoError(t, rerr)
+	}
+	var gotOwned []chunk
+	require.NoError(t, ReadOwnedPreloaded(t.Context(), f, buf, n, eof, func(raw string, owned *[]byte, line, col int, err error) error {
+		require.NoError(t, err)
+		gotOwned = append(gotOwned, chunk{strings.Clone(raw), line, col})
+		chunkpool.Put(owned)
+		return nil
+	}))
+	require.NoError(t, f.Close())
+	require.Equal(t, want, gotOwned, "ReadOwnedPreloaded %s", name)
 }

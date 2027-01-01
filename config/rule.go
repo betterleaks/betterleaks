@@ -74,7 +74,7 @@ type Rule struct {
 	// Returns true = skip (discard this finding); false = keep.
 	FilterExpr string `toml:"filter"`
 
-	// Tests are detection fixtures executed by config check, never by scanning.
+	// Tests are fixtures executed by config check, never by scanning.
 	Tests []RuleTest `toml:"tests,omitempty"`
 }
 
@@ -87,6 +87,27 @@ type RuleTest struct {
 	Attributes map[string]string `toml:"attributes,omitempty"`
 	// Expect must be explicit. An empty array asserts no findings.
 	Expect []ExpectedFinding `toml:"expect"`
+	// Validation makes this a test of ValidateExpr instead of detection, so only
+	// Name is set beside it. Config files can't declare one.
+	Validation *ValidationTest `toml:"-"`
+}
+
+// ValidationTest asserts what ValidateExpr concludes from one provider response.
+type ValidationTest struct {
+	Response MockResponse
+	// Result and Reason are the expected validation result. Both must match
+	// exactly, so an empty Reason asserts that there is none.
+	Result string
+	Reason string
+}
+
+// MockResponse is the response a ValidationTest's request receives in place of
+// the provider's.
+type MockResponse struct {
+	Status  int
+	Headers map[string]string
+	// Body is the raw response text, whether or not it is JSON.
+	Body string
 }
 
 // ExpectedFinding asserts the extracted value, named captures, and component
@@ -221,6 +242,12 @@ func (r *Rule) validateTests() error {
 			return fail("test names must be nonempty and unique within a rule")
 		}
 		names[test.Name] = true
+		if test.Validation != nil {
+			if err := r.checkValidationTest(test); err != nil {
+				return fail(err.Error())
+			}
+			continue
+		}
 		if test.Expect == nil {
 			return fail("expect is required; use [] for a negative case")
 		}
@@ -249,6 +276,20 @@ func (r *Rule) validateTests() error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func (r *Rule) checkValidationTest(test RuleTest) error {
+	switch {
+	case strings.TrimSpace(r.ValidateExpr) == "":
+		return errors.New("a validation test needs the rule to have a validate expression")
+	case test.Mode != "" || test.Input != "" || test.Attributes != nil || test.Expect != nil:
+		return errors.New("a validation test doesn't scan, so it can't set mode, input, attributes or expect")
+	case test.Validation.Response.Status < 100 || test.Validation.Response.Status > 599:
+		return fmt.Errorf("%d is not an HTTP status", test.Validation.Response.Status)
+	case test.Validation.Result == "":
+		return errors.New("a validation test needs an expected result")
 	}
 	return nil
 }

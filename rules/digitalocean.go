@@ -26,24 +26,29 @@ var _ = rulebuilder.Add(config.Rule{
 	FilterExpr:  `entropy(finding["secret"]) <= 3.0`,
 	Tests: []config.RuleTest{
 		rulebuilder.Match("assignment", `doToken = "doo_v1_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"`, "doo_v1_1f7b169c846f218ab552fa82fbf86758bf5c97d2d2a313e4f95957818a7b3edc"),
+		rulebuilder.Validation("active token", rulebuilder.MockResponse{Status: 200}, rulebuilder.Valid),
+		rulebuilder.Validation("unauthorized", rulebuilder.MockResponse{Status: 401}, rulebuilder.Invalid),
+		rulebuilder.Validation("missing account:read scope", rulebuilder.MockResponse{Status: 403, Body: `{"message": "You are not authorized to perform this operation"}`}, rulebuilder.Valid.Because("Token lacks the account:read scope")),
+		rulebuilder.Validation("other 403", rulebuilder.MockResponse{Status: 403}, rulebuilder.Unknown),
 	},
-	ValidateExpr: `let r = http.get("https://api.digitalocean.com/v2/account", {"Authorization": "Bearer " + finding["secret"]});
-(r.status in [200]) ? {
-  "result": "valid",
-  "analysis": {
-    "id": reduce(["account", "uuid"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
-    "email": reduce(["account", "email"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json),
-    "name": reduce(["account", "name"], {type(#acc) == "map" ? get(#acc, #) : nil}, r.json)
-  }
-} :
-(r.status in [401]) ? {"result": "invalid"} :
-validate.unknown(r)`,
-	AnalyzeExpr: `let input = validation.analysis ?? {};
-{
+	// A live token without the account:read scope gets a 403; a bad one gets a 401.
+	// https://docs.digitalocean.com/reference/api/create-personal-access-token/
+	ValidateExpr: rulebuilder.HTTPCheck(rulebuilder.Check{
+		URL:     "https://api.digitalocean.com/v2/account",
+		Headers: rulebuilder.Headers{"Authorization": "Bearer {secret}"},
+		Responses: rulebuilder.Responses{
+			200: rulebuilder.Valid,
+			401: rulebuilder.Invalid,
+			403: rulebuilder.Conditions{
+				rulebuilder.JSONEquals("message", "You are not authorized to perform this operation"): rulebuilder.Valid.Because("Token lacks the account:read scope"),
+			},
+		},
+	}),
+	AnalyzeExpr: `{
   "identity": {
-    "id": type(input["id"]) == "string" ? input["id"] : type(input["id"]) in ["int", "float"] ? toJSON(input["id"]) : "",
-    "name": type(input["name"]) == "string" ? input["name"] : "",
-    "email": type(input["email"]) == "string" ? input["email"] : ""
+    "id": validation.json?.account?.uuid,
+    "email": validation.json?.account?.email,
+    "name": validation.json?.account?.name
   }
 }`,
 })

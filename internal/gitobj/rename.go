@@ -19,75 +19,49 @@ type UncachedObjectReader interface {
 	EncodedObjectUncached(kind ObjectType, id Hash) (EncodedObject, error)
 }
 
-type Blob struct{ Hash Hash }
-
 const (
-	binarySniffLen      = 8000
-	keyShift            = 32
-	maxCountValue       = (1 << keyShift) - 1
-	minHashBits         = 5       // 32 slots (256 B)
-	maxInitHashBits     = 14      // 16384 slots (128 KiB)
-	maxHashBits         = 30      // matches go-git/v5
-	maxPooledTableCap   = 1 << 14 // 16384 slots (128 KiB)
-	maxPooledSliceCap   = 1 << 14 // 16384 entries (128 KiB)
-	maxPooledArenaCap   = 1 << 16 // 65536 entries (512 KiB)
-	maxPooledInvKeys    = 1 << 15 // 32768 keys
-	maxPooledInvPostCap = 1 << 15 // 32768 postings (384 KiB)
-	invIndexMinSrcs     = 4
-	invIndexMinDsts     = 16
-	maxInvPostings      = 250000
+	binarySniffLen  = 8000
+	keyShift        = 32
+	maxCountValue   = (1 << keyShift) - 1
+	invIndexMinSrcs = 4
+	invIndexMinDsts = 16
+	maxInvPostings  = 250000
 )
 
 var errIndexFull = errors.New("index is full")
 
 // DetectRenames pairs deleted and added entries that represent exact or inexact
 // file renames, preserving go-git v5's scoring, limits, and path ordering.
-// SHA-1 and SHA-256 object IDs are compared natively without truncation.
 func DetectRenames(changes Changes, opts *DiffTreeOptions) (Changes, error) {
 	if opts == nil {
 		opts = object.DefaultDiffTreeOptions
 	}
-
-	var (
-		added       []*Change
-		deleted     []*Change
-		numModified int
-	)
+	var added, deleted []*Change
+	numModified := 0
 	for _, c := range changes {
-		fromEmpty := c.From.Name == ""
-		toEmpty := c.To.Name == ""
 		switch {
-		case fromEmpty && toEmpty:
+		case c.From.Name == "" && c.To.Name == "":
 			return nil, errors.New("malformed change: empty from and to")
-		case fromEmpty:
+		case c.From.Name == "":
 			added = append(added, c)
-		case toEmpty:
+		case c.To.Name == "":
 			deleted = append(deleted, c)
 		default:
 			numModified++
 		}
 	}
-
 	var renames []*Change
 	if len(added) > 0 && len(deleted) > 0 {
-		d := renameDetector{
-			added:       added,
-			deleted:     deleted,
-			renames:     nil,
-			renameScore: int(opts.RenameScore),
-			renameLimit: int(opts.RenameLimit),
-		}
-		d.detectExactRenames()
-		if !opts.OnlyExactRenames && len(d.added) > 0 && len(d.deleted) > 0 {
-			if err := d.detectContentRenames(); err != nil {
+		added, deleted, renames = detectExactRenames(added, deleted, int(opts.RenameLimit))
+		if !opts.OnlyExactRenames && len(added) > 0 && len(deleted) > 0 {
+			var inexact []*Change
+			var err error
+			if added, deleted, inexact, err = detectContentRenames(added, deleted, int(opts.RenameScore), int(opts.RenameLimit)); err != nil {
 				return nil, err
 			}
+			renames = append(renames, inexact...)
 		}
-		added = d.added
-		deleted = d.deleted
-		renames = d.renames
 	}
-
 	result := make(Changes, 0, len(added)+len(deleted)+numModified+len(renames))
 	result = append(result, added...)
 	result = append(result, deleted...)
@@ -99,199 +73,13 @@ func DetectRenames(changes Changes, opts *DiffTreeOptions) (Changes, error) {
 		}
 	}
 	result = append(result, renames...)
-
 	if !changesSorted(result) {
-		slices.SortStableFunc(result, func(a, b *Change) int {
-			return strings.Compare(changeSortName(a), changeSortName(b))
-		})
+		slices.SortStableFunc(result, func(a, b *Change) int { return strings.Compare(changeSortName(a), changeSortName(b)) })
 	}
 	return result, nil
 }
 
-type renameDetector struct {
-	added       []*Change
-	deleted     []*Change
-	renames     []*Change
-	renameScore int
-	renameLimit int
-}
-
-// indexBucket stores one or more slice indices without allocating a backing
-// slice for the common single-element case.
-type indexBucket struct {
-	first int
-	rest  []int
-}
-
-func (b indexBucket) indices() []int {
-	out := make([]int, 1+len(b.rest))
-	out[0] = b.first
-	copy(out[1:], b.rest)
-	return out
-}
-
-func (d *renameDetector) detectExactRenames() {
-	if len(d.added) == 1 && len(d.deleted) == 1 {
-		add, del := d.added[0], d.deleted[0]
-		if add.To.TreeEntry.Hash == del.From.TreeEntry.Hash && add.To.TreeEntry.Mode == del.From.TreeEntry.Mode {
-			d.renames = append(d.renames, &Change{From: del.From, To: add.To})
-			d.added = nil
-			d.deleted = nil
-		}
-		return
-	}
-
-	delByHash := make(map[Hash]indexBucket, len(d.deleted))
-	for i, c := range d.deleted {
-		h := c.From.TreeEntry.Hash
-		if b, ok := delByHash[h]; ok {
-			b.rest = append(b.rest, i)
-			delByHash[h] = b
-		} else {
-			delByHash[h] = indexBucket{first: i, rest: nil}
-		}
-	}
-
-	var (
-		addByHash    map[Hash]indexBucket
-		sharedHashes []Hash
-	)
-	for i, c := range d.added {
-		h := c.To.TreeEntry.Hash
-		if _, ok := delByHash[h]; !ok {
-			continue
-		}
-		if addByHash == nil {
-			addByHash = make(map[Hash]indexBucket, min(len(d.added), len(delByHash)))
-		}
-		if b, ok := addByHash[h]; ok {
-			b.rest = append(b.rest, i)
-			addByHash[h] = b
-		} else {
-			addByHash[h] = indexBucket{first: i, rest: nil}
-			sharedHashes = append(sharedHashes, h)
-		}
-	}
-	if len(sharedHashes) == 0 {
-		return
-	}
-
-	matched := false
-	for _, h := range sharedHashes {
-		addB := addByHash[h]
-		delB := delByHash[h]
-		var addIdx, delIdx int
-		switch {
-		case len(addB.rest) == 0 && len(delB.rest) == 0:
-			addIdx, delIdx = addB.first, delB.first
-		case len(addB.rest) == 0:
-			addIdx = addB.first
-			delIdx = bestNameMatch(d.added[addIdx].To.Name, d.deleted, delB)
-		case len(delB.rest) == 0:
-			delIdx = delB.first
-			addIdx = bestNameMatch(d.deleted[delIdx].From.Name, d.added, addB)
-		default:
-			if d.matchExactMatrix(addB.indices(), delB.indices()) {
-				matched = true
-			}
-			continue
-		}
-		// When no candidate matches by path or mode, keep the entries
-		// unmatched instead of dropping them from the diff output.
-		if addIdx < 0 || delIdx < 0 {
-			continue
-		}
-		add, del := d.added[addIdx], d.deleted[delIdx]
-		if add.To.TreeEntry.Mode == del.From.TreeEntry.Mode {
-			d.renames = append(d.renames, &Change{From: del.From, To: add.To})
-			d.added[addIdx] = nil
-			d.deleted[delIdx] = nil
-			matched = true
-		}
-	}
-
-	if matched {
-		d.added = slices.DeleteFunc(d.added, func(c *Change) bool { return c == nil })
-		d.deleted = slices.DeleteFunc(d.deleted, func(c *Change) bool { return c == nil })
-	}
-}
-
-func (d *renameDetector) matchExactMatrix(addIdxs, delIdxs []int) bool {
-	maxSize := len(delIdxs) * len(addIdxs)
-	if d.renameLimit > 0 && d.renameLimit < maxSize {
-		maxSize = d.renameLimit
-	}
-	matrix := make([]similarityPair, 0, maxSize)
-	for di, delPos := range delIdxs {
-		delName := d.deleted[delPos].From.Name
-		for ai, addPos := range addIdxs {
-			score := nameSimilarityScore(d.added[addPos].To.Name, delName)
-			matrix = append(matrix, similarityPair{added: ai, deleted: di, score: score})
-			if len(matrix) >= maxSize {
-				break
-			}
-		}
-		if len(matrix) >= maxSize {
-			break
-		}
-	}
-
-	slices.SortFunc(matrix, comparePair)
-
-	matched := false
-	for i := len(matrix) - 1; i >= 0; i-- {
-		addPos := addIdxs[matrix[i].added]
-		delPos := delIdxs[matrix[i].deleted]
-		add := d.added[addPos]
-		del := d.deleted[delPos]
-		if add == nil || del == nil {
-			continue
-		}
-		d.renames = append(d.renames, &Change{From: del.From, To: add.To})
-		d.added[addPos] = nil
-		d.deleted[delPos] = nil
-		matched = true
-	}
-	return matched
-}
-
-func (d *renameDetector) detectContentRenames() error {
-	cnt := max(len(d.added), len(d.deleted))
-	if d.renameLimit > 0 && cnt > d.renameLimit {
-		return nil
-	}
-
-	srcs, dsts := d.deleted, d.added
-	matrix, err := buildSimilarityMatrix(srcs, dsts, d.renameScore)
-	if err != nil {
-		return err
-	}
-	if len(matrix) == 0 {
-		return nil
-	}
-
-	for i := len(matrix) - 1; i >= 0; i-- {
-		pair := matrix[i]
-		src := srcs[pair.deleted]
-		dst := dsts[pair.added]
-		if dst == nil || src == nil {
-			continue
-		}
-		d.renames = append(d.renames, &Change{From: src.From, To: dst.To})
-		dsts[pair.added] = nil
-		srcs[pair.deleted] = nil
-	}
-
-	d.added = slices.DeleteFunc(dsts, func(c *Change) bool { return c == nil })
-	d.deleted = slices.DeleteFunc(srcs, func(c *Change) bool { return c == nil })
-	return nil
-}
-
-type similarityPair struct {
-	added   int
-	deleted int
-	score   int
-}
+type similarityPair struct{ added, deleted, score int }
 
 func comparePair(a, b similarityPair) int {
 	if c := cmp.Compare(a.score, b.score); c != 0 {
@@ -303,36 +91,148 @@ func comparePair(a, b similarityPair) int {
 	return cmp.Compare(a.deleted, b.deleted)
 }
 
+func detectExactRenames(added, deleted []*Change, renameLimit int) ([]*Change, []*Change, []*Change) {
+	if len(added) == 1 && len(deleted) == 1 {
+		if added[0].To.TreeEntry.Hash == deleted[0].From.TreeEntry.Hash && added[0].To.TreeEntry.Mode == deleted[0].From.TreeEntry.Mode {
+			return nil, nil, []*Change{{From: deleted[0].From, To: added[0].To}}
+		}
+		return added, deleted, nil
+	}
+	delByHash := make(map[Hash][]int, len(deleted))
+	for i, c := range deleted {
+		delByHash[c.From.TreeEntry.Hash] = append(delByHash[c.From.TreeEntry.Hash], i)
+	}
+	var addByHash map[Hash][]int
+	var shared []Hash
+	for i, c := range added {
+		h := c.To.TreeEntry.Hash
+		if _, ok := delByHash[h]; !ok {
+			continue
+		}
+		if addByHash == nil {
+			addByHash = make(map[Hash][]int, min(len(added), len(delByHash)))
+		}
+		if _, exists := addByHash[h]; !exists {
+			shared = append(shared, h)
+		}
+		addByHash[h] = append(addByHash[h], i)
+	}
+	if len(shared) == 0 {
+		return added, deleted, nil
+	}
+	var renames []*Change
+	for _, h := range shared {
+		adds, dels := addByHash[h], delByHash[h]
+		if len(adds) > 1 && len(dels) > 1 {
+			maxSize := len(adds) * len(dels)
+			if renameLimit > 0 {
+				maxSize = min(maxSize, renameLimit)
+			}
+			matrix := make([]similarityPair, 0, maxSize)
+			for di, delPos := range dels {
+				for ai, addPos := range adds {
+					matrix = append(matrix, similarityPair{added: ai, deleted: di, score: nameSimilarityScore(added[addPos].To.Name, deleted[delPos].From.Name)})
+					if len(matrix) >= maxSize {
+						break
+					}
+				}
+				if len(matrix) >= maxSize {
+					break
+				}
+			}
+			slices.SortFunc(matrix, comparePair)
+			for i := len(matrix) - 1; i >= 0; i-- {
+				ap, dp := adds[matrix[i].added], dels[matrix[i].deleted]
+				if added[ap] != nil && deleted[dp] != nil {
+					renames = append(renames, &Change{From: deleted[dp].From, To: added[ap].To})
+					added[ap], deleted[dp] = nil, nil
+				}
+			}
+			continue
+		}
+		addIdx, delIdx := adds[0], dels[0]
+		if len(dels) > 1 {
+			delIdx = bestNameMatch(added[addIdx].To.Name, deleted, dels)
+		} else if len(adds) > 1 {
+			addIdx = bestNameMatch(deleted[delIdx].From.Name, added, adds)
+		}
+		if addIdx >= 0 && delIdx >= 0 && added[addIdx].To.TreeEntry.Mode == deleted[delIdx].From.TreeEntry.Mode {
+			renames = append(renames, &Change{From: deleted[delIdx].From, To: added[addIdx].To})
+			added[addIdx], deleted[delIdx] = nil, nil
+		}
+	}
+	if len(renames) > 0 {
+		isNil := func(c *Change) bool { return c == nil }
+		added, deleted = slices.DeleteFunc(added, isNil), slices.DeleteFunc(deleted, isNil)
+	}
+	return added, deleted, renames
+}
+
+func detectContentRenames(dsts, srcs []*Change, renameScore, renameLimit int) ([]*Change, []*Change, []*Change, error) {
+	if renameLimit > 0 && max(len(dsts), len(srcs)) > renameLimit {
+		return dsts, srcs, nil, nil
+	}
+	matrix, err := buildSimilarityMatrix(srcs, dsts, renameScore)
+	if err != nil || len(matrix) == 0 {
+		return dsts, srcs, nil, err
+	}
+	var renames []*Change
+	for i := len(matrix) - 1; i >= 0; i-- {
+		if p := matrix[i]; dsts[p.added] != nil && srcs[p.deleted] != nil {
+			renames = append(renames, &Change{From: srcs[p.deleted].From, To: dsts[p.added].To})
+			dsts[p.added], srcs[p.deleted] = nil, nil
+		}
+	}
+	isNil := func(c *Change) bool { return c == nil }
+	return slices.DeleteFunc(dsts, isNil), slices.DeleteFunc(srcs, isNil), renames, nil
+}
+
+type keyCountPair uint64
+
+type invPosting struct{ next, dstIdx, count uint32 }
+
+type simScratch struct {
+	srcEntries, dstArena []keyCountPair
+	invHead              map[uint32]uint32
+	invPostings          []invPosting
+	matchingDsts         []int
+	commonBuf            []uint64
+}
+
+var simScratchPool = sync.Pool{New: func() any { return new(simScratch) }}
+
+func putSimScratch(s *simScratch) {
+	if cap(s.srcEntries) > 1<<14 || cap(s.dstArena) > 1<<16 || len(s.invHead) > 1<<15 || cap(s.invPostings) > 1<<15 {
+		return
+	}
+	clear(s.invHead)
+	s.srcEntries, s.dstArena, s.invPostings = s.srcEntries[:0], s.dstArena[:0], s.invPostings[:0]
+	s.matchingDsts, s.commonBuf = s.matchingDsts[:0], s.commonBuf[:0]
+	simScratchPool.Put(s)
+}
+
 type dstSimilarity struct {
-	size     int64  // 0 = unloaded; otherwise blob.Size() + 1
-	hashed   uint64 // total hashed byte weight
-	start    int    // start index into simScratch.dstArena
-	end      int    // end index into simScratch.dstArena
-	indexed  bool
-	tooLarge bool
+	size              int64 // 0 = unloaded; otherwise blob.Size() + 1
+	hashed            uint64
+	start, end        int
+	indexed, tooLarge bool
 }
 
 func buildSimilarityMatrix(srcs, dsts []*Change, renameScore int) ([]similarityPair, error) {
-	if !slices.ContainsFunc(srcs, func(c *Change) bool { return c.From.TreeEntry.Mode == filemode.Regular }) ||
-		!slices.ContainsFunc(dsts, func(c *Change) bool { return c.To.TreeEntry.Mode == filemode.Regular }) {
+	isReg := func(e ChangeEntry) bool { return e.TreeEntry.Mode == filemode.Regular }
+	if !slices.ContainsFunc(srcs, func(c *Change) bool { return isReg(c.From) }) ||
+		!slices.ContainsFunc(dsts, func(c *Change) bool { return isReg(c.To) }) {
 		return nil, nil
 	}
-
 	scratch := simScratchPool.Get().(*simScratch)
 	defer putSimScratch(scratch)
 
 	dstStates := make([]dstSimilarity, len(dsts))
-	var matrix []similarityPair
-
 	useInv := len(srcs) >= invIndexMinSrcs && len(dsts) >= invIndexMinDsts
-	matchingDsts := scratch.matchingDsts[:0]
+	var matrix []similarityPair
 	var commonBuf []uint64
-
 	scorePair := func(srcIdx, dstIdx int, srcHashed, common uint64) {
-		ds := &dstStates[dstIdx]
-		maxHashed := max(srcHashed, ds.hashed)
-		// When common == 0 on non-empty files, contentScore is 0 and nameScore
-		// contributes at most 1 to the final 0..100 score.
+		maxHashed := max(srcHashed, dstStates[dstIdx].hashed)
 		if common == 0 && maxHashed != 0 && renameScore > 1 {
 			return
 		}
@@ -341,77 +241,50 @@ func buildSimilarityMatrix(srcs, dsts []*Change, renameScore int) ([]similarityP
 			contentScore = int(common * 10000 / maxHashed)
 		}
 		nameScore := nameSimilarityScore(srcs[srcIdx].From.Name, dsts[dstIdx].To.Name) * 100
-		score := (contentScore*99 + nameScore) / 10000
-		if score < renameScore {
-			return
+		if score := (contentScore*99 + nameScore) / 10000; score >= renameScore {
+			matrix = append(matrix, similarityPair{added: dstIdx, deleted: srcIdx, score: score})
 		}
-		if matrix == nil {
-			matrix = make([]similarityPair, 0, min(len(srcs), len(dsts)))
-		}
-		matrix = append(matrix, similarityPair{added: dstIdx, deleted: srcIdx, score: score})
 	}
 
 outerLoop:
 	for srcIdx, src := range srcs {
-		if src.From.TreeEntry.Mode != filemode.Regular {
+		if !isReg(src.From) {
 			continue
 		}
-
-		var (
-			from      EncodedObject
-			srcSize   int64
-			srcHashed uint64
-			srcReady  bool
-		)
-		matchingDsts = matchingDsts[:0]
-
+		var from EncodedObject
+		var srcSize int64
+		var srcHashed uint64
+		srcReady, matchingDsts := false, scratch.matchingDsts[:0]
 		for dstIdx, dst := range dsts {
-			if dst.To.TreeEntry.Mode != filemode.Regular {
-				continue
-			}
-
 			ds := &dstStates[dstIdx]
-			if ds.tooLarge {
+			if !isReg(dst.To) || ds.tooLarge {
 				continue
 			}
-
 			if srcSize == 0 {
 				var err error
-				from, err = readBlob(src.From, true)
-				if err != nil {
+				if from, err = readBlob(src.From, true); err != nil {
 					return nil, err
 				}
 				srcSize = from.Size() + 1
 			}
-
 			var to EncodedObject
 			if ds.size == 0 {
 				var err error
-				to, err = readBlob(dst.To, false)
-				if err != nil {
+				if to, err = readBlob(dst.To, false); err != nil {
 					return nil, err
 				}
 				ds.size = to.Size() + 1
 			}
-
-			minSize, maxSize := srcSize, ds.size
-			if ds.size < srcSize {
-				minSize, maxSize = ds.size, srcSize
-			}
-			if int(minSize*100/maxSize) < renameScore {
+			if int(min(srcSize, ds.size)*100/max(srcSize, ds.size)) < renameScore {
 				continue
 			}
-
 			if !srcReady {
 				raw, err := objectText(from)
 				if err != nil {
 					return nil, err
 				}
 				from = nil
-				var entries []keyCountPair
-				srcHashed, entries, err = scratch.hashRaw(raw, scratch.srcEntries[:0])
-				scratch.srcEntries = entries
-				if err != nil {
+				if srcHashed, scratch.srcEntries, err = hashChunks(raw, scratch.srcEntries[:0]); err != nil {
 					if errors.Is(err, errIndexFull) {
 						continue outerLoop
 					}
@@ -419,12 +292,10 @@ outerLoop:
 				}
 				srcReady = true
 			}
-
 			if !ds.indexed {
 				if to == nil {
 					var err error
-					to, err = readBlob(dst.To, false)
-					if err != nil {
+					if to, err = readBlob(dst.To, false); err != nil {
 						return nil, err
 					}
 				}
@@ -433,9 +304,8 @@ outerLoop:
 					return nil, err
 				}
 				start := len(scratch.dstArena)
-				hashed, arena, err := scratch.hashRaw(raw, scratch.dstArena)
-				scratch.dstArena = arena
-				if err != nil {
+				var hashed uint64
+				if hashed, scratch.dstArena, err = hashChunks(raw, scratch.dstArena); err != nil {
 					scratch.dstArena = scratch.dstArena[:start]
 					if errors.Is(err, errIndexFull) {
 						ds.tooLarge = true
@@ -443,61 +313,138 @@ outerLoop:
 					}
 					return nil, err
 				}
-				ds.hashed = hashed
-				ds.start = start
-				ds.end = len(scratch.dstArena)
-				ds.indexed = true
-
+				ds.hashed, ds.start, ds.end, ds.indexed = hashed, start, len(scratch.dstArena), true
 				if useInv && !scratch.invAdd(scratch.dstArena[ds.start:ds.end], uint32(dstIdx)) {
 					useInv = false
 				}
 			}
-
 			if useInv {
 				matchingDsts = append(matchingDsts, dstIdx)
-				continue
+			} else {
+				scorePair(srcIdx, dstIdx, srcHashed, commonCount(scratch.srcEntries, scratch.dstArena[ds.start:ds.end]))
 			}
-
-			c := commonCount(scratch.srcEntries, scratch.dstArena[ds.start:ds.end])
-			scorePair(srcIdx, dstIdx, srcHashed, c)
 		}
-
+		scratch.matchingDsts = matchingDsts[:0]
 		if len(matchingDsts) == 0 {
 			continue
 		}
 		if !useInv || len(matchingDsts) <= 2 {
 			for _, dstIdx := range matchingDsts {
 				ds := &dstStates[dstIdx]
-				c := commonCount(scratch.srcEntries, scratch.dstArena[ds.start:ds.end])
-				scorePair(srcIdx, dstIdx, srcHashed, c)
+				scorePair(srcIdx, dstIdx, srcHashed, commonCount(scratch.srcEntries, scratch.dstArena[ds.start:ds.end]))
 			}
 			continue
 		}
-
 		if len(commonBuf) < len(dsts) {
 			commonBuf = slices.Grow(scratch.commonBuf[:0], len(dsts))[:len(dsts)]
 			scratch.commonBuf = commonBuf
 		}
-		scratch.invAccumulate(scratch.srcEntries, commonBuf)
+		for _, v := range scratch.srcEntries {
+			srcCnt := uint32(v)
+			for p := scratch.invHead[uint32(v>>keyShift)]; p != 0; p = scratch.invPostings[p].next {
+				post := scratch.invPostings[p]
+				commonBuf[post.dstIdx] += uint64(min(srcCnt, post.count))
+			}
+		}
 		for _, dstIdx := range matchingDsts {
 			scorePair(srcIdx, dstIdx, srcHashed, commonBuf[dstIdx])
 		}
 		clear(commonBuf)
 	}
-	scratch.matchingDsts = matchingDsts[:0]
-
 	slices.SortFunc(matrix, comparePair)
 	return matrix, nil
+}
+
+func (s *simScratch) invAdd(entries []keyCountPair, dstIdx uint32) bool {
+	if len(entries) == 0 {
+		return true
+	}
+	if max(len(s.invPostings), 1)+len(entries) > maxInvPostings {
+		return false
+	}
+	if len(s.invPostings) == 0 {
+		s.invPostings = append(s.invPostings, invPosting{next: 0, dstIdx: 0, count: 0})
+	}
+	if s.invHead == nil {
+		s.invHead = make(map[uint32]uint32, min(len(entries)*16, 1<<15))
+	}
+	s.invPostings = slices.Grow(s.invPostings, len(entries))
+	for _, v := range entries {
+		key, idx := uint32(v>>keyShift), uint32(len(s.invPostings))
+		s.invPostings = append(s.invPostings, invPosting{next: s.invHead[key], dstIdx: dstIdx, count: uint32(v)})
+		s.invHead[key] = idx
+	}
+	return true
+}
+
+func hashChunks(raw string, out []keyCountPair) (uint64, []keyCountPair, error) {
+	if len(raw) == 0 {
+		return 0, out, nil
+	}
+	isBin := strings.IndexByte(raw[:min(len(raw), binarySniffLen)], 0) >= 0
+	hasCR := !isBin && strings.IndexByte(raw, '\r') >= 0
+	start := len(out)
+	out = slices.Grow(out, len(raw)/32+1)
+
+	var hashed uint64
+	for pos := 0; pos < len(raw); {
+		hash := uint32(5381)
+		var cnt uint64
+		if !hasCR {
+			chunk := raw[pos:min(pos+64, len(raw))]
+			k := len(chunk)
+			for j := range len(chunk) {
+				if chunk[j] == '\n' {
+					k = j + 1
+					break
+				}
+				hash = (hash << 5) + hash + uint32(chunk[j])
+			}
+			pos, cnt = pos+k, uint64(k)
+		} else {
+			for n := 0; pos < len(raw); {
+				n++
+				c := raw[pos]
+				pos++
+				if c == '\r' && pos < len(raw) && pos&4095 != 0 && raw[pos] == '\n' {
+					continue
+				}
+				cnt++
+				if c == '\n' {
+					break
+				}
+				hash = (hash << 5) + hash + uint32(c)
+				if n >= 64 {
+					break
+				}
+			}
+		}
+		hashed += cnt
+		out = append(out, keyCountPair(uint64((hash*0x9e370001)>>1)<<keyShift|cnt))
+	}
+	slices.Sort(out[start:])
+	w := start
+	for i := start; i < len(out); i++ {
+		if w > start && out[w-1]>>keyShift == out[i]>>keyShift {
+			total := (uint64(out[w-1]) & maxCountValue) + (uint64(out[i]) & maxCountValue)
+			if total > maxCountValue {
+				return 0, out[:start], errIndexFull
+			}
+			out[w-1] = keyCountPair(uint64(out[w-1]>>keyShift)<<keyShift | total)
+		} else {
+			out[w] = out[i]
+			w++
+		}
+	}
+	return hashed, out[:w], nil
 }
 
 func readBlob(e ChangeEntry, uncached bool) (EncodedObject, error) {
 	if e.Tree == nil || e.Tree.store == nil {
 		return nil, ErrObjectNotFound
 	}
-	var (
-		o   EncodedObject
-		err error
-	)
+	var o EncodedObject
+	var err error
 	if r, ok := e.Tree.store.(UncachedObjectReader); uncached && ok {
 		o, err = r.EncodedObjectUncached(BlobObject, e.TreeEntry.Hash)
 	} else {
@@ -512,353 +459,66 @@ func readBlob(e ChangeEntry, uncached bool) (EncodedObject, error) {
 	return o, nil
 }
 
-// keyCountPair packs a 31-bit hash key in the upper 32 bits and its cumulative
-// byte count in the lower 32 bits, matching go-git/v5's SimilarityIndex.
-type keyCountPair uint64
-
-type invPosting struct {
-	next   uint32 // 1-based index into simScratch.invPostings; 0 means end
-	dstIdx uint32
-	count  uint32
-}
-
-// simScratch holds reusable open-addressing, arena, and inverted-index buffers
-// for one in-flight buildSimilarityMatrix call.
-// Invariant: between hashRaw calls, all elements in table[:cap(table)] are 0,
-// and between buildSimilarityMatrix calls, invHead is empty or nil.
-type simScratch struct {
-	table        []keyCountPair
-	srcEntries   []keyCountPair
-	dstArena     []keyCountPair
-	hashBits     int
-	growAt       int
-	numHashes    int
-	invHead      map[uint32]uint32
-	invPostings  []invPosting
-	matchingDsts []int
-	commonBuf    []uint64
-}
-
-var simScratchPool = sync.Pool{
-	New: func() any { return new(simScratch) },
-}
-
-func resetSlice[S ~[]E, E any](s S, maxCap int) S {
-	if cap(s) > maxCap {
-		return nil
-	}
-	return s[:0]
-}
-
-func putSimScratch(s *simScratch) {
-	s.table = resetSlice(s.table, maxPooledTableCap)
-	s.srcEntries = resetSlice(s.srcEntries, maxPooledSliceCap)
-	s.dstArena = resetSlice(s.dstArena, maxPooledArenaCap)
-	if len(s.invHead) > maxPooledInvKeys {
-		s.invHead = nil
-	} else {
-		clear(s.invHead)
-	}
-	s.invPostings = resetSlice(s.invPostings, maxPooledInvPostCap)
-	s.matchingDsts = resetSlice(s.matchingDsts, maxPooledSliceCap)
-	s.commonBuf = resetSlice(s.commonBuf, maxPooledSliceCap)
-	s.hashBits = 0
-	s.growAt = 0
-	s.numHashes = 0
-	simScratchPool.Put(s)
-}
-
-func (s *simScratch) invAdd(entries []keyCountPair, dstIdx uint32) bool {
-	if len(entries) == 0 {
-		return true
-	}
-	if max(len(s.invPostings), 1)+len(entries) > maxInvPostings {
-		return false
-	}
-	if len(s.invPostings) == 0 {
-		// Index 0 is reserved as the empty-head / end-of-list sentinel.
-		s.invPostings = append(s.invPostings, invPosting{next: 0, dstIdx: 0, count: 0})
-	}
-	if s.invHead == nil {
-		s.invHead = make(map[uint32]uint32, min(len(entries)*16, maxPooledInvKeys))
-	}
-	s.invPostings = slices.Grow(s.invPostings, len(entries))
-	for _, v := range entries {
-		key := uint32(v >> keyShift)
-		idx := uint32(len(s.invPostings))
-		s.invPostings = append(s.invPostings, invPosting{
-			next:   s.invHead[key],
-			dstIdx: dstIdx,
-			count:  uint32(v),
-		})
-		s.invHead[key] = idx
-	}
-	return true
-}
-
-func (s *simScratch) invAccumulate(src []keyCountPair, common []uint64) {
-	heads := s.invHead
-	postings := s.invPostings
-	for _, v := range src {
-		p := heads[uint32(v>>keyShift)]
-		if p == 0 {
-			continue
-		}
-		srcCnt := uint32(v)
-		for p != 0 {
-			post := postings[p]
-			common[post.dstIdx] += uint64(min(srcCnt, post.count))
-			p = post.next
-		}
-	}
-}
-
-func shouldGrowAt(hashBits int) int {
-	return (1 << uint(hashBits)) * (hashBits - 3) / hashBits
-}
-
-func initialHashBits(rawLen int) int {
-	est := rawLen/32 + 1
-	for bits := minHashBits; bits < maxInitHashBits; bits++ {
-		if shouldGrowAt(bits) >= est {
-			return bits
-		}
-	}
-	return maxInitHashBits
-}
-
-func (s *simScratch) initTable(bits int) {
-	size := 1 << uint(bits)
-	if cap(s.table) >= size {
-		s.table = s.table[:size]
-	} else {
-		s.table = make([]keyCountPair, size)
-	}
-	s.hashBits = bits
-	s.growAt = shouldGrowAt(bits)
-	s.numHashes = 0
-}
-
-func (s *simScratch) hashRaw(raw string, out []keyCountPair) (uint64, []keyCountPair, error) {
-	if len(raw) == 0 {
-		return 0, out, nil
-	}
-
-	s.initTable(initialHashBits(len(raw)))
-	isBin := strings.IndexByte(raw[:min(len(raw), binarySniffLen)], 0) >= 0
-	hasCR := !isBin && strings.IndexByte(raw, '\r') >= 0
-
-	var hashed uint64
-	if !hasCR {
-		for pos := 0; pos < len(raw); {
-			chunk := raw[pos:min(pos+64, len(raw))]
-			hash := uint32(5381)
-			k := len(chunk)
-			for j := 0; j < len(chunk); j++ {
-				c := chunk[j]
-				if c == '\n' {
-					k = j + 1
-					break
-				}
-				hash = (hash << 5) + hash + uint32(c)
-			}
-			pos += k
-			cnt := uint64(k)
-			hashed += cnt
-			if err := s.add(hash, cnt); err != nil {
-				clear(s.table)
-				return 0, out, err
-			}
-		}
-	} else {
-		for pos := 0; pos < len(raw); {
-			hash := uint32(5381)
-			var blockHashedCnt uint64
-			n := 0
-			for pos < len(raw) {
-				n++
-				c := raw[pos]
-				pos++
-				// Match go-git/v5's 4096-byte buffered reader boundary check
-				// when ignoring CR in a CRLF sequence.
-				if c == '\r' && pos < len(raw) && pos&4095 != 0 && raw[pos] == '\n' {
-					continue
-				}
-				blockHashedCnt++
-				if c == '\n' {
-					break
-				}
-				hash = (hash << 5) + hash + uint32(c)
-				if n >= 64 {
-					break
-				}
-			}
-			hashed += blockHashedCnt
-			if err := s.add(hash, blockHashedCnt); err != nil {
-				clear(s.table)
-				return 0, out, err
-			}
-		}
-	}
-
-	start := len(out)
-	out = slices.Grow(out, s.numHashes)
-	for i, v := range s.table {
-		if v != 0 {
-			out = append(out, v)
-			s.table[i] = 0
-		}
-	}
-	slices.Sort(out[start:])
-	return hashed, out, nil
-}
-
-func (s *simScratch) add(hash uint32, cnt uint64) error {
-	key := (hash * 0x9e370001) >> 1
-	shift := uint(31 - s.hashBits)
-	mask := len(s.table) - 1
-	j := int(key >> shift)
-	for {
-		v := s.table[j]
-		if v == 0 {
-			if s.numHashes >= s.growAt {
-				if err := s.grow(); err != nil {
-					return err
-				}
-				shift = uint(31 - s.hashBits)
-				mask = len(s.table) - 1
-				j = int(key >> shift)
-				continue
-			}
-			s.table[j] = keyCountPair(uint64(key)<<keyShift | cnt)
-			s.numHashes++
-			return nil
-		}
-		if uint32(v>>keyShift) == key {
-			total := (uint64(v) & maxCountValue) + cnt
-			if total > maxCountValue {
-				return errIndexFull
-			}
-			s.table[j] = keyCountPair(uint64(key)<<keyShift | total)
-			return nil
-		}
-		j = (j + 1) & mask
-	}
-}
-
-func (s *simScratch) grow() error {
-	if s.hashBits == maxHashBits {
-		return errIndexFull
-	}
-
-	old := s.table
-	s.hashBits++
-	s.growAt = shouldGrowAt(s.hashBits)
-	newSize := 1 << uint(s.hashBits)
-	table := make([]keyCountPair, newSize)
-
-	shift := uint(31 - s.hashBits)
-	mask := newSize - 1
-	for _, v := range old {
-		if v != 0 {
-			j := int(uint32(v>>keyShift) >> shift)
-			for table[j] != 0 {
-				j = (j + 1) & mask
-			}
-			table[j] = v
-		}
-	}
-	s.table = table
-	return nil
-}
-
 func commonCount(src, dst []keyCountPair) uint64 {
-	if len(src) == 0 || len(dst) == 0 {
+	if len(src) == 0 || len(dst) == 0 ||
+		src[len(src)-1]>>keyShift < dst[0]>>keyShift ||
+		dst[len(dst)-1]>>keyShift < src[0]>>keyShift {
 		return 0
 	}
-	if src[len(src)-1]>>keyShift < dst[0]>>keyShift || dst[len(dst)-1]>>keyShift < src[0]>>keyShift {
-		return 0
-	}
-
 	var common uint64
-	si, di := uint(0), uint(0)
-	srcLen, dstLen := uint(len(src)), uint(len(dst))
-	for si < srcLen && di < dstLen {
-		sv := src[si]
-		dv := dst[di]
-		sk := int64(sv >> keyShift)
-		dk := int64(dv >> keyShift)
-		if sk == dk {
-			common += uint64(min(sv&maxCountValue, dv&maxCountValue))
+	for si, di := 0, 0; si < len(src) && di < len(dst); {
+		sk, dk := src[si]>>keyShift, dst[di]>>keyShift
+		switch {
+		case sk == dk:
+			common += uint64(min(src[si]&maxCountValue, dst[di]&maxCountValue))
+			si++
+			di++
+		case sk < dk:
+			si++
+		default:
+			di++
 		}
-		si += uint(uint64(sk-dk-1) >> 63)
-		di += uint(uint64(dk-sk-1) >> 63)
 	}
 	return common
 }
 
-func bestNameMatch(name string, changes []*Change, bucket indexBucket) int {
-	bestIdx := -1
-	bestScore := 0
-	if score := nameSimilarityScore(name, changeSortName(changes[bucket.first])); score > bestScore {
-		bestScore = score
-		bestIdx = bucket.first
-	}
-	for _, idx := range bucket.rest {
+func bestNameMatch(name string, changes []*Change, indices []int) int {
+	bestIdx, bestScore := -1, 0
+	for _, idx := range indices {
 		if score := nameSimilarityScore(name, changeSortName(changes[idx])); score > bestScore {
-			bestScore = score
-			bestIdx = idx
+			bestScore, bestIdx = score, idx
 		}
 	}
 	return bestIdx
 }
 
 func nameSimilarityScore(a, b string) int {
-	aDirLen := strings.LastIndexByte(a, '/') + 1
-	bDirLen := strings.LastIndexByte(b, '/') + 1
-
-	dirMin := min(aDirLen, bDirLen)
-	dirMax := max(aDirLen, bDirLen)
-
-	var dirScoreLtr, dirScoreRtl int
-	if dirMax == 0 {
-		dirScoreLtr = 100
-		dirScoreRtl = 100
-	} else {
-		dirSim := 0
-		for ; dirSim < dirMin; dirSim++ {
-			if a[dirSim] != b[dirSim] {
-				break
-			}
+	aDir, bDir := strings.LastIndexByte(a, '/')+1, strings.LastIndexByte(b, '/')+1
+	dirMin, dirMax := min(aDir, bDir), max(aDir, bDir)
+	dirLtr, dirRtl := 100, 100
+	if dirMax > 0 {
+		sim := 0
+		for sim < dirMin && a[sim] == b[sim] {
+			sim++
 		}
-		dirScoreLtr = dirSim * 100 / dirMax
-
-		if dirScoreLtr == 100 {
-			dirScoreRtl = 100
-		} else {
-			for dirSim = 0; dirSim < dirMin; dirSim++ {
-				if a[aDirLen-1-dirSim] != b[bDirLen-1-dirSim] {
-					break
-				}
+		if dirLtr = sim * 100 / dirMax; dirLtr < 100 {
+			sim = 0
+			for sim < dirMin && a[aDir-1-sim] == b[bDir-1-sim] {
+				sim++
 			}
-			dirScoreRtl = dirSim * 100 / dirMax
+			dirRtl = sim * 100 / dirMax
 		}
 	}
-
-	fileMin := min(len(a)-aDirLen, len(b)-bDirLen)
-	fileMax := max(len(a)-aDirLen, len(b)-bDirLen)
+	fileMin, fileMax := min(len(a)-aDir, len(b)-bDir), max(len(a)-aDir, len(b)-bDir)
 	fileScore := 0
 	if fileMax > 0 {
-		fileSim := 0
-		for ; fileSim < fileMin; fileSim++ {
-			if a[len(a)-1-fileSim] != b[len(b)-1-fileSim] {
-				break
-			}
+		sim := 0
+		for sim < fileMin && a[len(a)-1-sim] == b[len(b)-1-sim] {
+			sim++
 		}
-		fileScore = fileSim * 100 / fileMax
+		fileScore = sim * 100 / fileMax
 	}
-
-	return (((dirScoreLtr + dirScoreRtl) * 25) + (fileScore * 50)) / 100
+	return ((dirLtr+dirRtl)*25 + fileScore*50) / 100
 }
 
 func changeSortName(c *Change) string {

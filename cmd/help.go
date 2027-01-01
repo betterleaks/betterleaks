@@ -15,7 +15,7 @@ func printCLIHelp(options kong.HelpOptions, ctx *kong.Context) error {
 	// parser flags. Copy the help view so command-local flag scopes stay intact.
 	node := *ctx.Model.Node
 	node.Flags = append(append([]*kong.Flag(nil), node.Flags...), node.DefaultCmd.Flags...)
-	node.Detail = "Scan a target directly with betterleaks <path-or-url>, or choose a command below."
+	node.Detail = "Scan a target directly with betterleaks <path-or-url>, or choose a command below.\n\nExit codes: 0 = clean/ok, 1 = findings (or --exit-code), 2 = error/incomplete."
 	app := *ctx.Model
 	app.Node = &node
 	parser := *ctx.Kong

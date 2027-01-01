@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -59,7 +60,7 @@ func runCredential(runtime *commandRuntime, globals *GlobalFlags, options *Crede
 		return errors.New("--rule is required (use config show ids to see rule IDs)")
 	}
 
-	input, err := readCredentialInput(runtime.stdin, options)
+	input, err := readCredentialInput(runtime.logContext(), runtime.stdin, options)
 	if err != nil {
 		return err
 	}
@@ -174,13 +175,15 @@ func (input credentialInput) credential(ruleID string) (credential.Input, error)
 	return credential.Input{RuleID: ruleID, Secret: input.Secret, Captures: primaryCaptures, Components: components}, nil
 }
 
-func readCredentialInput(stdin io.Reader, cmd *CredentialFlags) (credentialInput, error) {
+func readCredentialInput(ctx context.Context, stdin io.Reader, cmd *CredentialFlags) (credentialInput, error) {
 	var secret string
 	if cmd.Secret == "" {
 		if !credentialStdinAvailable(stdin) {
 			return credentialInput{}, errors.New("secret argument or piped credential is required")
 		}
-		data, err := readLimitedCredentialStdin(stdin)
+		input, closeInput := cancellableStdin(ctx, stdin)
+		defer closeInput()
+		data, err := readLimitedCredentialStdin(input)
 		if err != nil {
 			return credentialInput{}, err
 		}

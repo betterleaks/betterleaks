@@ -5,52 +5,42 @@ import (
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "canva-client-id",
-	Confidence:  "high",
-	Description: "Detected a Canva Connect API client ID, used as a component of the canva-client-secret composite rule.",
-	Regex:       `(?i)\b(?:canva|CANVA_CLIENT_ID)(?:.|[\n\r]){0,32}?(?:client[_\s-]*id|app[_\s-]*id)(?:.|[\n\r]){0,16}?\b(OC-[A-Za-z0-9_-]{8,16})\b`,
-	Keywords:    []string{"canva"},
-	SkipReport:  true,
-	FilterExpr:  `entropy(finding["secret"]) < 2.5`,
-	Tests: []config.RuleTest{
-		rulebuilder.MatchComponent("true positive 1", "canva client id: OC-AZ2dqZiY_lec", "OC-AZ2dqZiY_lec"),
-		rulebuilder.MatchComponent("true positive 2", "CANVA_CLIENT_ID=OC-FAB12-AbCdEf", "OC-FAB12-AbCdEf"),
-		rulebuilder.NoMatchComponent("false positive 1", "client id: OC-AZ2dqZiY_lec"),
-		rulebuilder.NoMatchComponent("false positive 2", "CANVA_CLIENT_ID=OC-short"),
-	},
-})
+const (
+	canvaTestClientID     = "OC-AZ2dqZiY_lec"
+	canvaTestClientSecret = "cnvcav3RRFkl36rsXClN3-Dsygjl_oGT1-xMhXV70oxnGi6s811bfada"
+)
 
-var _ = rulebuilder.Add(config.Rule{
-	ID:          "canva-client-secret",
-	Confidence:  "high",
-	Description: "Detected a Canva Connect API client secret, which may allow unauthorized OAuth client authentication when paired with a client ID.",
-	Regex:       `\b(cnvca[a-zA-Z0-9_-]{51})\b`,
-	Keywords:    []string{"cnvca"},
-	Components: []config.Component{
-		{RuleID: "canva-client-id"},
-	},
-	ValidateExpr: `let r = http.post("https://api.canva.com/rest/v1/oauth/token", {
-    "Content-Type": "application/x-www-form-urlencoded",
-    "Accept": "application/json"
-  },
-  "grant_type=authorization_code&client_id=" + (components["canva-client-id"]?.secret ?? "") +
-  "&client_secret=" + finding["secret"] +
-  "&code_verifier=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~abcdefgh&code=invalid"); r.status == 400 && (r.body contains "\"invalid_grant\"") && !(r.body contains "\"invalid_client\"") ? {
-    "result": "valid"
-  } : r.status in [400, 401, 403] && (r.body contains "\"invalid_client\"") ? {
-    "result": "invalid",
-    "reason": "Invalid client"
-  } : validate.unknown(r)`,
-	FilterExpr: `entropy(finding["secret"]) < 3.5`,
+// canvaClientSecretValidateExpr sends rulebuilder.OAuthProbeBody, which can't
+// issue a token, with the client ID and secret in the form body. Canva
+// reports a rejected secret with a code field rather than OAuth's error.
+// Valid: 400, `{"error":"invalid_grant","error_description":"Invalid auth code"}`
+//
+//	400, `{"error":"unauthorized_client","error_description":"Client does not support this grant type"}`
+//
+// Invalid: 400, `{"code":"invalid_client","message":"Client secret is invalid for OC-..."}`
+//
+//	401, `{"code":"invalid_access_token","message":"Client secret is invalid for OC-..."}`
+const canvaClientSecretValidateExpr = `let r = http.post("https://api.canva.com/rest/v1/oauth/token", {
+  "Content-Type": "application/x-www-form-urlencoded",
+  "Accept": "application/json"
+}, "` + rulebuilder.OAuthProbeBody + `&client_id=" + strings.urlQueryEscape(client_id) + "&client_secret=" + strings.urlQueryEscape(client_secret));
+let oauthError = type(r.json) == "map" ? string(r.json?.error ?? "") : "";
+let code = type(r.json) == "map" ? string(r.json?.code ?? "") : "";
+let message = type(r.json) == "map" ? string(r.json?.message ?? "") : "";
+r.status == 400 && oauthError in ["invalid_grant", "unauthorized_client"] ? {"result": "valid", "reason": "Client ID and secret accepted"} :
+(r.status == 400 && code == "invalid_client") || (r.status == 401 && code == "invalid_access_token" && message startsWith "Client secret is invalid") ? {"result": "invalid", "reason": "Client ID and secret rejected"} :
+validate.unknown(r)`
+
+var _ = rulebuilder.Add(rulebuilder.OAuthApp{
+	Keywords:     []string{"canva"},
+	ClientID:     rulebuilder.OAuthValue{ID: "canva-client-id", Pattern: `OC-[A-Za-z0-9_-]{8,16}`, PrefixKeywords: []string{"OC-"}},
+	ClientSecret: rulebuilder.OAuthValue{ID: "canva-client-secret", Pattern: `cnvca[a-zA-Z0-9_-]{51}`, PrefixKeywords: []string{"cnvca"}},
+	ValidateExpr: canvaClientSecretValidateExpr,
 	Tests: []config.RuleTest{
-		{
-			Name:  "true positive 1",
-			Input: "CANVA_CLIENT_SECRET=cnvcav3RRFkl36rsXClN3-Dsygjl_oGT1-xMhXV70oxnGi6s811bfada\ncanva client id: OC-AZ2dqZiY_lec",
-			Expect: []config.ExpectedFinding{
-				{Secret: "cnvcav3RRFkl36rsXClN3-Dsygjl_oGT1-xMhXV70oxnGi6s811bfada", ComponentSets: []map[string]string{{"canva-client-id": "OC-AZ2dqZiY_lec"}}},
-			},
-		},
-		rulebuilder.NoMatch("false positive 1", "CANVA_CLIENT_SECRET=cnvcav3RRFkl36rsXClN3-Dsygjl_oGT1-xMhXV70oxnGi6s811bfad"),
+		rulebuilder.Pair("env file", "CANVA_CLIENT_SECRET="+canvaTestClientSecret+"\nCANVA_CLIENT_ID="+canvaTestClientID, canvaTestClientID, canvaTestClientSecret),
+		rulebuilder.Pair("label", "CANVA_CLIENT_SECRET="+canvaTestClientSecret+"\ncanva client id: "+canvaTestClientID, canvaTestClientID, canvaTestClientSecret),
+		rulebuilder.Match("secret alone", "CANVA_CLIENT_SECRET="+canvaTestClientSecret, canvaTestClientSecret),
+		rulebuilder.NoMatch("too short", "CANVA_CLIENT_SECRET=cnvcav3RRFkl36rsXClN3-Dsygjl_oGT1-xMhXV70oxnGi6s811bfad"),
+		rulebuilder.NoMatchComponent("too short", "CANVA_CLIENT_ID=OC-short"),
 	},
-})
+}.Rules()...)

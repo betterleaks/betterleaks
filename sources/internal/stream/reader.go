@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/betterleaks/betterleaks/v2/internal/chunkpool"
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 )
 
 // BufferSize is the initial number of bytes read for each chunk.
@@ -26,7 +27,7 @@ var (
 		New: func() any {
 			// Match bufio.NewReader's default size to preserve chunk boundaries
 			// when readUntilSafeBoundary reads ahead.
-			return bufio.NewReader(nil)
+			return &textReader{Reader: bufio.NewReader(nil), decoder: codec.UTF16Reader{Source: nil}}
 		},
 	}
 	readaheadPool = sync.Pool{New: newReadahead}
@@ -48,7 +49,7 @@ type fullReader struct{ reader *bufio.Reader }
 func (r fullReader) Read(p []byte) (int, error) {
 	n, err := io.ReadFull(r.reader, p)
 	if errors.Is(err, io.ErrUnexpectedEOF) {
-		err = io.EOF
+		err = nil
 	}
 	return n, err
 }
@@ -61,37 +62,33 @@ func readahead(content io.Reader) (*os.File, bool) {
 		return nil, false
 	}
 	info, err := file.Stat()
-	return file, err == nil && info.Mode().IsRegular()
+	return file, err == nil && info.Mode().IsRegular() && info.Size() > BufferSize
 }
 
 // Read yields owned text chunks, one-based starting lines, and the zero-based
-// byte offset of each chunk on its first line. Read failures are
+// byte offset of each chunk on its first line. UTF-16 text is decoded first, so
+// chunks, lines and offsets all refer to UTF-8. Read failures are
 // yielded after any final bytes; a callback error stops reading immediately.
 // The caller owns content and must interrupt any blocked Read itself.
 func Read(ctx context.Context, content io.Reader, yield func(string, int, int, error) error) error {
-	buffer := chunkpool.Get()
-	defer chunkpool.Put(buffer)
-	return read(ctx, content, *buffer, 0, false, yield)
+	return readOwned(ctx, content, nil, 0, false, copyChunks(yield))
 }
 
 // ReadPreloaded is like Read, starting from n bytes already read into buf
 // (acquired from chunkpool.Get) before continuing from content when !eof.
 // ReadPreloaded takes ownership of buf and returns it to chunkpool.
 func ReadPreloaded(ctx context.Context, content io.Reader, buf *[]byte, n int, eof bool, yield func(string, int, int, error) error) error {
-	defer chunkpool.Put(buf)
-	if eof {
-		if err := ctx.Err(); err != nil {
-			return err
+	return readOwned(ctx, content, buf, n, eof, copyChunks(yield))
+}
+
+func copyChunks(yield func(string, int, int, error) error) func(string, *[]byte, int, int, error) error {
+	return func(raw string, owned *[]byte, line, columnOffset int, err error) error {
+		if owned != nil {
+			raw = strings.Clone(raw)
+			chunkpool.Put(owned)
 		}
-		if n == 0 {
-			return nil
-		}
-		if err := yield(string((*buf)[:n]), 1, 0, nil); err != nil {
-			return err
-		}
-		return ctx.Err()
+		return yield(raw, line, columnOffset, err)
 	}
-	return read(ctx, content, *buf, n, true, yield)
 }
 
 // smallChunkCopyThreshold is the minimum chunk size for zero-copy pooled
@@ -138,7 +135,7 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 		} else {
 			raw = string(chunk)
 		}
-		if err := yield(raw, owned, 1, 0, nil); err != nil {
+		if err := yield(codec.DecodeUTF16(raw), owned, 1, 0, nil); err != nil {
 			return err
 		}
 		return ctx.Err()
@@ -162,11 +159,17 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 		buffer := *buf
 		var n int
 		var readErr error
+		fullFirst := false
 		if hasPreload {
-			n = preN
 			hasPreload = false
+			fullFirst = preN == len(buffer)
+			var buffered bool
+			if n, buffered = reader.decoder.Decode(buffer[:preN], nil); buffered || n == 0 {
+				n, readErr = reader.Read(buffer)
+			}
 		} else {
 			n, readErr = reader.Read(buffer)
+			fullFirst = firstRead && (n >= len(buffer)-codec.MaxHoldTail || (n > len(buffer)/3 && reader.decoder.Decoded()))
 		}
 		if n == 0 {
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -174,7 +177,10 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 			}
 			return nil
 		}
-		if firstRead && n == len(buffer) && readErr == nil {
+		// A full first read bypassed the empty 4 KB buffer, so swapping its
+		// source here drops nothing. Smaller files skip the Stat syscall and
+		// keep direct reads.
+		if firstRead && fullFirst && readErr == nil {
 			if file, ok := readahead(content); ok {
 				ahead := readaheadPool.Get().(*bufio.Reader)
 				ahead.Reset(file)
@@ -182,7 +188,7 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 					ahead.Reset(nil)
 					readaheadPool.Put(ahead)
 				}()
-				reader.Reset(fullReader{ahead})
+				reader.decoder.Source = fullReader{ahead}
 			}
 		}
 		firstRead = false
@@ -191,7 +197,10 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 
 		var boundaryErr error
 		if readErr == nil {
-			chunk, boundaryErr = readUntilSafeBoundary(reader, chunk, n, maxPeekSize)
+			chunk, boundaryErr = readUntilSafeBoundary(reader.Reader, chunk, n, maxPeekSize)
+			if boundaryErr == nil {
+				chunk, boundaryErr = finishLine(reader.Reader, chunk)
+			}
 		}
 
 		chunkLine := nextLine
@@ -231,89 +240,20 @@ func readOwned(ctx context.Context, content io.Reader, preBuf *[]byte, preN int,
 	}
 }
 
-func read(ctx context.Context, content io.Reader, buffer []byte, preN int, hasPreload bool, yield func(string, int, int, error) error) error {
-	if len(buffer) == 0 {
-		return errors.New("reader buffer is empty")
-	}
-
-	reader := getReader(content)
-	defer putReader(reader)
-
-	nextLine := 1
-	nextColumnOffset := 0
-	firstRead := true
-	hasPreload = hasPreload && preN > 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		var n int
-		var readErr error
-		if hasPreload {
-			n = preN
-			hasPreload = false
-		} else {
-			n, readErr = reader.Read(buffer)
-		}
-		if n == 0 {
-			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				return yield("", nextLine, 0, readErr)
-			}
-			return nil
-		}
-		// A full first read bypassed the empty 4 KB buffer, so swapping its
-		// source here drops nothing. Smaller files keep direct reads.
-		if firstRead && n == len(buffer) && readErr == nil {
-			if file, ok := readahead(content); ok {
-				ahead := readaheadPool.Get().(*bufio.Reader)
-				ahead.Reset(file)
-				defer func() {
-					ahead.Reset(nil)
-					readaheadPool.Put(ahead)
-				}()
-				reader.Reset(fullReader{ahead})
-			}
-		}
-		firstRead = false
-
-		chunk := buffer[:n]
-
-		var boundaryErr error
-		if readErr == nil {
-			chunk, boundaryErr = readUntilSafeBoundary(reader, chunk, n, maxPeekSize)
-		}
-
-		raw := string(chunk)
-		if err := yield(raw, nextLine, nextColumnOffset, nil); err != nil {
-			return err
-		}
-
-		if errors.Is(boundaryErr, io.EOF) || errors.Is(readErr, io.EOF) {
-			return ctx.Err()
-		}
-		if lines := strings.Count(raw, "\n"); lines > 0 {
-			nextLine += lines
-			nextColumnOffset = len(raw) - strings.LastIndexByte(raw, '\n') - 1
-		} else {
-			nextColumnOffset += len(raw)
-		}
-		if boundaryErr != nil {
-			return yield("", nextLine, 0, fmt.Errorf("could not read until safe boundary: %w", boundaryErr))
-		}
-		if readErr != nil {
-			return yield("", nextLine, 0, readErr)
-		}
-	}
+// textReader buffers a stream after decoding any UTF-16 in it.
+type textReader struct {
+	*bufio.Reader
+	decoder codec.UTF16Reader
 }
 
-func getReader(reader io.Reader) *bufio.Reader {
-	buffered := readerPool.Get().(*bufio.Reader)
-	buffered.Reset(reader)
-	return buffered
+func getReader(content io.Reader) *textReader {
+	reader := readerPool.Get().(*textReader)
+	reader.decoder = codec.UTF16Reader{Source: content}
+	reader.Reset(&reader.decoder)
+	return reader
 }
 
-func putReader(reader *bufio.Reader) {
-	reader.Reset(nil)
+func putReader(reader *textReader) {
+	reader.decoder = codec.UTF16Reader{Source: nil}
 	readerPool.Put(reader)
 }

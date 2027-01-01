@@ -82,6 +82,9 @@ func runDirectory(runtime *commandRuntime, globals *GlobalFlags, options *Direct
 	if runner != nil {
 		validationEnabled = runner.ValidationEnabled()
 		for _, source := range sourcesList {
+			if runtime.logContext().Err() != nil {
+				break
+			}
 			shouldSkip := composeExcludedPaths(baseSkip, ignoreFileExclusions(options.IgnoreFile, source))
 			s := &filesystem.Files{
 				Logger:                runtime.Logger(),

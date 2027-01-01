@@ -5,94 +5,106 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-git/go-billy/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestReadOnlyFiles(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "data"), []byte("0123456789"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(root, "empty"), nil, 0600))
-	for _, opts := range [][]Option{
-		nil,
-		{WithMmap()},
-		{WithFilePool(NewFilePool(t.Context(), 1))},
-		{WithMmap(), WithFilePool(NewFilePool(t.Context(), 1))},
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), []byte("0123456789"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "empty"), nil, 0600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+
+	for _, tc := range []struct {
+		name string
+		open func(string) (ReadOnlyFile, error)
+	}{
+		{"direct", func(n string) (ReadOnlyFile, error) { return OpenFile(root, n, false) }},
+		{"mmap", func(n string) (ReadOnlyFile, error) { return OpenFile(root, n, true) }},
+		{"path-mmap", func(n string) (ReadOnlyFile, error) { return OpenPath(dir, n, true) }},
+		{"pool", func(n string) (ReadOnlyFile, error) { return NewFilePool(t.Context(), 1).OpenRoot(root, n, false) }},
+		{"pool-mmap", func(n string) (ReadOnlyFile, error) { return NewFilePool(t.Context(), 1).OpenRoot(root, n, true) }},
 	} {
-		fs := New(root, opts...)
-		f, err := fs.Open("data")
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, f.Close()) })
-		var wg sync.WaitGroup
-		for range 8 {
-			wg.Go(func() {
-				for off := range int64(10) {
-					var b [1]byte
-					n, err := f.ReadAt(b[:], off)
-					assert.NoError(t, err)
-					assert.Equal(t, 1, n)
-					assert.Equal(t, byte('0'+off), b[0])
-				}
-			})
-		}
-		wg.Wait()
-		_, err = f.Seek(3, io.SeekStart)
-		require.NoError(t, err)
-		data, err := io.ReadAll(f)
-		require.NoError(t, err)
-		require.Equal(t, "3456789", string(data))
-		_, err = f.Write([]byte("x"))
-		require.ErrorIs(t, err, os.ErrPermission)
-		require.NoError(t, f.Close())
-		_, err = f.ReadAt(make([]byte, 1), 0)
-		require.Error(t, err, "closed mappings must not access unmapped memory")
-		empty, err := fs.Open("empty")
-		require.NoError(t, err)
-		data, err = io.ReadAll(empty)
-		require.NoError(t, err)
-		require.Empty(t, data)
-		require.NoError(t, empty.Close())
-		_, err = fs.OpenFile("data", os.O_RDWR, 0600)
-		require.ErrorIs(t, err, os.ErrPermission)
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := tc.open("data")
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, f.Close()) })
+			require.Equal(t, int64(10), f.Size())
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() {
+					for off := range int64(10) {
+						var b [1]byte
+						n, err := f.ReadAt(b[:], off)
+						assert.NoError(t, err)
+						assert.Equal(t, 1, n)
+						assert.Equal(t, byte('0'+off), b[0])
+					}
+				})
+			}
+			wg.Wait()
+			if sf, ok := f.(*File); ok {
+				_, err = sf.Seek(3, io.SeekStart)
+				require.NoError(t, err)
+				data, err := io.ReadAll(sf)
+				require.NoError(t, err)
+				require.Equal(t, "3456789", string(data))
+			}
+			require.NoError(t, f.Close())
+			_, err = f.ReadAt(make([]byte, 1), 0)
+			require.Error(t, err, "closed files must not access released descriptors or unmapped memory")
+
+			empty, err := tc.open("empty")
+			require.NoError(t, err)
+			require.Zero(t, empty.Size())
+			_, err = empty.ReadAt(make([]byte, 1), 0)
+			require.ErrorIs(t, err, io.EOF)
+			require.NoError(t, empty.Close())
+		})
 	}
 }
 
 func TestFilePoolEviction(t *testing.T) {
 	pool := NewFilePool(t.Context(), 3)
-	var files []billy.File
+	type namedFile struct {
+		name string
+		file ReadOnlyFile
+	}
+	var files []namedFile
 	for directory := range 2 {
-		root := t.TempDir()
-		require.NoError(t, os.Mkdir(filepath.Join(root, "child"), 0700))
-		fs, err := New(root, WithFilePool(pool)).Chroot("child")
+		dir := t.TempDir()
+		child := filepath.Join(dir, "child")
+		require.NoError(t, os.Mkdir(child, 0700))
+		root, err := os.OpenRoot(child)
 		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, root.Close()) })
 		for n := range 12 {
 			name := fmt.Sprintf("%d-%d", directory, n)
-			require.NoError(t, os.WriteFile(filepath.Join(root, "child", name), []byte(name), 0600))
-			f, err := fs.Open(name)
+			require.NoError(t, os.WriteFile(filepath.Join(child, name), []byte(name), 0600))
+			f, err := pool.OpenRoot(root, name, false)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, f.Close()) })
-			files = append(files, f)
-			_, err = f.Seek(1, io.SeekStart)
-			require.NoError(t, err)
+			files = append(files, namedFile{name: name, file: f})
 		}
 	}
 	var wg sync.WaitGroup
 	for worker := range 8 {
 		wg.Go(func() {
 			for n := range 100 {
-				f := files[(n+worker)%len(files)]
-				want := filepath.Base(f.Name())
-				b := make([]byte, len(want))
-				_, err := f.ReadAt(b, 0)
+				entry := files[(n+worker)%len(files)]
+				b := make([]byte, len(entry.name))
+				_, err := entry.file.ReadAt(b, 0)
 				assert.NoError(t, err)
-				assert.Equal(t, want, string(b))
+				assert.Equal(t, entry.name, string(b))
 				pool.mu.Lock()
 				assert.LessOrEqual(t, len(pool.files), 3, "reads across roots must share the descriptor bound")
 				pool.mu.Unlock()
@@ -100,28 +112,25 @@ func TestFilePoolEviction(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	for _, f := range files {
-		b, err := io.ReadAll(f)
-		require.NoError(t, err)
-		require.Equal(t, filepath.Base(f.Name())[1:], string(b), "ReadAt and eviction must preserve the cursor")
-		require.NoError(t, f.Close())
-		require.NoError(t, f.Close())
-		_, err = f.Seek(0, io.SeekStart)
-		require.ErrorIs(t, err, os.ErrClosed)
-		_, err = f.ReadAt(make([]byte, 1), 0)
+	for _, entry := range files {
+		require.NoError(t, entry.file.Close())
+		require.NoError(t, entry.file.Close())
+		_, err := entry.file.ReadAt(make([]byte, 1), 0)
 		require.ErrorIs(t, err, os.ErrClosed)
 	}
 	require.Empty(t, pool.files, "closing every logical file must release all descriptors")
 }
 
 func TestFilePoolBusyCancellation(t *testing.T) {
-	root := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(root, "data"), []byte("data"), 0600))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "data"), []byte("data"), 0600))
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	pool := NewFilePool(ctx, 1)
-	fs := New(root, WithFilePool(pool))
-	f, err := fs.Open("data")
+	f, err := pool.OpenRoot(root, "data", false)
 	require.NoError(t, err)
 	defer f.Close()
 	pinned := f.(*pooledFile)
@@ -130,7 +139,7 @@ func TestFilePoolBusyCancellation(t *testing.T) {
 	defer pinned.release()
 	done := make(chan error, 1)
 	go func() {
-		other, err := fs.Open("data")
+		other, err := pool.OpenRoot(root, "data", false)
 		if other != nil {
 			other.Close()
 		}
@@ -156,16 +165,19 @@ func TestFilePoolReopenValidation(t *testing.T) {
 				t.Skip("symlink creation can require privileges on Windows")
 			}
 			parent := t.TempDir()
-			root := filepath.Join(parent, "root")
-			require.NoError(t, os.Mkdir(root, 0700))
-			name := filepath.Join(root, "data")
+			dir := filepath.Join(parent, "root")
+			require.NoError(t, os.Mkdir(dir, 0700))
+			name := filepath.Join(dir, "data")
 			require.NoError(t, os.WriteFile(name, []byte("old"), 0600))
-			require.NoError(t, os.WriteFile(filepath.Join(root, "other"), []byte("other"), 0600))
-			fs := New(root, WithFilePool(NewFilePool(t.Context(), 1)))
-			f, err := fs.Open("data")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0600))
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer root.Close()
+			pool := NewFilePool(t.Context(), 1)
+			f, err := pool.OpenRoot(root, "data", false)
 			require.NoError(t, err)
 			defer f.Close()
-			other, err := fs.Open("other") // Evict data before changing its path.
+			other, err := pool.OpenRoot(root, "other", false) // Evict data before changing its path.
 			require.NoError(t, err)
 			defer other.Close()
 			switch change {
@@ -185,33 +197,48 @@ func TestFilePoolReopenValidation(t *testing.T) {
 	}
 }
 
-func TestConfinement(t *testing.T) {
+func TestConfinementAndReadDir(t *testing.T) {
 	parent := t.TempDir()
-	root := filepath.Join(parent, "root")
-	require.NoError(t, os.Mkdir(root, 0700))
+	dir := filepath.Join(parent, "root")
+	require.NoError(t, os.Mkdir(dir, 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(parent, "outside"), []byte("outside"), 0600))
-	fs := New(root, WithMmap())
-	_, err := fs.Open("../outside")
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
+
+	_, err = OpenFile(root, "../outside", true)
 	require.Error(t, err)
-	_, err = fs.Chroot("..")
+	_, err = OpenPath(dir, "../outside", true)
 	require.Error(t, err)
-	_, err = fs.Open(".")
+	_, err = OpenFile(root, ".", true)
 	require.Error(t, err)
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation can require privileges on Windows")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "inside"), []byte("inside"), 0600))
+	_, err = ReadDir(root, "inside")
+	require.ErrorContains(t, err, "not a directory")
+
+	if runtime.GOOS != "windows" {
+		if mkfifo, err := exec.LookPath("mkfifo"); err == nil {
+			fifo := filepath.Join(dir, "pipe")
+			out, err := exec.Command(mkfifo, fifo).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			_, _, err = OpenRegular(root, "pipe")
+			require.ErrorContains(t, err, "not a regular file")
+			_, err = ReadDir(root, "pipe")
+			require.ErrorContains(t, err, "not a directory")
+			require.NoError(t, os.Remove(fifo))
+		}
+		require.NoError(t, os.Symlink("../outside", filepath.Join(dir, "escape")))
+		_, err = OpenFile(root, "escape", true)
+		require.Error(t, err)
+		require.NoError(t, os.Symlink("inside", filepath.Join(dir, "link")))
+		f, err := OpenFile(root, "link", true)
+		require.NoError(t, err)
+		defer f.Close()
+		data, err := io.ReadAll(f)
+		require.NoError(t, err)
+		require.Equal(t, "inside", string(data))
+		entries, err := ReadDir(root, ".")
+		require.NoError(t, err)
+		require.Len(t, entries, 3)
 	}
-	require.NoError(t, os.Symlink("../outside", filepath.Join(root, "escape")))
-	_, err = fs.Open("escape")
-	require.Error(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "inside"), []byte("inside"), 0600))
-	require.NoError(t, os.Symlink("inside", filepath.Join(root, "link")))
-	f, err := fs.Open("link")
-	require.NoError(t, err)
-	defer f.Close()
-	data, err := io.ReadAll(f)
-	require.NoError(t, err)
-	require.Equal(t, "inside", string(data))
-	entries, err := fs.ReadDir(".")
-	require.NoError(t, err)
-	require.Len(t, entries, 3)
 }

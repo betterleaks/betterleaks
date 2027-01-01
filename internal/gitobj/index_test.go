@@ -2,17 +2,14 @@ package gitobj
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/binary"
 	"io"
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -21,8 +18,8 @@ type testIndexFile struct{ *bytes.Reader }
 func (testIndexFile) Close() error     { return nil }
 func indexFile(b []byte) testIndexFile { return testIndexFile{bytes.NewReader(b)} }
 
-func fixtureIndex(format ObjectFormat) ([]byte, []byte, Hash, []Hash, []int64) {
-	var idx, rev []byte
+func fixtureIndex(format ObjectFormat) ([]byte, Hash, []Hash, []int64) {
+	var idx []byte
 	var ids []Hash
 	pack := NewHash(strings.Repeat("c", FromObjectFormat(format).Size()*2))
 	for _, prefix := range []string{"01", "01", "80", "ff"} {
@@ -58,92 +55,52 @@ func fixtureIndex(format ObjectFormat) ([]byte, []byte, Hash, []Hash, []int64) {
 	idx = binary.BigEndian.AppendUint64(idx, 1<<33)
 	idx = append(idx, pack.Bytes()...)
 	idx = append(idx, make([]byte, pack.Size())...)
-	algo := uint32(1)
-	if format == SHA256 {
-		algo = 2
-	}
-	rev = []byte{'R', 'I', 'D', 'X', 0, 0, 0, 1}
-	rev = binary.BigEndian.AppendUint32(rev, algo)
-	for _, n := range []uint32{1, 3, 0, 2} {
-		rev = binary.BigEndian.AppendUint32(rev, n)
-	}
-	rev = append(rev, pack.Bytes()...)
-	rev = append(rev, make([]byte, pack.Size())...)
-	return idx, rev, pack, ids, offsets
+	return idx, pack, ids, offsets
 }
 
 func TestLazyIndex(t *testing.T) {
 	for _, format := range []ObjectFormat{SHA1, SHA256} {
-		for _, reverse := range []bool{false, true} {
-			idx, rev, pack, ids, offsets := fixtureIndex(format)
-			var reverseFile ReadAtCloser
-			if reverse {
-				reverseFile = indexFile(rev)
-			}
-			i, err := OpenIndex(t.Context(), indexFile(idx), reverseFile, pack)
+		idx, pack, ids, offsets := fixtureIndex(format)
+		i, err := OpenIndex(t.Context(), indexFile(idx), pack)
+		require.NoError(t, err)
+		defer i.Close()
+		for n, id := range ids {
+			off, err := i.FindOffset(id)
 			require.NoError(t, err)
-			defer i.Close()
-			require.Nil(t, i.order, "opening an index must not allocate per-object tables")
-			for n, id := range ids {
-				off, err := i.FindOffset(id)
-				require.NoError(t, err)
-				require.Equal(t, offsets[n], off)
-			}
-			require.Nil(t, i.order, "forward lookups must remain lazy even without .rev")
-			var wg sync.WaitGroup
-			for range 8 {
-				wg.Go(func() {
-					for n, off := range offsets {
-						id, err := i.FindHash(off)
-						assert.NoError(t, err)
-						assert.Equal(t, ids[n], id)
-					}
-				})
-			}
-			wg.Wait()
-			if reverse {
-				require.Nil(t, i.order)
-			} else {
-				require.Len(t, i.order, len(ids))
-			}
-			got, err := i.HashesWithPrefix([]byte{1})
-			require.NoError(t, err)
-			require.Equal(t, ids[:2], got)
-			for _, tc := range []struct {
-				prefix string
-				want   []Hash
-			}{
-				{"0", ids[:2]}, {"01", ids[:2]}, {"010", ids[:2]},
-				{"0100", ids[:1]}, {"0101", ids[1:2]}, {"0102", nil},
-				{"8", ids[2:3]}, {"f", ids[3:]}, {"FF", ids[3:]},
-				{ids[0].String(), ids[:1]}, {"7", nil},
-			} {
-				var matches []Hash
-				err := i.ForEachHashWithPrefix(tc.prefix, func(id Hash) bool {
-					matches = append(matches, id)
-					return true
-				})
-				require.NoError(t, err)
-				require.Equal(t, tc.want, matches, tc.prefix)
-			}
-			for _, prefix := range []string{"", "z", "0z", strings.Repeat("1", pack.Size()*2+1)} {
-				require.Error(t, i.ForEachHashWithPrefix(prefix, func(Hash) bool { return true }))
-			}
-			_, err = i.FindHash(77)
-			require.ErrorIs(t, err, ErrObjectNotFound)
-			_, err = i.FindOffset(NewHash(strings.Repeat("f", pack.Size()*2)))
-			require.ErrorIs(t, err, ErrObjectNotFound)
-			iter, err := i.Entries()
-			require.NoError(t, err)
-			for n := range ids {
-				entry, err := iter.Next()
-				require.NoError(t, err)
-				require.Equal(t, ids[n], entry.Hash)
-				require.Equal(t, uint64(offsets[n]), entry.Offset)
-			}
-			_, err = iter.Next()
-			require.ErrorIs(t, err, io.EOF)
+			require.Equal(t, offsets[n], off)
 		}
+		for _, tc := range []struct {
+			prefix string
+			want   []Hash
+		}{
+			{"0", ids[:2]}, {"01", ids[:2]}, {"010", ids[:2]},
+			{"0100", ids[:1]}, {"0101", ids[1:2]}, {"0102", nil},
+			{"8", ids[2:3]}, {"f", ids[3:]}, {"FF", ids[3:]},
+			{ids[0].String(), ids[:1]}, {"7", nil},
+		} {
+			var matches []Hash
+			err := i.ForEachHashWithPrefix(tc.prefix, func(id Hash) bool {
+				matches = append(matches, id)
+				return true
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, matches, tc.prefix)
+		}
+		for _, prefix := range []string{"", "z", "0z", strings.Repeat("1", pack.Size()*2+1)} {
+			require.Error(t, i.ForEachHashWithPrefix(prefix, func(Hash) bool { return true }))
+		}
+		_, err = i.FindOffset(NewHash(strings.Repeat("f", pack.Size()*2)))
+		require.ErrorIs(t, err, ErrObjectNotFound)
+		iter, err := i.Entries()
+		require.NoError(t, err)
+		for n := range ids {
+			entry, err := iter.Next()
+			require.NoError(t, err)
+			require.Equal(t, ids[n], entry.Hash)
+			require.Equal(t, uint64(offsets[n]), entry.Offset)
+		}
+		_, err = iter.Next()
+		require.ErrorIs(t, err, io.EOF)
 	}
 }
 
@@ -157,8 +114,8 @@ func (f *countedIndexFile) ReadAt(p []byte, off int64) (int, error) {
 	return f.testIndexFile.ReadAt(p, off)
 }
 
-// A million sorted IDs, evenly distributed over all fanout buckets, with no
-// reverse table. Only the header and requested IDs need to be read.
+// A million sorted IDs, evenly distributed over all fanout buckets.
+// Only the header and requested IDs need to be read.
 func largePrefixIndex() ([]byte, Hash) {
 	const count = 1 << 20
 	pack := NewHash(strings.Repeat("c", 40))
@@ -177,7 +134,7 @@ func largePrefixIndex() ([]byte, Hash) {
 func TestIndexPrefixStopsEarly(t *testing.T) {
 	data, pack := largePrefixIndex()
 	file := &countedIndexFile{testIndexFile: indexFile(data), reads: 0}
-	idx, err := OpenIndex(t.Context(), file, nil, pack)
+	idx, err := OpenIndex(t.Context(), file, pack)
 	require.NoError(t, err)
 	defer idx.Close()
 	for _, prefix := range []string{"0", "a", "f", "abcd"} {
@@ -196,7 +153,7 @@ func TestIndexPrefixStopsEarly(t *testing.T) {
 
 func BenchmarkIndexShortPrefix(b *testing.B) {
 	data, pack := largePrefixIndex()
-	idx, err := OpenIndex(b.Context(), indexFile(data), nil, pack)
+	idx, err := OpenIndex(b.Context(), indexFile(data), pack)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -215,10 +172,9 @@ func BenchmarkIndexShortPrefix(b *testing.B) {
 }
 
 func TestIndexCorruption(t *testing.T) {
-	idx, rev, pack, _, _ := fixtureIndex(SHA1)
+	idx, pack, _, _ := fixtureIndex(SHA1)
 	targets := []string{
 		"short-header", "version", "fanout", "count", "truncated", "pack-checksum",
-		"reverse-short-header", "reverse-version", "reverse-width", "reverse-count", "reverse-checksum",
 	}
 	for _, mapped := range []bool{false, true} {
 		mode := "readat"
@@ -227,7 +183,7 @@ func TestIndexCorruption(t *testing.T) {
 		}
 		for _, target := range targets {
 			t.Run(mode+"/"+target, func(t *testing.T) {
-				a, b := bytes.Clone(idx), bytes.Clone(rev)
+				a := bytes.Clone(idx)
 				switch target {
 				case "short-header":
 					a = a[:100]
@@ -241,22 +197,12 @@ func TestIndexCorruption(t *testing.T) {
 					a = a[:len(a)-1]
 				case "pack-checksum":
 					a[len(a)-40] ^= 1
-				case "reverse-short-header":
-					b = b[:8]
-				case "reverse-version":
-					b[7] = 2
-				case "reverse-width":
-					b[11] = 2
-				case "reverse-count":
-					b = b[:len(b)-1]
-				case "reverse-checksum":
-					b[len(b)-40] ^= 1
 				}
-				var idxArg, revArg ReadAtCloser = indexFile(a), indexFile(b)
+				var idxArg ReadAtCloser = indexFile(a)
 				if mapped {
-					idxArg, revArg = newMappedIndexFile(a), newMappedIndexFile(b)
+					idxArg = newMappedIndexFile(a)
 				}
-				_, err := OpenIndex(t.Context(), idxArg, revArg, pack)
+				_, err := OpenIndex(t.Context(), idxArg, pack)
 				require.Error(t, err)
 			})
 		}
@@ -264,41 +210,33 @@ func TestIndexCorruption(t *testing.T) {
 }
 
 func FuzzIndex(f *testing.F) {
-	a, b, _, _, _ := fixtureIndex(SHA1)
-	f.Add(a, b)
-	f.Add(a, []byte(nil))
-	f.Fuzz(func(t *testing.T, idx, rev []byte) {
-		if len(idx)+len(rev) > 65536 {
+	a, _, _, _ := fixtureIndex(SHA1)
+	f.Add(a)
+	f.Fuzz(func(t *testing.T, idx []byte) {
+		if len(idx) > 65536 {
 			t.Skip()
 		}
 		pack := NewHash(strings.Repeat("c", 40))
-		var reverseFile ReadAtCloser
-		if len(rev) > 0 {
-			reverseFile = indexFile(rev)
-		}
-		i, err := OpenIndex(t.Context(), indexFile(idx), reverseFile, pack)
+		i, err := OpenIndex(t.Context(), indexFile(idx), pack)
 		if err != nil {
 			return
 		}
 		defer i.Close()
 		_, _ = i.FindOffset(pack)
-		_, _ = i.FindHash(12)
-		_, _ = i.HashesWithPrefix([]byte{0})
 		_ = i.ForEachHashWithPrefix("0", func(Hash) bool { return true })
 	})
 }
 
 func TestIndexCancellation(t *testing.T) {
-	idx, _, pack, _, offsets := fixtureIndex(SHA1)
+	idx, pack, ids, _ := fixtureIndex(SHA1)
 	ctx, cancel := context.WithCancel(t.Context())
-	i, err := OpenIndex(ctx, indexFile(idx), nil, pack)
+	i, err := OpenIndex(ctx, indexFile(idx), pack)
 	require.NoError(t, err)
 	defer i.Close()
 	cancel()
-	_, err = i.FindHash(offsets[0])
+	_, err = i.FindOffset(ids[0])
 	require.ErrorIs(t, err, context.Canceled)
-	require.Nil(t, i.order)
-	_, err = i.HashesWithPrefix([]byte{1})
+	err = i.ForEachHashWithPrefix("01", func(Hash) bool { return true })
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, i.ForEachHashWithPrefix("0", func(Hash) bool { return true }), context.Canceled)
 }
@@ -306,7 +244,7 @@ func TestIndexCancellation(t *testing.T) {
 // sampledIndex builds a valid index of n objects. Every eighth hash repeats its
 // predecessor's first eight bytes. Larger groups also share a sampled prefix,
 // including the maximum uint64. Offsets beyond 2 GiB use the large-offset table.
-func sampledIndex(t testing.TB, format ObjectFormat, n int, seed uint64) ([]byte, []byte, Hash, []Hash, []int64) {
+func sampledIndex(t testing.TB, format ObjectFormat, n int, seed uint64) ([]byte, Hash, []Hash, []int64) {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, seed+1))
 	pack := NewHash(strings.Repeat("c", FromObjectFormat(format).Size()*2))
@@ -377,76 +315,41 @@ func sampledIndex(t testing.TB, format ObjectFormat, n int, seed uint64) ([]byte
 	}
 	idx = append(idx, pack.Bytes()...)
 	idx = append(idx, make([]byte, size)...)
-	order := make([]uint32, n)
-	for k := range order {
-		order[k] = uint32(k)
-	}
-	slices.SortFunc(order, func(a, b uint32) int { return cmp.Compare(offsets[a], offsets[b]) })
-	algo := uint32(1)
-	if format == SHA256 {
-		algo = 2
-	}
-	rev := []byte{'R', 'I', 'D', 'X', 0, 0, 0, 1}
-	rev = binary.BigEndian.AppendUint32(rev, algo)
-	for _, k := range order {
-		rev = binary.BigEndian.AppendUint32(rev, k)
-	}
-	rev = append(rev, pack.Bytes()...)
-	rev = append(rev, make([]byte, size)...)
-	return idx, rev, pack, ids, offsets
+	return idx, pack, ids, offsets
 }
 
 func TestSparseIndexLookups(t *testing.T) {
-	idx, rev, pack, ids, offsets := sampledIndex(t, SHA1, 8192, 22)
+	idx, pack, ids, offsets := sampledIndex(t, SHA1, 8192, 22)
 	file := &countedIndexFile{testIndexFile: indexFile(idx), reads: 0}
-	reverse := &countedIndexFile{testIndexFile: indexFile(rev), reads: 0}
-	i, err := OpenIndex(t.Context(), file, reverse, pack)
+	i, err := OpenIndex(t.Context(), file, pack)
 	require.NoError(t, err)
 	defer i.Close()
-	file.reads, reverse.reads = 0, 0
+	file.reads = 0
 	off, err := i.FindOffset(ids[0])
 	require.NoError(t, err)
 	require.Equal(t, offsets[0], off)
-	id, err := i.FindHash(off)
-	require.NoError(t, err)
-	require.Equal(t, ids[0], id)
-	require.Less(t, file.reads+reverse.reads, 64, "sparse lookups should only probe the two binary search paths")
+	require.Less(t, file.reads, 32, "sparse lookup should only probe the binary search path")
 }
 
 func TestSampledIndexLookups(t *testing.T) {
 	for _, format := range []ObjectFormat{SHA1, SHA256} {
 		for _, n := range []int{1, 15, 16, 17, 33, 1000} {
-			for _, reverse := range []bool{false, true} {
-				idx, rev, pack, ids, offsets := sampledIndex(t, format, n, uint64(n))
-				var reverseFile ReadAtCloser
-				if reverse {
-					reverseFile = indexFile(rev)
-				}
-				i, err := OpenIndex(t.Context(), indexFile(idx), reverseFile, pack)
+			idx, pack, ids, offsets := sampledIndex(t, format, n, uint64(n))
+			i, err := OpenIndex(t.Context(), indexFile(idx), pack)
+			require.NoError(t, err)
+			for k, id := range ids {
+				off, err := i.FindOffset(id)
 				require.NoError(t, err)
-				for k, id := range ids {
-					off, err := i.FindOffset(id)
-					require.NoError(t, err)
-					require.Equal(t, offsets[k], off)
-					got, err := i.FindHash(offsets[k])
-					require.NoError(t, err)
-					require.Equal(t, id, got)
-					// Neighbors of a present hash and offset are absent.
-					next := id
-					next.data[pack.Size()-1]++
-					if !slices.ContainsFunc(ids, func(h Hash) bool { return h == next }) {
-						_, err = i.FindOffset(next)
-						require.ErrorIs(t, err, ErrObjectNotFound)
-					}
-					if !slices.Contains(offsets, offsets[k]+1) {
-						_, err = i.FindHash(offsets[k] + 1)
-						require.ErrorIs(t, err, ErrObjectNotFound)
-					}
+				require.Equal(t, offsets[k], off)
+				// Neighbors of a present hash are absent.
+				next := id
+				next.data[pack.Size()-1]++
+				if !slices.ContainsFunc(ids, func(h Hash) bool { return h == next }) {
+					_, err = i.FindOffset(next)
+					require.ErrorIs(t, err, ErrObjectNotFound)
 				}
-				_, err = i.FindHash(11)
-				require.ErrorIs(t, err, ErrObjectNotFound)
-				require.NoError(t, i.Close())
 			}
+			require.NoError(t, i.Close())
 		}
 	}
 }
@@ -467,160 +370,102 @@ func newMappedIndexFile(b []byte) *mappedIndexFile {
 
 func TestMappedIndexZeroReadAtAndAllocs(t *testing.T) {
 	for _, format := range []ObjectFormat{SHA1, SHA256} {
-		for _, reverse := range []bool{false, true} {
-			idxBytes, revBytes, pack, ids, offsets := sampledIndex(t, format, 1000, 42)
-			idxFile := newMappedIndexFile(idxBytes)
-			var revFile *mappedIndexFile
-			var revArg ReadAtCloser
-			if reverse {
-				revFile = newMappedIndexFile(revBytes)
-				revArg = revFile
-			}
-			i, err := OpenIndex(t.Context(), idxFile, revArg, pack)
+		idxBytes, pack, ids, offsets := sampledIndex(t, format, 1000, 42)
+		idxFile := newMappedIndexFile(idxBytes)
+		i, err := OpenIndex(t.Context(), idxFile, pack)
+		require.NoError(t, err)
+		require.NotNil(t, i.idxData)
+		require.Zero(t, idxFile.reads, "mapped OpenIndex must not call ReadAt")
+
+		// Exercise both sparse (before sampling) and sampled lookups.
+		for k, id := range ids {
+			off, err := i.FindOffset(id)
 			require.NoError(t, err)
-			require.NotNil(t, i.idxData)
-			if reverse {
-				require.NotNil(t, i.revData)
-			}
-			require.Zero(t, idxFile.reads, "mapped OpenIndex must not call ReadAt")
-			if revFile != nil {
-				require.Zero(t, revFile.reads, "mapped OpenIndex must not call ReadAt on rev")
-			}
-
-			// Exercise both sparse (before sampling) and sampled lookups, plus buildReverse when !reverse.
-			for k, id := range ids {
-				off, err := i.FindOffset(id)
-				require.NoError(t, err)
-				require.Equal(t, offsets[k], off)
-				got, err := i.FindHash(offsets[k])
-				require.NoError(t, err)
-				require.Equal(t, id, got)
-			}
-			_, err = i.FindOffset(NewHash(strings.Repeat("0", pack.Size()*2)))
-			require.ErrorIs(t, err, ErrObjectNotFound)
-			_, err = i.FindHash(11)
-			require.ErrorIs(t, err, ErrObjectNotFound)
-
-			// Prefix search and iterator.
-			prefix := ids[0].String()[:4]
-			var prefixMatches int
-			err = i.ForEachHashWithPrefix(prefix, func(id Hash) bool {
-				require.True(t, strings.HasPrefix(id.String(), prefix))
-				prefixMatches++
-				return true
-			})
-			require.NoError(t, err)
-			require.Positive(t, prefixMatches)
-
-			oddPrefix := ids[0].String()[:3]
-			var oddMatches int
-			err = i.ForEachHashWithPrefix(oddPrefix, func(id Hash) bool {
-				require.True(t, strings.HasPrefix(id.String(), oddPrefix))
-				oddMatches++
-				return oddMatches < 2
-			})
-			require.NoError(t, err)
-			require.Positive(t, oddMatches)
-
-			byPrefix, err := i.HashesWithPrefix(ids[0].Bytes()[:2])
-			require.NoError(t, err)
-			require.NotEmpty(t, byPrefix)
-
-			iter, err := i.Entries()
-			require.NoError(t, err)
-			for k := range 5 {
-				entry, err := iter.Next()
-				require.NoError(t, err)
-				require.Equal(t, ids[k], entry.Hash)
-				require.Equal(t, uint64(offsets[k]), entry.Offset)
-			}
-
-			// Verify zero ReadAt calls across all operations.
-			require.Zero(t, idxFile.reads, "mapped index must not call ReadAt")
-			if revFile != nil {
-				require.Zero(t, revFile.reads, "mapped reverse index must not call ReadAt")
-			}
-
-			// Verify zero allocations on hot lookup paths after warm-up (sampling & reverse built).
-			targetID := ids[len(ids)/2]
-			targetOff := offsets[len(offsets)/2]
-			allocs := testing.AllocsPerRun(200, func() {
-				off, err := i.FindOffset(targetID)
-				if err != nil || off != targetOff {
-					t.Fatalf("FindOffset failed: %d, %v", off, err)
-				}
-			})
-			require.Zero(t, allocs, "mapped FindOffset must not allocate")
-
-			allocs = testing.AllocsPerRun(200, func() {
-				h, err := i.FindHash(targetOff)
-				if err != nil || h != targetID {
-					t.Fatalf("FindHash failed: %v, %v", h, err)
-				}
-			})
-			require.Zero(t, allocs, "mapped FindHash must not allocate")
-
-			allocs = testing.AllocsPerRun(200, func() {
-				err := i.ForEachHashWithPrefix(prefix, func(Hash) bool { return false })
-				if err != nil {
-					t.Fatalf("ForEachHashWithPrefix failed: %v", err)
-				}
-			})
-			require.Zero(t, allocs, "mapped ForEachHashWithPrefix (even prefix) must not allocate")
-
-			// Verify Close clears idxData and revData.
-			require.NoError(t, i.Close())
-			require.Nil(t, i.idxData)
-			require.Nil(t, i.revData)
+			require.Equal(t, offsets[k], off)
 		}
+		_, err = i.FindOffset(NewHash(strings.Repeat("0", pack.Size()*2)))
+		require.ErrorIs(t, err, ErrObjectNotFound)
+
+		// Prefix search and iterator.
+		prefix := ids[0].String()[:4]
+		var prefixMatches int
+		err = i.ForEachHashWithPrefix(prefix, func(id Hash) bool {
+			require.True(t, strings.HasPrefix(id.String(), prefix))
+			prefixMatches++
+			return true
+		})
+		require.NoError(t, err)
+		require.Positive(t, prefixMatches)
+
+		oddPrefix := ids[0].String()[:3]
+		var oddMatches int
+		err = i.ForEachHashWithPrefix(oddPrefix, func(id Hash) bool {
+			require.True(t, strings.HasPrefix(id.String(), oddPrefix))
+			oddMatches++
+			return oddMatches < 2
+		})
+		require.NoError(t, err)
+		require.Positive(t, oddMatches)
+
+		iter, err := i.Entries()
+		require.NoError(t, err)
+		for k := range 5 {
+			entry, err := iter.Next()
+			require.NoError(t, err)
+			require.Equal(t, ids[k], entry.Hash)
+			require.Equal(t, uint64(offsets[k]), entry.Offset)
+		}
+
+		// Verify zero ReadAt calls across all operations.
+		require.Zero(t, idxFile.reads, "mapped index must not call ReadAt")
+
+		// Verify zero allocations on hot lookup paths after warm-up (sampling built).
+		targetID := ids[len(ids)/2]
+		targetOff := offsets[len(offsets)/2]
+		allocs := testing.AllocsPerRun(200, func() {
+			off, err := i.FindOffset(targetID)
+			if err != nil || off != targetOff {
+				t.Fatalf("FindOffset failed: %d, %v", off, err)
+			}
+		})
+		require.Zero(t, allocs, "mapped FindOffset must not allocate")
+
+		allocs = testing.AllocsPerRun(200, func() {
+			err := i.ForEachHashWithPrefix(prefix, func(Hash) bool { return false })
+			if err != nil {
+				t.Fatalf("ForEachHashWithPrefix failed: %v", err)
+			}
+		})
+		require.Zero(t, allocs, "mapped ForEachHashWithPrefix (even prefix) must not allocate")
+
+		// Verify Close clears idxData.
+		require.NoError(t, i.Close())
+		require.Nil(t, i.idxData)
 	}
 }
 
-func TestMappedIndexMixedAndNilBytesFallback(t *testing.T) {
-	idxBytes, revBytes, pack, ids, offsets := sampledIndex(t, SHA1, 64, 7)
+func TestMappedIndexNilBytesFallback(t *testing.T) {
+	idxBytes, pack, ids, offsets := sampledIndex(t, SHA1, 64, 7)
 
 	// Unmapped gitfs.File returns Bytes() == nil; verify ReadAt fallback works.
 	nilMappedIdx := &mappedIndexFile{
 		countedIndexFile: countedIndexFile{testIndexFile: indexFile(idxBytes), reads: 0},
 		data:             nil,
 	}
-	nilMappedRev := &mappedIndexFile{
-		countedIndexFile: countedIndexFile{testIndexFile: indexFile(revBytes), reads: 0},
-		data:             nil,
-	}
-	i, err := OpenIndex(t.Context(), nilMappedIdx, nilMappedRev, pack)
+	i, err := OpenIndex(t.Context(), nilMappedIdx, pack)
 	require.NoError(t, err)
 	require.Nil(t, i.idxData)
-	require.Nil(t, i.revData)
 	for k, id := range ids {
 		off, err := i.FindOffset(id)
 		require.NoError(t, err)
 		require.Equal(t, offsets[k], off)
-		got, err := i.FindHash(offsets[k])
-		require.NoError(t, err)
-		require.Equal(t, id, got)
 	}
 	require.Positive(t, nilMappedIdx.reads)
-	require.Positive(t, nilMappedRev.reads)
-	require.NoError(t, i.Close())
-
-	// Mixed: mapped idx + ReadAt-only rev.
-	mappedIdx := newMappedIndexFile(idxBytes)
-	plainRev := &countedIndexFile{testIndexFile: indexFile(revBytes), reads: 0}
-	i, err = OpenIndex(t.Context(), mappedIdx, plainRev, pack)
-	require.NoError(t, err)
-	for k, id := range ids {
-		got, err := i.FindHash(offsets[k])
-		require.NoError(t, err)
-		require.Equal(t, id, got)
-	}
-	require.Zero(t, mappedIdx.reads)
-	require.Positive(t, plainRev.reads)
 	require.NoError(t, i.Close())
 
 	// Out-of-bounds hash(n) and offset(n) match ReadAt path.
-	mappedIdx = newMappedIndexFile(idxBytes)
-	i, err = OpenIndex(t.Context(), mappedIdx, nil, pack)
+	mappedIdx := newMappedIndexFile(idxBytes)
+	i, err = OpenIndex(t.Context(), mappedIdx, pack)
 	require.NoError(t, err)
 	_, err = i.hash(uint32(len(ids)))
 	require.ErrorContains(t, err, "out of bounds")
@@ -630,7 +475,7 @@ func TestMappedIndexMixedAndNilBytesFallback(t *testing.T) {
 }
 
 func BenchmarkIndexLookups(b *testing.B) {
-	idxBytes, revBytes, pack, ids, offsets := sampledIndex(b, SHA1, 4096, 123)
+	idxBytes, pack, ids, _ := sampledIndex(b, SHA1, 4096, 123)
 	for _, tc := range []struct {
 		name   string
 		mapped bool
@@ -639,15 +484,13 @@ func BenchmarkIndexLookups(b *testing.B) {
 		{"MappedBytes", true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			var idxArg, revArg ReadAtCloser
+			var idxArg ReadAtCloser
 			if tc.mapped {
 				idxArg = newMappedIndexFile(idxBytes)
-				revArg = newMappedIndexFile(revBytes)
 			} else {
 				idxArg = indexFile(idxBytes)
-				revArg = indexFile(revBytes)
 			}
-			i, err := OpenIndex(b.Context(), idxArg, revArg, pack)
+			i, err := OpenIndex(b.Context(), idxArg, pack)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -657,25 +500,12 @@ func BenchmarkIndexLookups(b *testing.B) {
 				if _, err := i.FindOffset(ids[k]); err != nil {
 					b.Fatal(err)
 				}
-				if _, err := i.FindHash(offsets[k]); err != nil {
-					b.Fatal(err)
-				}
 			}
 			b.Run("FindOffset", func(b *testing.B) {
 				b.ReportAllocs()
 				k := 0
 				for b.Loop() {
 					if _, err := i.FindOffset(ids[k%len(ids)]); err != nil {
-						b.Fatal(err)
-					}
-					k++
-				}
-			})
-			b.Run("FindHash", func(b *testing.B) {
-				b.ReportAllocs()
-				k := 0
-				for b.Loop() {
-					if _, err := i.FindHash(offsets[k%len(offsets)]); err != nil {
 						b.Fatal(err)
 					}
 					k++

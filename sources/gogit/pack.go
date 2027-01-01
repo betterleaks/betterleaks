@@ -21,41 +21,55 @@ import (
 )
 
 type objectPack struct {
+	idx   int
 	index *gitobj.Index
 	file  interface {
 		io.ReaderAt
 		io.Closer
 	}
-	// windows maps bounded off-heap CLOCK blocks of the packfile so reads stay
-	// fast without charging the entire packfile size to process RSS.
-	windows *gitfs.PackWindows
-	// data is the full mapped pack, if a caller provided one.
-	data     []byte
+	data     []byte // Full mapped pack for small packs (<=24 MiB).
 	end      int64
 	hashSize int
 }
 
 const (
 	directPackLimit       = 32
-	smallPackMmapMaxBytes = 24 << 20  // Directly mmap small packfiles <=24 MiB (e.g., Flask)
-	smallPackMmapTotalMax = 32 << 20  // Cap cumulative directly-mapped small packfiles
-	largePackThreshold    = 512 << 20 // Scale PackWindows cap to 64 MiB for multi-GiB packfiles
-	packWindowBytes       = 16 << 10  // 16 KiB off-heap blocks for ordinary packs
-	packWindowBudget      = 32 << 20  // Cumulative off-heap PackWindows cap for ordinary repos
-	packLargeWindowBytes  = 8 << 10   // 8 KiB off-heap blocks for >512 MiB repos
-	packLargeWindowBudget = 64 << 20  // Cumulative off-heap PackWindows cap for multi-GiB repos
+	smallPackMmapMaxBytes = 24 << 20
+	smallPackMmapTotalMax = 32 << 20
+	maxPackCacheOffset    = 1<<48 - 1
+
+	// Direct-mapped per-worker block cache for unmapped packfiles (16 x 8 KiB =
+	// 128 KiB/worker, lazily allocated). Limits each miss to an 8 KiB copyout.
+	packSlotShift  = 13
+	packSlotSize   = 1 << packSlotShift
+	packSlotCount  = 16
+	packSlotMask   = packSlotCount - 1
+	packHeaderNeed = 48 // Max Git pack header: 10B varint + 32B SHA-256 base hash.
 )
 
-func (s *objectStorage) openPacks(fs readOnlyFS) error {
-	roots := append([]readOnlyFS{fs}, s.alternates...)
+func packCacheKey(packIdx int, offset int64) (uint64, bool) {
+	if packIdx < 0 || packIdx >= 1<<16 || offset < 0 || offset > maxPackCacheOffset {
+		return 0, false
+	}
+	return uint64(packIdx)<<48 | uint64(offset), true
+}
+
+func wrapPackErr(kind string, id gitobj.Hash, err error) error {
+	if errors.Is(err, gitpack.ErrLimit) {
+		err = limitf("%s", err)
+	}
+	return fmt.Errorf("%s %s: %w", kind, id, err)
+}
+
+func (s *objectStorage) openPacks() error {
 	type packCandidate struct {
-		fs   readOnlyFS
-		hex  string
-		path string
+		store     objectStore
+		hex, path string
 	}
 	var candidates []packCandidate
-	for _, root := range roots {
-		entries, err := root.ReadDir("objects/pack")
+	hashLen := s.hashSize * 2
+	for _, store := range s.objectStores {
+		entries, err := gitfs.ReadDir(store.root, "pack")
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -66,390 +80,268 @@ func (s *objectStorage) openPacks(fs readOnlyFS) error {
 			if err := s.ctx.Err(); err != nil {
 				return err
 			}
-			name := entry.Name()
-			if !strings.HasPrefix(name, "pack-") || !strings.HasSuffix(name, ".idx") {
+			rest, ok := strings.CutPrefix(entry.Name(), "pack-")
+			if !ok {
 				continue
 			}
-			hex := strings.TrimSuffix(strings.TrimPrefix(name, "pack-"), ".idx")
-			if !gitobj.IsHash(hex) || len(hex) != gitobj.FromObjectFormat(s.cfg.Extensions.ObjectFormat).Size()*2 {
-				return errors.New("invalid pack filename")
+			if hex, ok := strings.CutSuffix(rest, ".promisor"); ok {
+				if gitobj.IsHash(hex) && len(hex) == hashLen {
+					s.partialClone = true
+				}
+			} else if hex, ok := strings.CutSuffix(rest, ".idx"); ok {
+				if !gitobj.IsHash(hex) || len(hex) != hashLen {
+					return errors.New("invalid pack filename")
+				}
+				candidates = append(candidates, packCandidate{store: store, hex: hex, path: "pack/pack-" + hex})
 			}
-			candidates = append(candidates, packCandidate{fs: root, hex: hex, path: "objects/pack/pack-" + hex})
 		}
 	}
-	// Keep descriptors lock-free for ordinary repositories (<=32 packs), and
-	// fall back to FilePool eviction when many packfiles are present.
 	usePool := len(candidates) > directPackLimit
 	var mappedSmallBytes int64
 	for _, cand := range candidates {
 		if err := s.ctx.Err(); err != nil {
 			return err
 		}
-		id := gitobj.NewHash(cand.hex)
-		idx, err := cand.fs.Open(cand.path + ".idx")
+		p, mapped, err := s.openPack(cand.store, cand.path, gitobj.NewHash(cand.hex), len(s.packs), usePool, mappedSmallBytes)
 		if err != nil {
 			return err
 		}
-		rev, err := cand.fs.Open(cand.path + ".rev")
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			idx.Close()
-			return err
-		}
-		index, err := gitobj.OpenIndex(s.ctx, idx, rev, id)
-		if err != nil {
-			idx.Close()
-			if rev != nil {
-				rev.Close()
-			}
-			return err
-		}
-
-		mmapPack := false
-		if info, err := cand.fs.Stat(cand.path + ".pack"); err == nil && info.Mode().IsRegular() {
-			if sz := info.Size(); sz > 0 && sz <= smallPackMmapMaxBytes && mappedSmallBytes+sz <= smallPackMmapTotalMax {
-				mmapPack = true
-			}
-		}
-		f, err := cand.fs.openPack(cand.path+".pack", usePool, mmapPack)
-		if err != nil {
-			index.Close()
-			return err
-		}
-		end, err := f.Seek(0, io.SeekEnd)
-		if err != nil {
-			f.Close()
-			index.Close()
-			return err
-		}
-		p := &objectPack{index: index, file: f, windows: nil, data: nil, end: end - int64(id.Size()), hashSize: id.Size()}
-		if mapped, ok := f.(interface{ Bytes() []byte }); ok && int64(len(mapped.Bytes())) == end {
-			p.data = mapped.Bytes()
-			mappedSmallBytes += end
-		}
+		mappedSmallBytes += mapped
 		s.packs = append(s.packs, p)
-		if p.end < 12 {
-			return errors.New("invalid git pack header")
-		}
-		var header [12]byte
-		if _, err := f.ReadAt(header[:], 0); err != nil {
-			return err
-		}
-		version := binary.BigEndian.Uint32(header[4:8])
-		if string(header[:4]) != "PACK" || (version != 2 && version != 3) {
-			return errors.New("invalid git pack header")
-		}
-		count, err := index.Count()
-		if err != nil {
-			return err
-		}
-		if int64(binary.BigEndian.Uint32(header[8:])) != count {
-			return errors.New("git pack/index object count mismatch")
-		}
-		var footer [32]byte
-		if _, err := f.ReadAt(footer[:id.Size()], p.end); err != nil {
-			return err
-		}
-		if id.Compare(footer[:id.Size()]) != 0 {
-			return errors.New("git pack/index checksum mismatch")
-		}
-	}
-	if !usePool {
-		var totalPackBytes, unmappedBytes int64
-		for _, p := range s.packs {
-			totalPackBytes += p.end
-			if p.data == nil {
-				unmappedBytes += p.end
-			}
-		}
-		if unmappedBytes > 0 {
-			blockSize, budgetBytes := int64(packWindowBytes), int64(packWindowBudget)
-			if totalPackBytes > largePackThreshold {
-				blockSize, budgetBytes = int64(packLargeWindowBytes), int64(packLargeWindowBudget)
-			}
-			totalWin := int(budgetBytes / blockSize)
-			remainingWin := totalWin
-			for _, p := range s.packs {
-				if p.data != nil || remainingWin < 2 {
-					continue
-				}
-				share := int(min(int64(remainingWin), max(2, int64(float64(totalWin)*(float64(p.end)/float64(unmappedBytes))))))
-				fileBlocks := (p.end-1)/blockSize + 1
-				if fileBlocks < int64(share) {
-					share = int(fileBlocks)
-				}
-				if share < 2 {
-					continue
-				}
-				p.windows = gitfs.NewPackWindows(p.file, p.end, blockSize, share)
-				if p.windows != nil {
-					remainingWin -= share
-				}
-			}
-		}
 	}
 	return nil
 }
 
-func (s *objectStorage) closePacks() {
-	s.disk.close()
-	for _, p := range s.packs {
-		p.windows.Close()
-		p.index.Close()
-		p.file.Close()
-	}
-	s.packs = nil
-}
-
-// windowReader streams from bounded off-heap PackWindows of an objectPack,
-// transparently advancing across window boundaries, falling back to ReadAt
-// when pw is nil or all shard slots are pinned, and auto-releasing a pinned
-// window once its remaining slice drains in bypass mode (pw == nil).
-type windowReader struct {
-	pw       *gitfs.PackWindows
-	fallback io.ReaderAt
-	off      int64
-	end      int64
-	win      gitfs.PackWindow
-	slice    []byte
-	pos      int
-}
-
-func (r *windowReader) reset(p *objectPack, off, end int64) {
-	// Keep the currently pinned block when seeking within the same window
-	// (common along spatially clustered packfile delta chains).
-	if p.windows != nil && r.pw == p.windows && r.win.Data != nil && off >= r.win.Off && off < r.win.Off+int64(len(r.win.Data)) {
-		rel := int(off - r.win.Off)
-		avail := r.win.Data[rel:]
-		if rem := end - off; int64(len(avail)) > rem {
-			avail = avail[:rem]
-		}
-		r.fallback = p.file
-		r.off = off
-		r.end = end
-		r.slice = avail
-		r.pos = 0
-		return
-	}
-	r.clear()
-	r.pw = p.windows
-	r.fallback = p.file
-	r.off = off
-	r.end = end
-}
-
-func (r *windowReader) unpin() {
-	r.win.Release()
-	r.slice = nil
-	r.pos = 0
-}
-
-func (r *windowReader) clear() {
-	r.unpin()
-	r.pw = nil
-	r.fallback = nil
-	r.off = 0
-	r.end = 0
-}
-
-func (r *windowReader) ensure() error {
-	if r.pos < len(r.slice) {
-		return nil
-	}
-	r.unpin()
-	if r.off >= r.end {
-		return io.EOF
-	}
-	if r.pw == nil {
-		return nil
-	}
-	w, ok, err := r.pw.Acquire(r.off)
+func (s *objectStorage) openPack(store objectStore, path string, id gitobj.Hash, idxNum int, usePool bool, mappedSmallBytes int64) (*objectPack, int64, error) {
+	idxFile, err := store.openPack(path+".idx", usePool, true)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	if !ok {
-		return nil // caller falls back to ReadAt
+	index, err := gitobj.OpenIndex(s.ctx, idxFile, id)
+	if err != nil {
+		idxFile.Close()
+		return nil, 0, err
 	}
-	rel := int(r.off - w.Off)
-	avail := w.Data[rel:]
-	if rem := r.end - r.off; int64(len(avail)) > rem {
-		avail = avail[:rem]
+	mmapPack := false
+	if info, err := store.root.Stat(path + ".pack"); err == nil && info.Mode().IsRegular() {
+		sz := info.Size()
+		mmapPack = sz > 0 && sz <= smallPackMmapMaxBytes && mappedSmallBytes+sz <= smallPackMmapTotalMax
 	}
-	r.win = w
-	r.slice = avail
-	return nil
+	f, err := store.openPack(path+".pack", usePool, mmapPack)
+	if err != nil {
+		index.Close()
+		return nil, 0, err
+	}
+	fail := func(err error) (*objectPack, int64, error) {
+		f.Close()
+		index.Close()
+		return nil, 0, err
+	}
+	end := f.Size()
+	p := &objectPack{idx: idxNum, index: index, file: f, data: nil, end: end - int64(id.Size()), hashSize: id.Size()}
+	var mapped int64
+	if bf, isMapped := f.(interface{ Bytes() []byte }); isMapped && int64(len(bf.Bytes())) == end {
+		p.data, mapped = bf.Bytes(), end
+	}
+	var header [12]byte
+	var footer [32]byte
+	if p.end < 12 {
+		return fail(errors.New("invalid git pack header"))
+	}
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return fail(err)
+	}
+	if ver := binary.BigEndian.Uint32(header[4:8]); string(header[:4]) != "PACK" || (ver != 2 && ver != 3) {
+		return fail(errors.New("invalid git pack header"))
+	}
+	if int64(binary.BigEndian.Uint32(header[8:])) != index.Count() {
+		return fail(errors.New("git pack/index object count mismatch"))
+	}
+	if _, err := f.ReadAt(footer[:id.Size()], p.end); err != nil {
+		return fail(err)
+	}
+	if id.Compare(footer[:id.Size()]) != 0 {
+		return fail(errors.New("git pack/index checksum mismatch"))
+	}
+	return p, mapped, nil
 }
 
-func (r *windowReader) Read(p []byte) (int, error) {
-	if r.pos < len(r.slice) {
-		n := copy(p, r.slice[r.pos:])
-		r.pos += n
-		r.off += int64(n)
-		if r.pw == nil && r.pos == len(r.slice) {
-			r.unpin()
-		}
+type packStream struct {
+	prefix   []byte
+	inf      *packInflater
+	pack     *objectPack
+	off      int64
+	useSlots bool
+}
+
+func (s *packStream) Read(b []byte) (int, error) {
+	if len(s.prefix) > 0 {
+		n := copy(b, s.prefix)
+		s.prefix = s.prefix[n:]
 		return n, nil
 	}
-	if err := r.ensure(); err != nil {
-		return 0, err
-	}
-	if r.pos < len(r.slice) {
-		n := copy(p, r.slice[r.pos:])
-		r.pos += n
-		r.off += int64(n)
-		return n, nil
-	}
-	rem := r.end - r.off
+	rem := s.pack.end - s.off
 	if rem <= 0 {
 		return 0, io.EOF
 	}
-	toRead := min(int64(len(p)), rem)
-	n, err := r.fallback.ReadAt(p[:toRead], r.off)
-	r.off += int64(n)
+	if s.useSlots {
+		idx, pos, err := s.inf.loadSlot(s.pack, s.off)
+		if err != nil {
+			return 0, err
+		}
+		n := copy(b, s.inf.slotSlice(idx, pos))
+		s.off += int64(n)
+		return n, nil
+	}
+	n, err := s.pack.file.ReadAt(b[:min(int64(len(b)), rem)], s.off)
+	s.off += int64(n)
 	if n > 0 && errors.Is(err, io.EOF) {
 		err = nil
 	}
 	return n, err
 }
 
-func (r *windowReader) ReadByte() (byte, error) {
-	if r.pos < len(r.slice) {
-		b := r.slice[r.pos]
-		r.pos++
-		r.off++
-		if r.pw == nil && r.pos == len(r.slice) {
-			r.unpin()
-		}
-		return b, nil
-	}
-	if err := r.ensure(); err != nil {
-		return 0, err
-	}
-	if r.pos < len(r.slice) {
-		b := r.slice[r.pos]
-		r.pos++
-		r.off++
-		return b, nil
-	}
-	if r.off >= r.end {
-		return 0, io.EOF
-	}
-	var b [1]byte
-	n, err := r.fallback.ReadAt(b[:], r.off)
-	if n == 1 {
-		r.off++
-		return b[0], nil
-	}
-	if err == nil {
-		err = io.EOF
-	}
-	return 0, err
+type packSlot struct {
+	pack *objectPack
+	off  int64
+	n    int
 }
 
-// readHeader parses the pack header directly from the pinned window slice when
-// enough bytes remain (avoiding ReadByte dispatch), reads a small stack buffer
-// in one ReadAt when pw is nil or all slots are pinned, and falls back to
-// gitpack.ReadHeader across rare window boundaries.
-func (r *windowReader) readHeader(offset int64, hashSize int, limit int64) (gitpack.Header, error) {
-	if err := r.ensure(); err != nil {
-		return gitpack.Header{}, err
-	}
-	// Maximum Git pack header length is 10 (size) + 32 (SHA-256 REF base) = 42 bytes.
-	if rem := r.slice[r.pos:]; len(rem) >= 48 || (len(rem) > 0 && r.off+int64(len(rem)) == r.end) {
-		h, n, err := gitpack.ReadHeaderBytes(rem, offset, hashSize, limit)
-		if err != nil {
-			return h, err
-		}
-		r.pos += n
-		r.off += int64(n)
-		return h, nil
-	}
-	if r.pos == len(r.slice) {
-		var buf [48]byte
-		toRead := min(int64(len(buf)), r.end-r.off)
-		n, readErr := r.fallback.ReadAt(buf[:toRead], r.off)
-		if n == 0 {
-			if readErr == nil {
-				readErr = io.EOF
-			}
-			return gitpack.Header{}, readErr
-		}
-		h, consumed, err := gitpack.ReadHeaderBytes(buf[:n], offset, hashSize, limit)
-		if err != nil {
-			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				return gitpack.Header{}, readErr
-			}
-			return h, err
-		}
-		r.off += int64(consumed)
-		return h, nil
-	}
-	return gitpack.ReadHeader(r, offset, hashSize, limit)
-}
-
+// packInflater holds per-worker pack reading and zlib decompression state.
+// Unmapped packs use a 16x8 KiB direct-mapped pread cache (128 KiB/worker,
+// zero locks, 8 KiB miss copyout) rather than anonymous-mmap PackWindows.
+// Inflated records must feed *bytes.Reader or a pooled *bufio.Reader so
+// klauspost/compress/zlib hits its fast huffmanBytesReader/huffmanBufioReader path.
 type packInflater struct {
-	wr     windowReader
-	mapped bytes.Reader
-	br     *bufio.Reader
-	reader io.ReadCloser
-	buffer [32 << 10]byte
+	slots           [packSlotCount]packSlot
+	slotsBuf        []byte // Lazily allocated (128 KiB) only for unmapped packfiles.
+	curSlot, curPos int
+	stream          packStream
+	mapped          bytes.Reader
+	br              *bufio.Reader
+	reader          io.ReadCloser
+	buffer          [32 << 10]byte
 }
 
-func (p *packInflater) reset() {
-	p.wr.clear()
+func (p *packInflater) slotSlice(idx, start int) []byte {
+	base := idx << packSlotShift
+	return p.slotsBuf[base+start : base+p.slots[idx].n]
+}
+
+func (p *packInflater) releaseReaders() {
 	p.mapped.Reset(nil)
+	p.stream = packStream{prefix: nil, inf: nil, pack: nil, off: 0, useSlots: false}
 	if p.br != nil {
 		p.br.Reset(nil)
 	}
 }
 
-func (p *packInflater) seek(pack *objectPack, offset int64) {
-	if pack.data != nil {
-		p.mapped.Reset(pack.data[offset:pack.end])
-		return
+func (p *packInflater) reset() {
+	clear(p.slots[:])
+	p.curSlot, p.curPos = 0, 0
+	p.releaseReaders()
+}
+
+func (p *packInflater) loadSlot(pack *objectPack, offset int64) (int, int, error) {
+	if offset < 0 || offset >= pack.end {
+		return 0, 0, io.EOF
 	}
-	p.wr.reset(pack, offset, pack.end)
+	blockOff := offset &^ (packSlotSize - 1)
+	idx := int((uint64(pack.idx)*0x9e3779b9 ^ uint64(blockOff>>packSlotShift)) & packSlotMask)
+	slot := &p.slots[idx]
+	if slot.pack != pack || slot.off != blockOff {
+		if len(p.slotsBuf) < packSlotCount*packSlotSize {
+			p.slotsBuf = make([]byte, packSlotCount*packSlotSize)
+		}
+		base, want := idx<<packSlotShift, min(int64(packSlotSize), pack.end-blockOff)
+		n, err := pack.file.ReadAt(p.slotsBuf[base:base+int(want)], blockOff)
+		if int64(n) < want || (err != nil && !errors.Is(err, io.EOF)) {
+			*slot = packSlot{pack: nil, off: 0, n: 0}
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return 0, 0, err
+		}
+		slot.pack, slot.off, slot.n = pack, blockOff, n
+	}
+	return idx, int(offset - blockOff), nil
+}
+
+func (p *packInflater) seek(pack *objectPack, offset int64) error {
+	if pack.data != nil {
+		if offset < 0 || offset >= pack.end {
+			return io.EOF
+		}
+		p.mapped.Reset(pack.data[offset:pack.end])
+		return nil
+	}
+	idx, pos, err := p.loadSlot(pack, offset)
+	if err == nil {
+		p.curSlot, p.curPos = idx, pos
+	}
+	return err
 }
 
 func (p *packInflater) readHeader(pack *objectPack, offset, limit int64) (gitpack.Header, error) {
 	if pack.data != nil {
 		data := pack.data[offset:pack.end]
 		h, n, err := gitpack.ReadHeaderBytes(data, offset, pack.hashSize, limit)
-		if err != nil {
-			return h, err
+		if err == nil {
+			p.mapped.Reset(data[n:])
 		}
-		p.mapped.Reset(data[n:])
-		return h, nil
+		return h, err
 	}
-	p.wr.reset(pack, offset, pack.end)
-	return p.wr.readHeader(offset, pack.hashSize, limit)
+	idx, pos, err := p.loadSlot(pack, offset)
+	if err != nil {
+		return gitpack.Header{}, err
+	}
+	slot := &p.slots[idx]
+	avail := slot.n - pos
+	if avail >= packHeaderNeed || slot.off+int64(slot.n) == pack.end {
+		h, n, err := gitpack.ReadHeaderBytes(p.slotSlice(idx, pos), offset, pack.hashSize, limit)
+		if err == nil {
+			p.curSlot, p.curPos = idx, pos+n
+		}
+		return h, err
+	}
+	var hdrBuf [packHeaderNeed]byte
+	copy(hdrBuf[:avail], p.slotSlice(idx, pos))
+	nextIdx, _, err := p.loadSlot(pack, slot.off+int64(slot.n))
+	if err != nil {
+		return gitpack.Header{}, err
+	}
+	h, n, err := gitpack.ReadHeaderBytes(hdrBuf[:avail+copy(hdrBuf[avail:], p.slotSlice(nextIdx, 0))], offset, pack.hashSize, limit)
+	if err != nil {
+		return h, err
+	}
+	if n < avail {
+		p.curSlot, p.curPos = idx, pos+n
+	} else {
+		p.curSlot, p.curPos = nextIdx, n-avail
+	}
+	return h, nil
 }
 
 func (p *packInflater) dataOffset(pack *objectPack) int64 {
 	if pack.data != nil {
 		return pack.end - int64(p.mapped.Len())
 	}
-	return p.wr.off
+	return p.slots[p.curSlot].off + int64(p.curPos)
 }
 
-// streamFor returns the zlib input reader for a positioned record. Non-mmapped
-// packs wrap windowReader in a pooled 64 KiB *bufio.Reader so klauspost/flate
-// uses its specialized huffmanBufioReader. Large (>64 KiB) records switch
-// windowReader into bypass mode so they drain any already-pinned window slice,
-// immediately unpin it, and stream via 64 KiB preads without polluting PackWindows.
-func (p *packInflater) streamFor(pack *objectPack, size int) io.Reader {
+func (p *packInflater) streamFor(pack *objectPack, useSlots bool) io.Reader {
 	if pack.data != nil {
 		return &p.mapped
 	}
 	if p.br == nil {
 		p.br = bufio.NewReaderSize(nil, 64<<10)
 	}
-	if size > 64<<10 {
-		p.wr.pw = nil
-		if p.wr.pos >= len(p.wr.slice) {
-			p.wr.unpin()
-		}
+	slot := &p.slots[p.curSlot]
+	p.stream = packStream{
+		prefix: p.slotSlice(p.curSlot, p.curPos), inf: p, pack: pack,
+		off: slot.off + int64(slot.n), useSlots: useSlots,
 	}
-	p.br.Reset(&p.wr)
+	p.br.Reset(&p.stream)
 	return p.br
 }
 
@@ -462,46 +354,33 @@ func (p *packInflater) resetZlib(r io.Reader) error {
 	return p.reader.(zlib.Resetter).Reset(r, nil)
 }
 
-// inflateReader inflates size bytes starting at the inflater's current offset.
-// Small records (<=64 KiB) that plausibly fit in the pinned PackWindow slice
-// feed *bytes.Reader directly to klauspost/flate (huffmanBytesReader, zero copy).
-// Larger or boundary-crossing records stream through streamFor.
-func (p *packInflater) inflateReader(ctx context.Context, pack *objectPack, size int) (string, error) {
-	if pack.data == nil && pack.windows != nil && size <= 64<<10 {
-		if err := p.wr.ensure(); err == nil {
-			rem := p.wr.slice[p.wr.pos:]
-			atEnd := len(rem) > 0 && p.wr.off+int64(len(rem)) == p.wr.end
-			if atEnd || len(rem) >= max(size/4+64, 128) {
-				p.mapped.Reset(rem)
-				if err := p.resetZlib(&p.mapped); err == nil {
-					raw, readErr := p.readBody(ctx, size, nil)
-					if closeErr := p.reader.Close(); readErr == nil {
-						readErr = closeErr
-					}
-					if readErr == nil || atEnd || ctx.Err() != nil {
-						return raw, readErr
-					}
-				} else if atEnd {
-					return "", err
-				}
-				// Record crossed a block boundary; fall through to buffered stream.
-			}
-		}
-	}
-	if err := p.resetZlib(p.streamFor(pack, size)); err != nil {
+func (p *packInflater) inflateFrom(ctx context.Context, r io.Reader, size int) (string, error) {
+	if err := p.resetZlib(r); err != nil {
 		return "", err
 	}
 	raw, err := p.readBody(ctx, size, nil)
-	if closeErr := p.reader.Close(); err == nil {
-		err = closeErr
-	}
-	return raw, err
+	return raw, errors.Join(err, p.reader.Close())
 }
 
-// inflateSniffed inflates the leading binarySniffBytes first so non-archive
-// binary blobs abort before waiting on largeSem or allocating size bytes.
+func (p *packInflater) inflateReader(ctx context.Context, pack *objectPack, size int) (string, error) {
+	if pack.data == nil && size <= 64<<10 {
+		slot, rem := &p.slots[p.curSlot], p.slotSlice(p.curSlot, p.curPos)
+		atEnd := slot.off+int64(slot.n) == pack.end
+		if atEnd || len(rem) >= max(size/4+64, 128) {
+			p.mapped.Reset(rem)
+			if raw, err := p.inflateFrom(ctx, &p.mapped, size); err == nil || atEnd || ctx.Err() != nil {
+				return raw, err
+			}
+		}
+	}
+	return p.inflateFrom(ctx, p.streamFor(pack, size <= 32<<10), size)
+}
+
 func (p *packInflater) inflateSniffed(ctx context.Context, pack *objectPack, size int, skip binarySkipPolicy, gate func(int64) error) (string, error) {
-	if err := p.resetZlib(p.streamFor(pack, size)); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := p.resetZlib(p.streamFor(pack, false)); err != nil {
 		return "", err
 	}
 	closed := false
@@ -510,65 +389,42 @@ func (p *packInflater) inflateSniffed(ctx context.Context, pack *objectPack, siz
 			_ = p.reader.Close()
 		}
 	}()
-	sniffTarget := min(size, binarySniffBytes)
-	sniff := p.buffer[:sniffTarget]
-	got := 0
-	for got < sniffTarget {
-		if err := ctx.Err(); err != nil {
-			return "", err
+	sniff := p.buffer[:min(size, binarySniffBytes)]
+	if _, err := io.ReadFull(p.reader, sniff); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return "", errors.New("git packed object size mismatch")
 		}
-		n, rerr := p.reader.Read(sniff[got:])
-		got += n
-		if rerr != nil {
-			if rerr == io.EOF {
-				if got < sniffTarget {
-					return "", errors.New("git packed object size mismatch")
-				}
-				break
-			}
-			return "", rerr
-		}
+		return "", err
 	}
-	prefix := sniff[:got]
-	if skip.skipBinary(prefix) {
+	if skip.skipBinary(sniff) {
 		return "", errSkippedBinary
 	}
 	if err := gate(int64(size)); err != nil {
 		return "", err
 	}
-	raw, err := p.readBody(ctx, size, prefix)
+	raw, err := p.readBody(ctx, size, sniff)
 	closed = true
-	if closeErr := p.reader.Close(); err == nil {
-		err = closeErr
-	}
-	return raw, err
+	return raw, errors.Join(err, p.reader.Close())
 }
 
-// Read through EOF to verify zlib's checksum, even when the declared size
-// has already been reached. Keep the builder and size accounting local.
+// readBody reads through EOF to verify zlib's checksum.
 func (p *packInflater) readBody(ctx context.Context, size int, prefix []byte) (string, error) {
 	var out strings.Builder
 	out.Grow(size)
-	if len(prefix) > 0 {
-		out.Write(prefix)
-	}
+	out.Write(prefix)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		remaining := size - out.Len()
-		buf := p.buffer[:]
-		if remaining < len(buf) {
-			buf = buf[:remaining+1]
-		}
-		n, err := p.reader.Read(buf)
+		n, err := p.reader.Read(p.buffer[:min(len(p.buffer), remaining+1)])
 		if err != nil && err != io.EOF {
 			return "", err
 		}
 		if n > remaining || (err == io.EOF && n < remaining) {
 			return "", errors.New("git packed object size mismatch")
 		}
-		out.Write(buf[:n])
+		out.Write(p.buffer[:n])
 		if err == io.EOF {
 			return out.String(), nil
 		}
@@ -576,62 +432,60 @@ func (p *packInflater) readBody(ctx context.Context, size int, prefix []byte) (s
 }
 
 func (p binarySkipPolicy) skipBinary(prefix []byte) bool {
-	if bytes.IndexByte(prefix, 0) < 0 {
-		return false
-	}
-	return !p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, unsafe.String(unsafe.SliceData(prefix), len(prefix)))
+	raw := unsafe.String(unsafe.SliceData(prefix), len(prefix))
+	return isBinary(raw) && (!p.checkArchive || !filesystem.MaybeBuiltinArchive(p.path, raw))
 }
 
-var packInflaters = sync.Pool{New: func() any {
-	return new(packInflater)
-}}
+var (
+	globalPackInflaters = sync.Pool{New: func() any { return new(packInflater) }}
+	deltaChains         = sync.Pool{New: func() any { return new(gitpack.DeltaChain) }}
+)
 
-var deltaChains = sync.Pool{New: func() any {
-	return new(gitpack.DeltaChain)
-}}
+func (s *objectStorage) getInflater() *packInflater {
+	if v := s.inflaters.Get(); v != nil {
+		return v.(*packInflater)
+	}
+	return globalPackInflaters.Get().(*packInflater)
+}
 
-// readPacked reconstructs a packed object. It walks the delta chain down to a
-// cached or undeltified base reading only record headers, then inflates and
-// applies one delta at a time back up. Chain depth costs one position per
-// link. Large intermediate versions borrow ranges between checkpoints.
+func (s *objectStorage) putInflater(p *packInflater) {
+	p.releaseReaders()
+	s.inflaters.Put(p)
+}
+
+func (s *objectStorage) drainInflaters() {
+	for v := s.inflaters.Get(); v != nil; v = s.inflaters.Get() {
+		p := v.(*packInflater)
+		p.reset()
+		globalPackInflaters.Put(p)
+	}
+}
+
+// readPacked reconstructs a packed object by walking delta headers down to a
+// cached or undeltified base (keying OFS_DELTA bases directly by pack offset
+// without a reverse index), then inflating and applying deltas back up.
 func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, cacheLeaf bool, skip binarySkipPolicy) (*storedObject, error) {
 	type link struct {
-		id         gitobj.Hash
-		pack       *objectPack
-		dataOffset int64
-		size       int64
+		pack                   *objectPack
+		offset, dataOffset, sz int64
 	}
 	var chain []link
 	var base *storedObject
 	var heldWeight int64
-	var inflater *packInflater
+	inf := s.getInflater()
 	defer func() {
-		if inflater != nil {
-			inflater.reset()
-			packInflaters.Put(inflater)
-		}
+		s.putInflater(inf)
 		if heldWeight > 0 {
 			s.largeSem.Release(heldWeight)
 		}
 	}()
-	getInflater := func() *packInflater {
-		if inflater == nil {
-			inflater = packInflaters.Get().(*packInflater)
-		}
-		return inflater
-	}
 	gateLarge := func(n int64) error {
-		if s.largeSem == nil {
+		if s.largeSem == nil || n < largeObjectGateBytes {
 			return nil
 		}
-		var want int64
-		switch {
-		case n >= hugeObjectGateBytes:
+		want := int64(1)
+		if n >= hugeObjectGateBytes {
 			want = 2
-		case n >= largeObjectGateBytes:
-			want = 1
-		default:
-			return nil
 		}
 		if heldWeight >= want {
 			return nil
@@ -640,45 +494,30 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 			s.largeSem.Release(heldWeight)
 			heldWeight = 0
 		}
-		if inflater != nil {
-			inflater.wr.unpin()
-		}
 		if err := s.largeSem.Acquire(s.ctx, want); err != nil {
 			return err
 		}
 		heldWeight = want
 		return nil
 	}
-	// work tracks reconstruction cost for GDS cache priority.
-	work := float64(0)
+
+	work, curPack, curOff := float64(0), p, offset
 	for base == nil {
 		if err := s.ctx.Err(); err != nil {
 			return nil, err
 		}
 		if len(chain) > 0 {
-			if base = s.cached(id); base != nil {
-				// Carry forward bounded base work so active delta-chain checkpoints
-				// do not lose GDS priority to one-shot leaf objects.
+			if base, _ = s.objects.GetPacked(curPack.idx, curOff); base != nil {
 				work = min(base.work, inflateWork*float64(len(base.raw)))
 				break
 			}
 		}
-		if o, ok := s.disk.get(id); ok {
-			s.objects.Put(o)
-			base = o
-			work = inflateWork * float64(len(base.raw))
-			break
-		}
-		if offset < 12 || offset >= p.end {
+		if curOff < 12 || curOff >= curPack.end {
 			return nil, fmt.Errorf("pack object %s: git pack offset out of bounds", id)
 		}
-		inf := getInflater()
-		hdr, err := inf.readHeader(p, offset, s.limit)
-		if errors.Is(err, gitpack.ErrLimit) {
-			return nil, fmt.Errorf("pack object %s: %w", id, limitf("%s", err))
-		}
+		hdr, err := inf.readHeader(curPack, curOff, s.limit)
 		if err != nil {
-			return nil, fmt.Errorf("pack object %s: %w", id, err)
+			return nil, wrapPackErr("pack object", id, err)
 		}
 		if !hdr.Type.IsDelta() {
 			isDeltaBase := len(chain) > 0
@@ -688,60 +527,54 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 			}
 			var raw string
 			if sniffBlob && hdr.Size > 64<<10 {
-				raw, err = inf.inflateSniffed(s.ctx, p, int(hdr.Size), skip, gateLarge)
-				if errors.Is(err, errSkippedBinary) {
+				if raw, err = inf.inflateSniffed(s.ctx, curPack, int(hdr.Size), skip, gateLarge); errors.Is(err, errSkippedBinary) {
 					return nil, err
 				}
-			} else {
-				if err = gateLarge(hdr.Size); err != nil {
-					return nil, err
-				}
-				raw, err = inf.inflateReader(s.ctx, p, int(hdr.Size))
+			} else if err = gateLarge(hdr.Size); err == nil {
+				raw, err = inf.inflateReader(s.ctx, curPack, int(hdr.Size))
 			}
 			if err != nil {
-				return nil, fmt.Errorf("pack object %s: %w", id, err)
+				return nil, wrapPackErr("pack object", id, err)
 			}
-			w := inflateWork * float64(len(raw))
-			// Proven delta bases (len(chain) > 0) are much more valuable to keep
-			// than one-shot leaf objects.
+			w, baseID := inflateWork*float64(len(raw)), id
 			if isDeltaBase {
-				w *= 2
+				w, baseID = w*2, gitobj.ZeroHash
 			}
-			base = &storedObject{id: id, kind: hdr.Type, raw: raw, work: w}
+			base = &storedObject{id: baseID, kind: hdr.Type, raw: raw, work: w}
 			if isDeltaBase || (cacheLeaf && hdr.Type != gitobj.CommitObject) {
-				s.keep(base)
+				s.objects.PutPacked(curPack.idx, curOff, base)
 			}
 			work = base.work
 			break
 		}
-		dataOff := inf.dataOffset(p)
 		if len(chain) == maxDeltaChain {
-			return nil, fmt.Errorf("git delta chain for %s exceeds %d links", chain[0].id, maxDeltaChain)
+			return nil, fmt.Errorf("git delta chain for %s exceeds %d links", id, maxDeltaChain)
 		}
-		chain = append(chain, link{id: id, pack: p, dataOffset: dataOff, size: hdr.Size})
+		chain = append(chain, link{pack: curPack, offset: curOff, dataOffset: inf.dataOffset(curPack), sz: hdr.Size})
 		if hdr.Type == gitobj.OFSDeltaObject {
-			offset = hdr.BaseOffset
-			if id, err = p.index.FindHash(offset); err != nil {
-				return nil, err
-			}
+			curOff = hdr.BaseOffset
 			continue
 		}
-		id = hdr.BaseID
-		next, nextOffset, err := s.locate(id)
+		nextPack, nextOffset, err := s.locate(hdr.BaseID)
 		if err != nil {
 			return nil, err
 		}
-		if next == nil {
-			if base, err = s.readFallback(id, true); err != nil {
-				return nil, err
+		if nextPack == nil {
+			if o, ok := s.objects.Get(hdr.BaseID); ok {
+				base, _ = o.(*storedObject)
+			}
+			if base == nil {
+				if base, err = s.readLoose(hdr.BaseID, true); err != nil {
+					return nil, err
+				}
 			}
 			work = 2 * inflateWork * float64(len(base.raw))
 			break
 		}
-		p, offset = next, nextOffset
+		curPack, curOff = nextPack, nextOffset
 	}
 	if len(chain) == 0 {
-		return base, nil
+		return base.withID(id), nil
 	}
 	if err := gateLarge(int64(len(base.raw))); err != nil {
 		return nil, err
@@ -755,49 +588,41 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 	for i := len(chain) - 1; i >= 0; i-- {
 		l := chain[i]
 		if len(base.raw) >= 64<<10 {
-			if cached := s.cached(l.id); cached != nil {
+			if cached, ok := s.objects.GetPacked(l.pack.idx, l.offset); ok {
 				base = cached
 				versions.Reset(base.raw)
 				work = min(base.work, inflateWork*float64(len(base.raw)))
 				continue
 			}
 		}
-		if err := gateLarge(l.size); err != nil {
+		if err := gateLarge(l.sz); err != nil {
 			return nil, err
 		}
 		if l.dataOffset < 12 || l.dataOffset >= l.pack.end {
-			return nil, fmt.Errorf("pack object %s: git pack offset out of bounds", l.id)
+			return nil, fmt.Errorf("pack object %s: git pack offset out of bounds", id)
 		}
-		inf := getInflater()
-		inf.seek(l.pack, l.dataOffset)
-		deltaRaw, err := inf.inflateReader(s.ctx, l.pack, int(l.size))
+		if err := inf.seek(l.pack, l.dataOffset); err != nil {
+			return nil, wrapPackErr("pack object", id, err)
+		}
+		deltaRaw, err := inf.inflateReader(s.ctx, l.pack, int(l.sz))
 		if err != nil {
-			return nil, fmt.Errorf("pack object %s: %w", l.id, err)
+			return nil, wrapPackErr("pack object", id, err)
 		}
 		targetSize, err := versions.TargetSize(deltaRaw, s.limit)
-		if errors.Is(err, gitpack.ErrLimit) {
-			return nil, fmt.Errorf("delta %s: %w", l.id, limitf("%s", err))
-		}
 		if err != nil {
-			return nil, fmt.Errorf("delta %s: %w", l.id, err)
+			return nil, wrapPackErr("delta", id, err)
 		}
-		// On the final link of a huge blob delta, check maxBlobBytes and sniff
-		// only the leading 8 KiB before gating or allocating the full target so
-		// multi-MB deltified binaries never allocate their target.
+		// On the final link of a large blob delta, enforce maxBlobBytes and
+		// sniff the leading binarySniffBytes before allocating the full target.
 		if i == 0 && skip.enabled && base.kind == gitobj.BlobObject {
 			if skip.maxBlobBytes > 0 && int64(targetSize) > skip.maxBlobBytes {
-				return nil, limitf("blob %s size %d exceeds limit %d", l.id, targetSize, skip.maxBlobBytes)
+				return nil, limitf("blob %s size %d exceeds limit %d", id, targetSize, skip.maxBlobBytes)
 			}
 			if targetSize >= deltaSniffMinBytes {
 				var sniff [binarySniffBytes]byte
-				_, n, serr := versions.SniffPrefix(s.ctx, deltaRaw, s.limit, sniff[:])
-				if errors.Is(serr, gitpack.ErrLimit) {
-					return nil, fmt.Errorf("delta %s: %w", l.id, limitf("%s", serr))
-				}
-				if serr != nil {
-					return nil, fmt.Errorf("delta %s: %w", l.id, serr)
-				}
-				if skip.skipBinary(sniff[:n]) {
+				if _, n, serr := versions.SniffPrefix(s.ctx, deltaRaw, s.limit, sniff[:]); serr != nil {
+					return nil, wrapPackErr("delta", id, serr)
+				} else if skip.skipBinary(sniff[:n]) {
 					return nil, errSkippedBinary
 				}
 			}
@@ -805,26 +630,24 @@ func (s *objectStorage) readPacked(p *objectPack, offset int64, id gitobj.Hash, 
 		if err := gateLarge(int64(targetSize)); err != nil {
 			return nil, err
 		}
-		// Materializing every large intermediate can evict the very bases
-		// neighboring commits need. Bound borrowed inputs to eight deltas.
-		checkpoint := i%8 == 0 || s.disk != nil
-		err = versions.Apply(s.ctx, deltaRaw, s.limit, checkpoint)
-		if errors.Is(err, gitpack.ErrLimit) {
-			err = limitf("%s", err)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("delta %s: %w", l.id, err)
+		// Checkpoint every 8 deltas to bound borrowed span chains without
+		// evicting active bases on every intermediate version.
+		checkpoint := i%8 == 0
+		if err := versions.Apply(s.ctx, deltaRaw, s.limit, checkpoint); err != nil {
+			return nil, wrapPackErr("delta", id, err)
 		}
 		work += inflateWork * float64(len(deltaRaw))
 		if raw, ready := versions.Text(); ready {
 			work += float64(len(raw))
-			isIntermediate := i > 0
-			base = &storedObject{id: l.id, kind: base.kind, raw: raw, work: work}
-			shouldKeep := isIntermediate || (cacheLeaf && base.kind != gitobj.CommitObject)
-			if shouldKeep && (checkpoint || len(raw) < 256<<10) {
-				s.keep(base)
+			objID := id
+			if i > 0 {
+				objID = gitobj.ZeroHash
+			}
+			base = &storedObject{id: objID, kind: base.kind, raw: raw, work: work}
+			if (i > 0 || (cacheLeaf && base.kind != gitobj.CommitObject)) && (checkpoint || len(raw) < 256<<10) {
+				s.objects.PutPacked(l.pack.idx, l.offset, base)
 			}
 		}
 	}
-	return base, nil
+	return base.withID(id), nil
 }

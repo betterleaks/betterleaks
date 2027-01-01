@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/betterleaks/betterleaks/v2/regexp"
 )
 
@@ -163,6 +165,83 @@ func TestSemiGenericRegex(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("python byte string literals", func(t *testing.T) {
+		for _, engine := range engines {
+			for _, isCaseInsensitive := range []bool{false, true} {
+				re := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[a-z]{3}`, isCaseInsensitive))
+				for _, tc := range []struct {
+					input string
+					want  string
+				}{
+					{`api_key=b"xxx"`, "xxx"},
+					{`api_key = b"xxx"`, "xxx"},
+					{`api_key = b'xxx'`, "xxx"},
+					{`api_key = B"xxx"`, "xxx"},
+					{`api_key = B'xxx'`, "xxx"},
+					{`api_key = b"""xxx"""`, "xxx"},
+					{`api_key = b'''xxx'''`, "xxx"},
+					{`api_key = rb"xxx"`, "xxx"},
+					{`api_key = rb'xxx'`, "xxx"},
+					{`api_key = br"xxx"`, "xxx"},
+					{`api_key = br'xxx'`, "xxx"},
+					{`api_key = RB"xxx"`, "xxx"},
+					{`api_key = Rb'xxx'`, "xxx"},
+					{`api_key = rB"xxx"`, "xxx"},
+					{`api_key = BR"xxx"`, "xxx"},
+					{`api_key = Br'xxx'`, "xxx"},
+					{`api_key = bR"xxx"`, "xxx"},
+					{`api_key = rb"""xxx"""`, "xxx"},
+					{`api_key = br'''xxx'''`, "xxx"},
+					{`api_key = b"bxx"`, "bxx"},
+					{`api_key = b"brx"`, "brx"},
+					{`api_key = bxx`, "bxx"},
+					{`api_key = brx`, "brx"},
+					{`api_key = rbx`, "rbx"},
+				} {
+					got := re.FindStringSubmatch(tc.input)
+					if len(got) != 2 || got[1] != tc.want {
+						t.Errorf("%s caseInsensitive=%v input=%q: got %q, want %q", engine.Version(), isCaseInsensitive, tc.input, got, tc.want)
+					}
+				}
+				for _, invalid := range []string{
+					`api_key = b "xxx"`,
+					`api_key = rb "xxx"`,
+					"api_key = b`xxx`",
+					`api_key = bb"xxx"`,
+					`api_key = rbrb"xxx"`,
+					`api_key = "b"xxx"`,
+					`api_key = 'b'xxx'`,
+					`api_key = b""xxx`,
+					`api_key = b''xxx`,
+					`api_key = bxxx`,
+					`api_key = brxxx`,
+					`api_key = rbxxx`,
+				} {
+					if got := re.FindStringSubmatch(invalid); got != nil {
+						t.Errorf("%s caseInsensitive=%v input=%q: unexpected match %q", engine.Version(), isCaseInsensitive, invalid, got)
+					}
+				}
+
+				digitRe := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[0-9]{3}`, isCaseInsensitive))
+				for _, invalid := range []string{`api_key = rbr"123"`, `api_key = brb"123"`, `api_key = rr"123"`, `api_key = r"123"`} {
+					if got := digitRe.FindStringSubmatch(invalid); got != nil {
+						t.Errorf("%s digit pattern caseInsensitive=%v input=%q: unexpected match %q", engine.Version(), isCaseInsensitive, invalid, got)
+					}
+				}
+
+				// Even when the value pattern can match 1-2 character prefixes,
+				// byte string syntax must capture the quoted secret instead of "b" or "rb".
+				shortRe := compileForEngine(t, engine, semiGenericRegex([]string{"api_key"}, `[a-z]{1,10}`, isCaseInsensitive))
+				for _, input := range []string{`api_key = b"secret"`, `api_key = rb"secret"`, `api_key = br'secret'`} {
+					got := shortRe.FindStringSubmatch(input)
+					if len(got) != 2 || got[1] != "secret" {
+						t.Errorf("%s short pattern caseInsensitive=%v input=%q: got %q, want %q", engine.Version(), isCaseInsensitive, input, got, "secret")
+					}
+				}
+			}
+		}
+	})
 }
 
 // TestProviderAssignment checks which scopes attribute a credential field to
@@ -207,36 +286,50 @@ func TestProviderAssignment(t *testing.T) {
 		// A scope descends into object literals and into calls left open at
 		// the end of a line, which keeps the regex small. The field may then
 		// belong to another client.
-		"foreign factory assigned": `const acme = OtherClient({ apiKey: "{s}" });`,
-		"foreign call left open":   "AcmeClient(\n  other=OtherClient(\n    api_key=\"{s}\",\n  ),\n)",
-		"hcl nested block":         "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
-		"json record":              `{"name": "ACME_API_KEY", "value": "{s}"}`,
-		"yaml record":              "- name: ACME_API_KEY\n  value: \"{s}\"",
-		"xml record":               `<add key="Acme:ApiKey" value="{s}" />`,
+		"foreign factory assigned":      `const acme = OtherClient({ apiKey: "{s}" });`,
+		"foreign call left open":        "AcmeClient(\n  other=OtherClient(\n    api_key=\"{s}\",\n  ),\n)",
+		"hcl nested block":              "provider \"acme\" {\n  other {\n    api_key = \"{s}\"\n  }\n}",
+		"json record":                   `{"name": "ACME_API_KEY", "value": "{s}"}`,
+		"yaml record":                   "- name: ACME_API_KEY\n  value: \"{s}\"",
+		"xml record":                    `<add key="Acme:ApiKey" value="{s}" />`,
+		"direct python bytes":           `ACME_API_KEY = b"{s}"`,
+		"direct python raw bytes":       `ACME_API_KEY = rb'{s}'`,
+		"call python bytes":             `AcmeClient(api_key=b"{s}")`,
+		"call python raw bytes rb":      `AcmeClient(api_key=rb"{s}")`,
+		"call python raw bytes br":      `AcmeClient(api_key=br'{s}')`,
+		"call python triple bytes":      `AcmeClient(api_key=B"""{s}""")`,
+		"call python bytes multiline":   "acme.transcribe(api_key=\n  b\"{s}\")",
+		"call python bytes after bytes": `AcmeClient(note=b"unbalanced ) inside", api_key=b"{s}")`,
+		"python dict record bytes":      `{"name": "ACME_API_KEY", "value": b"{s}"}`,
+		"python dict record raw bytes":  `{"name": "ACME_API_KEY", "value": rb'{s}'}`,
 	}
 	invalid := map[string]string{
-		"other caller":              `OtherClient(api_key="{s}")`,
-		"foreign nested call":       `AcmeClient(other=OtherClient(api_key="{s}"))`,
-		"commented opener":          "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
-		"field of another object":   `AcmeClient(other.api_key="{s}")`,
-		"comparison block":          "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
-		"description record":        `{"description": "acme", "value": "{s}"}`,
-		"yaml dedent":               "  acme:\n    model: nova\nother: true\n  api_key: {s}",
-		"provider inside a name":    `MockAcmeClient(api_key="{s}")`,
-		"underscore field prefix":   `AcmeClient(other_api_key="{s}")`,
-		"hyphen field prefix":       `AcmeClient(other-api-key="{s}")`,
-		"field suffix":              `AcmeClient(api_key_id="{s}")`,
-		"comparison":                `AcmeClient(api_key == "{s}")`,
-		"closed call":               `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
-		"yaml foreign child":        "acme:\n  other_service:\n    api_key: {s}",
-		"yaml sibling":              "acme:\n  model: nova\nother:\n  api_key: {s}",
-		"toml next table":           "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
-		"toml foreign subtable":     "[acme.other_service]\napi_key = \"{s}\"",
-		"provider as a value":       `{"model": "acme", "api_key": "{s}"}`,
-		"bare value in a scope":     `{"acme": {"value": "{s}", "name": "model"}}`,
-		"field beyond the lines":    "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines) + "  api_key=\"{s}\")",
-		"sibling object":            `{"acme": {"model": "x"}, "other": {"api_key": "{s}"}}`,
-		"value with a longer token": `AcmeClient(api_key="{s}extra")`,
+		"other caller":                  `OtherClient(api_key="{s}")`,
+		"foreign nested call":           `AcmeClient(other=OtherClient(api_key="{s}"))`,
+		"commented opener":              "# AcmeClient(\nOtherClient(api_key=\"{s}\")",
+		"field of another object":       `AcmeClient(other.api_key="{s}")`,
+		"comparison block":              "if name == \"acme\" {\n  api_key = \"{s}\"\n}",
+		"description record":            `{"description": "acme", "value": "{s}"}`,
+		"yaml dedent":                   "  acme:\n    model: nova\nother: true\n  api_key: {s}",
+		"provider inside a name":        `MockAcmeClient(api_key="{s}")`,
+		"underscore field prefix":       `AcmeClient(other_api_key="{s}")`,
+		"hyphen field prefix":           `AcmeClient(other-api-key="{s}")`,
+		"field suffix":                  `AcmeClient(api_key_id="{s}")`,
+		"comparison":                    `AcmeClient(api_key == "{s}")`,
+		"closed call":                   `AcmeClient(api_key=None); OtherClient(api_key="{s}")`,
+		"yaml foreign child":            "acme:\n  other_service:\n    api_key: {s}",
+		"yaml sibling":                  "acme:\n  model: nova\nother:\n  api_key: {s}",
+		"toml next table":               "[acme]\nmodel = \"nova\"\n[other]\napi_key = \"{s}\"",
+		"toml foreign subtable":         "[acme.other_service]\napi_key = \"{s}\"",
+		"provider as a value":           `{"model": "acme", "api_key": "{s}"}`,
+		"bare value in a scope":         `{"acme": {"value": "{s}", "name": "model"}}`,
+		"field beyond the lines":        "AcmeClient(\n" + strings.Repeat("  a=1,\n", scopeLines) + "  api_key=\"{s}\")",
+		"sibling object":                `{"acme": {"model": "x"}, "other": {"api_key": "{s}"}}`,
+		"value with a longer token":     `AcmeClient(api_key="{s}extra")`,
+		"call unquoted b prefix":        `AcmeClient(api_key=b{s})`,
+		"call space after bytes prefix": `AcmeClient(api_key=b "{s}")`,
+		"call backtick after bytes":     "AcmeClient(api_key=b`{s}`)",
+		"call empty bytes before value": `AcmeClient(api_key=b""{s})`,
 	}
 	for _, engine := range engines {
 		t.Run(engine.Version(), func(t *testing.T) {
@@ -343,6 +436,7 @@ func TestUniqueTokenRegex(t *testing.T) {
 				"{secret: abc}",        // flow map
 				"{{{abc}}}",
 				"<str>abc</str>", // element content
+				"abc\x00next",    // string in a binary
 			},
 			invalidStrings: []string{
 				"abcabc",
@@ -382,7 +476,7 @@ func TestUniqueTokenRegex(t *testing.T) {
 	}
 }
 
-func TestDomain(t *testing.T) {
+func TestURLQueryParam(t *testing.T) {
 	const (
 		pat    = `[A-Za-z0-9]{4}`
 		within = 86
@@ -568,7 +662,7 @@ func TestDomain(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pattern := Domain(tt.domains, tt.params, tt.pattern, tt.within)
+			pattern := URLQueryParam(tt.domains, tt.params, tt.pattern, tt.within)
 			for _, engine := range engines {
 				t.Run(engine.Version(), func(t *testing.T) {
 					re := compileForEngine(t, engine, pattern)
@@ -576,14 +670,14 @@ func TestDomain(t *testing.T) {
 						t.Fatalf("expected one capture group, got %d\n%s", re.NumSubexp(), re)
 					}
 					for _, validString := range tt.validStrings {
-						got, ok := domainSecret(re, validString)
+						got, ok := querySecret(re, validString)
 						if !ok {
-							t.Errorf("Expected match, but got none, \nfor Domain(%v, %v, /%s/, %d).MatchString(`%s`)\n%s",
+							t.Errorf("Expected match, but got none, \nfor URLQueryParam(%v, %v, /%s/, %d).MatchString(`%s`)\n%s",
 								tt.domains, tt.params, tt.pattern, tt.within, validString, re)
 							continue
 						}
 						if tt.want != "" && got != tt.want {
-							t.Errorf("capture %q, want %q\nfor Domain(%v, %v, /%s/, %d) on `%s`\n%s",
+							t.Errorf("capture %q, want %q\nfor URLQueryParam(%v, %v, /%s/, %d) on `%s`\n%s",
 								got, tt.want, tt.domains, tt.params, tt.pattern, tt.within, validString, re)
 						}
 						if tt.want == "" && !strings.Contains(validString, "="+got) {
@@ -592,7 +686,7 @@ func TestDomain(t *testing.T) {
 					}
 					for _, invalidString := range tt.invalidStrings {
 						if re.MatchString(invalidString) {
-							t.Errorf("Expected no match, but got one, \nfor Domain(%v, %v, /%s/, %d).MatchString(`%s`)\n%s",
+							t.Errorf("Expected no match, but got one, \nfor URLQueryParam(%v, %v, /%s/, %d).MatchString(`%s`)\n%s",
 								tt.domains, tt.params, tt.pattern, tt.within, invalidString, re)
 						}
 					}
@@ -602,17 +696,17 @@ func TestDomain(t *testing.T) {
 	}
 }
 
-// TestDomainSecretSuffix checks the characters that end a query secret.
+// TestURLQueryParamSecretSuffix checks the characters that end a query secret.
 // The suffix is the shared secret terminator, plus "&", "#", "%", "\",
 // the punctuation ".,/", and the brackets "<>]}".
 // The secret pattern is unbounded alphanumerics, so the suffix is what ends
 // the capture: "&" stops "&amp;", "\" stops "\u0026", and "%" stops "%26".
-func TestDomainSecretSuffix(t *testing.T) {
+func TestURLQueryParamSecretSuffix(t *testing.T) {
 	const (
 		secret = "Ab12"
 		within = 32
 	)
-	pattern := Domain([]string{"example.com"}, []string{"key"}, `[A-Za-z0-9]+`, within)
+	pattern := URLQueryParam([]string{"example.com"}, []string{"key"}, `[A-Za-z0-9]+`, within)
 	at := func(tail string) string {
 		return "https://example.com?key=" + secret + tail
 	}
@@ -636,6 +730,7 @@ func TestDomainSecretSuffix(t *testing.T) {
 		{"space", at(" rest"), true},
 		{"newline", at("\nrest"), true},
 		{"tab", at("\trest"), true},
+		{"NUL", at("\x00rest"), true},
 		{"escaped n", at(`\nrest`), true},
 		{"escaped r", at(`\rrest`), true},
 		{"percent-encoded ampersand", at("%26other=1"), true},
@@ -658,7 +753,7 @@ func TestDomainSecretSuffix(t *testing.T) {
 		t.Run(engine.Version(), func(t *testing.T) {
 			re := compileForEngine(t, engine, pattern)
 			for _, tc := range tests {
-				got, ok := domainSecret(re, tc.in)
+				got, ok := querySecret(re, tc.in)
 				if tc.match {
 					if !ok || got != secret {
 						t.Errorf("%s: capture %q, want %q\nfor %q\n%s", tc.name, got, secret, tc.in, re)
@@ -675,7 +770,7 @@ func TestDomainSecretSuffix(t *testing.T) {
 
 // within is the {0,within} run after the first ":", "/", "?", or "\".
 // The parameter name, and "&amp;" or "\u0026", sit outside that run.
-func TestDomainWithin(t *testing.T) {
+func TestURLQueryParamWithin(t *testing.T) {
 	const (
 		pat   = `[A-Za-z0-9]{4}`
 		value = "Ab12"
@@ -697,16 +792,16 @@ func TestDomainWithin(t *testing.T) {
 	for _, tc := range gaps {
 		t.Run(tc.gap, func(t *testing.T) {
 			in := "https://api.maptiler.com" + tc.gap + value
-			exact := Domain([]string{"maptiler.com"}, []string{"key"}, pat, tc.within)
+			exact := URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, tc.within)
 			for _, engine := range engines {
 				re := compileForEngine(t, engine, exact)
-				if got, ok := domainSecret(re, in); !ok || got != value {
+				if got, ok := querySecret(re, in); !ok || got != value {
 					t.Errorf("%s: within %d should match %q, got %q\n%s", engine.Version(), tc.within, in, got, re)
 				}
 				if tc.within == 0 {
 					continue
 				}
-				re = compileForEngine(t, engine, Domain([]string{"maptiler.com"}, []string{"key"}, pat, tc.within-1))
+				re = compileForEngine(t, engine, URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, tc.within-1))
 				if re.MatchString(in) {
 					t.Errorf("%s: within %d should not match %q\n%s", engine.Version(), tc.within-1, in, re)
 				}
@@ -716,10 +811,10 @@ func TestDomainWithin(t *testing.T) {
 
 	gap := "/tiles/v2/[z]/[x]/[y].webp?key="
 	stretched := "/tiles/v2/[z]/[x]/[y].webpx?key="
-	pattern := Domain([]string{"maptiler.com"}, []string{"key"}, pat, len("/tiles/v2/[z]/[x]/[y].webp")-1)
+	pattern := URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, len("/tiles/v2/[z]/[x]/[y].webp")-1)
 	for _, engine := range engines {
 		re := compileForEngine(t, engine, pattern)
-		if got, ok := domainSecret(re, "https://api.maptiler.com"+gap+value); !ok || got != value {
+		if got, ok := querySecret(re, "https://api.maptiler.com"+gap+value); !ok || got != value {
 			t.Errorf("%s: path at the within limit should match, got %q\n%s", engine.Version(), got, re)
 		}
 		if re.MatchString("https://api.maptiler.com" + stretched + value) {
@@ -729,7 +824,7 @@ func TestDomainWithin(t *testing.T) {
 
 	// The parameter name is outside the budget, so "key" and "token" share it.
 	// "/a?name=" needs one character ("a") after the "/".
-	both := Domain([]string{"maptiler.com"}, []string{"key", "token"}, pat, len("/a")-1)
+	both := URLQueryParam([]string{"maptiler.com"}, []string{"key", "token"}, pat, len("/a")-1)
 	for _, engine := range engines {
 		re := compileForEngine(t, engine, both)
 		for _, in := range []string{
@@ -738,7 +833,7 @@ func TestDomainWithin(t *testing.T) {
 			"https://maptiler.com/a?key=" + value,
 			"https://maptiler.com/a?token=" + value,
 		} {
-			if got, ok := domainSecret(re, in); !ok || got != value {
+			if got, ok := querySecret(re, in); !ok || got != value {
 				t.Errorf("%s: expected capture %s for %q, got %q\n%s", engine.Version(), value, in, got, re)
 			}
 		}
@@ -753,7 +848,7 @@ func TestDomainWithin(t *testing.T) {
 	}
 }
 
-func TestDomainRejects(t *testing.T) {
+func TestURLQueryParamRejects(t *testing.T) {
 	pat := `[A-Za-z0-9]{4}`
 	mustPanic := func(name string, fn func()) {
 		t.Helper()
@@ -764,20 +859,86 @@ func TestDomainRejects(t *testing.T) {
 		}()
 		fn()
 	}
-	mustPanic("negative within", func() { Domain([]string{"maptiler.com"}, []string{"key"}, pat, -1) })
-	mustPanic("within above 1000", func() { Domain([]string{"maptiler.com"}, []string{"key"}, pat, 1001) })
-	mustPanic("empty pattern", func() { Domain([]string{"maptiler.com"}, []string{"key"}, "", 8) })
-	mustPanic("no domains", func() { Domain(nil, []string{"key"}, pat, 8) })
-	mustPanic("empty domain", func() { Domain([]string{""}, []string{"key"}, pat, 8) })
-	mustPanic("no params", func() { Domain([]string{"maptiler.com"}, nil, pat, 8) })
-	mustPanic("empty param", func() { Domain([]string{"maptiler.com"}, []string{"key", ""}, pat, 8) })
+	mustPanic("negative within", func() { URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, -1) })
+	mustPanic("within above 1000", func() { URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, 1001) })
+	mustPanic("empty pattern", func() { URLQueryParam([]string{"maptiler.com"}, []string{"key"}, "", 8) })
+	mustPanic("no domains", func() { URLQueryParam(nil, []string{"key"}, pat, 8) })
+	mustPanic("empty domain", func() { URLQueryParam([]string{""}, []string{"key"}, pat, 8) })
+	mustPanic("no params", func() { URLQueryParam([]string{"maptiler.com"}, nil, pat, 8) })
+	mustPanic("empty param", func() { URLQueryParam([]string{"maptiler.com"}, []string{"key", ""}, pat, 8) })
 
-	if got := Domain([]string{"maptiler.com"}, []string{"key"}, pat, 0); !strings.Contains(got, `maptiler\.com`) {
+	if got := URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, 0); !strings.Contains(got, `maptiler\.com`) {
 		t.Fatalf("within 0 should build a pattern, got %s", got)
 	}
-	if got := Domain([]string{"maptiler.com"}, []string{"key"}, pat, 1000); !strings.Contains(got, `{0,1000}`) {
+	if got := URLQueryParam([]string{"maptiler.com"}, []string{"key"}, pat, 1000); !strings.Contains(got, `{0,1000}`) {
 		t.Fatalf("within 1000 should allow 1000 characters after the first, got %s", got)
 	}
+}
+
+func TestSubdomain(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bare hostname", "acme.example.com", "acme.example.com"},
+		{"nested subdomain", "host=acme.us-east-1.example.com", "acme.us-east-1.example.com"},
+		{"second domain", "host=acme.example.io", "acme.example.io"},
+		{"scheme, port, and path", `"https://acme.example.com:443/v1"`, "acme.example.com"},
+		{"after userinfo", "https://user:pass@acme.example.com/", "acme.example.com"},
+		{"mixed case", "HTTPS://Acme.EXAMPLE.com", "Acme.EXAMPLE.com"},
+		{"underscore", "my_org-acct.example.com", "my_org-acct.example.com"},
+		{"root dot", "acme.example.com./v1", "acme.example.com"},
+		{"end of sentence", "Use acme.example.com.", "acme.example.com"},
+		{"escaped newline", `"A=1\nacme.example.com\nB=2"`, "acme.example.com"},
+		{"escaped tab", `host:\tacme.example.com`, "acme.example.com"},
+		{"JSON unicode escape", `host\u003dacme.example.com\u0026x=1`, "acme.example.com"},
+		{"percent-encoded URL", "url=https%3A%2F%2Facme.example.com%2Fv1", "acme.example.com"},
+		{"JSON-escaped slashes", `"https:\/\/acme.example.com\/v1"`, "acme.example.com"},
+		{"double-encoded URL", "url=https%253A%252F%252Facme.example.com", "acme.example.com"},
+		{"escape before a leading dot", `"\n.example.com"`, ""},
+		{"escape before a leading hyphen", `\n-acme.example.com`, ""},
+		{"encoded slash before a leading dot", "%2F.example.com", ""},
+		{"format verb", "https://%s.example.com", ""},
+		{"unsupported escape", `\x2facme.example.com`, ""},
+		{"longest label", label + ".example.com", label + ".example.com"},
+		{"label too long", label + "a.example.com", ""},
+		{"no subdomain", "https://example.com", ""},
+		{"empty label", "acme..example.com", ""},
+		{"leading hyphen", "-acme.example.com", ""},
+		{"trailing hyphen", "acme-.example.com", ""},
+		{"invalid parent label", "-bad.acme.example.com", ""},
+		{"lookalike domain", "acme.notexample.com", ""},
+		{"hyphenated lookalike domain", "foo-example.com", ""},
+		{"domain is a literal", "acme.exampleXcom", ""},
+		{"longer domain", "acme.example.com.evil.net", ""},
+		{"longer final label", "acme.example.community", ""},
+		{"hostname as userinfo", "https://acme.example.com@evil.net", ""},
+	}
+	pattern := Subdomain("example.com", "example.io")
+	for _, engine := range engines {
+		t.Run(engine.Version(), func(t *testing.T) {
+			re := compileForEngine(t, engine, pattern)
+			for _, tc := range tests {
+				got := ""
+				if match := re.FindStringSubmatch(tc.in); match != nil {
+					got = match[1]
+				}
+				if got != tc.want {
+					t.Errorf("%s: capture %q, want %q\nfor %q\n%s", tc.name, got, tc.want, tc.in, re)
+				}
+			}
+			if got := re.FindAllStringSubmatchIndex("a.example.com\nb.example.io\nc.example.com", -1); len(got) != 3 {
+				t.Errorf("expected a match on each line, got %v", got)
+			}
+		})
+	}
+}
+
+func TestSubdomainRejects(t *testing.T) {
+	require.Panics(t, func() { Subdomain() })
+	require.Panics(t, func() { Subdomain("example.com", "") })
 }
 
 func compileForEngine(t *testing.T, engine regexp.Engine, pattern string) *regexp.Regexp {
@@ -792,7 +953,7 @@ func compileForEngine(t *testing.T, engine regexp.Engine, pattern string) *regex
 	return re
 }
 
-func domainSecret(re *regexp.Regexp, in string) (string, bool) {
+func querySecret(re *regexp.Regexp, in string) (string, bool) {
 	got := re.FindStringSubmatch(in)
 	if len(got) != 2 {
 		return "", false

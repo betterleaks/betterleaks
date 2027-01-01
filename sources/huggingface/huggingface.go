@@ -534,14 +534,25 @@ func (s *Source) scanRepo(ctx context.Context, repo huggingFaceRepo, yield sourc
 	logger := logging.OrDiscard(s.Logger).With("repo", repo.Slug(), "type", string(repo.Kind))
 	repoAttrs := s.repoAttributes(repo, "")
 	if s.Prefilter != nil && s.Prefilter(s.repoAttributes(repo, ResourceRepo)) {
+		sources.AddMetadataCount(ctx, "huggingface.repos_skipped", 1)
 		logger.Debug("skipping Hugging Face repository based on prefilter")
 		return nil
 	}
+	sources.AddMetadataCount(ctx, "huggingface.repos_scanned", 1)
+	repoFailed := false
+	defer func() {
+		if repoFailed {
+			sources.AddMetadataCount(ctx, "huggingface.repos_failed", 1)
+		}
+	}()
 	hfYield := s.wrapYieldWithAttrs(repoAttrs, yield)
 
 	run := func(label string, fn func() error) error {
 		logger.Info("scanning", "resource", label)
 		if err := fn(); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				repoFailed = true
+			}
 			logger.Error("scan failed", "error", err, "resource", label)
 			return err
 		}
@@ -624,16 +635,18 @@ func (s *Source) scanBucket(ctx context.Context, bucket huggingFaceBucket, yield
 	logger := logging.OrDiscard(s.Logger).With("bucket", bucket.ID())
 	logger.Info("scanning Hugging Face bucket", "prefix", bucket.Prefix)
 	if s.Prefilter != nil && s.Prefilter(s.bucketAttributes(bucket, nil, ResourceBucket)) {
+		sources.AddMetadataCount(ctx, "huggingface.buckets_skipped", 1)
 		logger.Debug("skipping Hugging Face bucket based on prefilter")
 		return nil
 	}
+	sources.AddMetadataCount(ctx, "huggingface.buckets_scanned", 1)
 	maxSize := s.MaxBucketObjectSize
 	if maxSize <= 0 {
 		maxSize = huggingFaceDefaultMaxBucketObjectSize
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	bucketCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := errgroup.WithContext(bucketCtx)
 	g.SetLimit(4)
 	var scanned atomic.Int64
 	var queued int
@@ -681,7 +694,13 @@ func (s *Source) scanBucket(ctx context.Context, bucket huggingFaceBucket, yield
 	if listErr != nil {
 		cancel()
 	}
-	if err := errors.Join(listErr, g.Wait()); err != nil {
+	waitErr := g.Wait()
+	if err := errors.Join(listErr, waitErr); err != nil {
+		listFailed := listErr != nil && !errors.Is(listErr, context.Canceled)
+		waitFailed := waitErr != nil && !errors.Is(waitErr, context.Canceled)
+		if listFailed || waitFailed {
+			sources.AddMetadataCount(ctx, "huggingface.buckets_failed", 1)
+		}
 		return err
 	}
 	logger.Info("completed Hugging Face bucket scan",

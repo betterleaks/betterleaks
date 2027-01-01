@@ -11,9 +11,11 @@ import (
 )
 
 func TestGenericXMLMetadata(t *testing.T) {
+	t.Parallel()
 	const token = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
 		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
 			cfg := testConfig(t, "generic-api-key", "generic-password", "generic-username")
 			s, err := scan.New(cfg, scan.WithRegexEngine(engine))
 			require.NoError(t, err)

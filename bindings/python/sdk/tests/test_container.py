@@ -116,6 +116,7 @@ def test_explicit_target(image):
 
 def test_daemon_export(image):
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import TCPServer
     from threading import Thread
 
     archive, _ = image
@@ -129,7 +130,14 @@ def test_daemon_export(image):
             self.end_headers()
             self.wfile.write(archive.read_bytes())
 
-    with HTTPServer(("127.0.0.1", 0), Engine) as server:
+    class LocalHTTPServer(HTTPServer):
+        def server_bind(self):
+            TCPServer.server_bind(self)
+            host, port = self.server_address[:2]
+            self.server_name = host
+            self.server_port = port
+
+    with LocalHTTPServer(("127.0.0.1", 0), Engine) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

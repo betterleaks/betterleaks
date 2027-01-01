@@ -10,24 +10,11 @@ func MinEntropy(threshold float64) string {
 
 const MinEntropyAndTokenEfficiency = `entropy(finding["secret"]) < 3.0 || tokenRatio(finding["secret"]) >= 2.5`
 
-func BearerGetValidationExpr(url string, successCheck string) string {
-	return `let r = http.get("` + url + `", {
-    "Authorization": "Bearer " + finding["secret"],
-    "Accept": "application/json"
-  });
-r.status == 200 && (` + successCheck + `) ? {
-    "result": "valid"
-  } : r.status in [401, 403] ? {
-    "result": "invalid",
-    "reason": "Unauthorized"
-  } : validate.unknown(r)
-`
-}
-
 // IdentityOnlyAnalyzeExpr analyzes self-profile responses, which identify an
-// owner without proving effective resource permissions. Each validator
-// allowlists identity and metadata fields before placing them in the private
-// handoff; no response payload is copied wholesale.
+// owner without proving effective resource permissions. It reports the identity
+// and metadata that a custom ValidateExpr placed in validation.analysis, so the
+// validator must pass only fields that are safe to report. With HTTPCheck, read
+// the fields from validation.json in an AnalyzeExpr instead.
 const IdentityOnlyAnalyzeExpr = `let input = validation.analysis;
 {
   "identity": input["identity"] ?? {},

@@ -55,7 +55,11 @@ func (rt *runtimeBindings) httpRequest(ctx context.Context, method, rawURL strin
 		return nil, fmt.Errorf("http.%s: reading body: %w", strings.ToLower(method), err)
 	}
 	rt.captureDebug(method, rawURL, body, req, resp, respBody)
-	return buildResponseMap(resp.StatusCode, respBody, resp.Header), nil
+	response := buildResponseMap(resp.StatusCode, respBody, resp.Header)
+	if rt.debug != nil {
+		rt.debug.responseJSON = response["json"]
+	}
+	return response, nil
 }
 
 func (rt *runtimeBindings) captureDebug(method, rawURL, reqBody string, req *http.Request, resp *http.Response, body []byte) {

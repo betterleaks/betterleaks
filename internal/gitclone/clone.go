@@ -246,8 +246,12 @@ func fetchRefs(ctx context.Context, remote, dest string, refs []config.RefSpec, 
 // Checking detached HEAD through v5's filesystem store would eagerly decode
 // the entire index; reuse the scanner's lazy index for this single lookup.
 func hasFetchedObject(ctx context.Context, dir string, id plumbing.Hash) error {
-	fs := gitfs.New(dir, gitfs.WithMmap())
-	entries, err := fs.ReadDir(".")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := gitfs.ReadDir(root, ".")
 	if err != nil {
 		return err
 	}
@@ -263,11 +267,11 @@ func hasFetchedObject(ctx context.Context, dir string, id plumbing.Hash) error {
 		if !gitobj.IsHash(packID) {
 			return errors.New("invalid fetched pack index filename")
 		}
-		file, err := fs.Open(name)
+		file, err := gitfs.OpenFile(root, name, true)
 		if err != nil {
 			return err
 		}
-		idx, err := gitobj.OpenIndex(ctx, file, nil, gitobj.NewHash(packID))
+		idx, err := gitobj.OpenIndex(ctx, file, gitobj.NewHash(packID))
 		if err != nil {
 			file.Close()
 			return err

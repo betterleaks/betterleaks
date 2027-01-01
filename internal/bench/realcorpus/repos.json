@@ -1,0 +1,65 @@
+[
+  {
+    "name": "betterleaks",
+    "tier": "small",
+    "url": "https://github.com/betterleaks/betterleaks.git",
+    "commit": "a35edffa9a84745409539eb7f84522b4efa326cd",
+    "description": "Finding-heavy Go codebase, rule fixtures, and test archives"
+  },
+  {
+    "name": "flask",
+    "tier": "small",
+    "url": "https://github.com/pallets/flask.git",
+    "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+    "description": "Small Python repo exercising small-pack direct mmap path"
+  },
+  {
+    "name": "curl",
+    "tier": "small",
+    "url": "https://github.com/curl/curl.git",
+    "commit": "c48706cdd7adada448c0367c4387e6f40a0cf1fe",
+    "description": "C repo with dense HTTP auth, TLS, and base64 test fixtures"
+  },
+  {
+    "name": "django",
+    "tier": "medium",
+    "url": "https://github.com/django/django.git",
+    "commit": "75c356457b9c742933124e6dc2eb7422135c5c30",
+    "description": "Medium Python repo with long history and rich findings"
+  },
+  {
+    "name": "rails",
+    "tier": "medium",
+    "url": "https://github.com/rails/rails.git",
+    "commit": "53dff17f75303299a59be7a974c363e0cd00c530",
+    "description": "Medium Ruby monorepo with wide tree history"
+  },
+  {
+    "name": "ruby",
+    "tier": "medium",
+    "url": "https://github.com/ruby/ruby.git",
+    "commit": "a33bcf9878de0b0c906d8f5e3dbe25a5c6ffb045",
+    "description": "Medium C and Ruby repo with deep pack delta chains"
+  },
+  {
+    "name": "prometheus",
+    "tier": "medium",
+    "url": "https://github.com/prometheus/prometheus.git",
+    "commit": "032e10b20723050d460ef9c273c4321e5af207b5",
+    "description": "Medium Go repo with binary and asset-heavy history"
+  },
+  {
+    "name": "gitlab",
+    "tier": "big",
+    "url": "https://gitlab.com/gitlab-org/gitlab.git",
+    "commit": "af5ad9682b7246fe1b356ad3c745435511b24e57",
+    "description": "Large monorepo (~620k+ commits, multi-GiB packfile and tree)"
+  },
+  {
+    "name": "linux",
+    "tier": "big",
+    "url": "https://github.com/torvalds/linux.git",
+    "commit": "64d0b2eb8742862beb59c400a33fafcf924f1165",
+    "description": "Large C kernel repository stress test"
+  }
+]

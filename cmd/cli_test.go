@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,11 +15,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/iotest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/alecthomas/kong"
 	configpkg "github.com/betterleaks/betterleaks/v2/config"
@@ -47,6 +51,7 @@ func parseCLIForTest(t *testing.T, args ...string) (*CLI, error) {
 }
 
 func TestAutoShorthand(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -68,6 +73,7 @@ func TestAutoShorthand(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			cli, parser := newCLIParserForTest(t)
 			parsed, err := parser.Parse(test.args)
 			require.NoError(t, err)
@@ -86,6 +92,7 @@ func TestAutoShorthand(t *testing.T) {
 }
 
 func TestAutoShorthandPreservesCommands(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		args    []string
 		command string
@@ -101,6 +108,7 @@ func TestAutoShorthandPreservesCommands(t *testing.T) {
 		{args: []string{"--config", "config.toml", "git", "."}, command: "git <repo>"},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			t.Parallel()
 			_, parser := newCLIParserForTest(t)
 			parsed, err := parser.Parse(test.args)
 			require.NoError(t, err)
@@ -598,6 +606,7 @@ keywords = ["fixture-secret-"]
 }
 
 func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		args []string
@@ -629,6 +638,7 @@ func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
 		{"nested literal path", []string{"config", "show", "--", "ids"}, []string{"config", "show", "toml", "--", "ids"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			actual, err := parseCLIForTest(t, test.args...)
 			require.NoError(t, err)
 			expected, err := parseCLIForTest(t, test.want...)
@@ -639,6 +649,7 @@ func TestLeadingFlagsMatchCommandLocalFlags(t *testing.T) {
 }
 
 func TestLeadingFlagsAcrossCommands(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{
 		{"fs", "."}, {"filesystem", "."}, {"auto", "."}, {"git", "."}, {"stdin"},
 		{"url", "https://example.com/file"}, {"github", "https://github.com/example/repo"},
@@ -646,6 +657,7 @@ func TestLeadingFlagsAcrossCommands(t *testing.T) {
 		{"hf", "https://huggingface.co/example/repo"}, {"s3", "s3://example"},
 	} {
 		t.Run(args[0], func(t *testing.T) {
+			t.Parallel()
 			prefix := []string{"-av", "--no-banner", "--redact", "--output=out.json"}
 			actual, err := parseCLIForTest(t, append(prefix, args...)...)
 			require.NoError(t, err)
@@ -659,6 +671,7 @@ func TestLeadingFlagsAcrossCommands(t *testing.T) {
 }
 
 func TestLeadingFlagsRejectInvalidScopeAndValues(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		args []string
 		want string
@@ -689,6 +702,7 @@ func TestLeadingFlagsRejectInvalidScopeAndValues(t *testing.T) {
 		{[]string{"--output"}, "--output"},
 	} {
 		t.Run(fmt.Sprint(test.args), func(t *testing.T) {
+			t.Parallel()
 			_, err := parseCLIForTest(t, test.args...)
 			require.ErrorContains(t, err, test.want)
 		})
@@ -785,7 +799,10 @@ func TestScanReportMultipleTargets(t *testing.T) {
 				metadata, findings = decodeScanJSON(t, stdout.Bytes())
 			}
 			assert.Equal(t, wantHash, metadata.ConfigHash)
-			assert.Equal(t, report.ScanSource{Type: "filesystem", Targets: targets}, metadata.Source)
+			assert.Empty(t, metadata.Error)
+			assert.Equal(t, "filesystem", metadata.Source.Type)
+			assert.Equal(t, targets, metadata.Source.Targets)
+			assert.Equal(t, map[string]any{"fs.files_scanned": float64(6)}, metadata.Source.Metadata)
 			assert.Equal(t, uint64(3*(len("TOKEN_A")+len("invalid TOML ["))), metadata.BytesScanned)
 			assert.False(t, metadata.Started.Before(before))
 			assert.False(t, metadata.Finished.Before(metadata.Started))
@@ -868,7 +885,7 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 				root.runtime.exit = func(code int) { exits = append(exits, code) }
 				root.SetArgs(args)
 				require.NoError(t, root.Execute())
-				assert.Equal(t, []int{1}, exits)
+				assert.Equal(t, []int{2}, exits)
 				var metadata report.ScanMetadata
 				var findings []report.Finding
 				if jsonl {
@@ -877,7 +894,14 @@ func TestFilesystemSetupFailureFinalizesIncompleteReport(t *testing.T) {
 					metadata, findings = decodeScanJSON(t, stdout.Bytes())
 				}
 				assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-				assert.Equal(t, wantSource, metadata.Source)
+				assert.NotEmpty(t, metadata.Error)
+				assert.Equal(t, wantSource.Type, metadata.Source.Type)
+				assert.Equal(t, wantSource.Targets, metadata.Source.Targets)
+				if wantCount > 0 {
+					assert.Equal(t, map[string]any{"fs.files_scanned": float64(1)}, metadata.Source.Metadata)
+				} else {
+					assert.Nil(t, metadata.Source.Metadata)
+				}
 				assert.Equal(t, cfg.Hash(), metadata.ConfigHash)
 				assert.Equal(t, wantBytes, metadata.BytesScanned)
 				assert.Equal(t, wantCount, metadata.NumFindings)
@@ -907,7 +931,7 @@ func TestStdinReadFailureFinalizesIncompleteReport(t *testing.T) {
 			require.NoError(t, root.Execute())
 			metadata, findings := decodeScanJSON(t, stdout.Bytes())
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-			assert.Equal(t, 1, exitCode)
+			assert.Equal(t, 2, exitCode)
 			assert.Empty(t, findings)
 			assert.Zero(t, metadata.BytesScanned)
 			assert.Contains(t, logs.String(), "input failed")
@@ -968,9 +992,228 @@ func TestStdinCancellationFinalizesIncompleteReport(t *testing.T) {
 			}
 			metadata, findings := decodeScanJSON(t, stdout.Bytes())
 			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
-			assert.Equal(t, 1, exitCode)
+			assert.Equal(t, 2, exitCode)
 			assert.Empty(t, findings)
 			assert.Zero(t, metadata.BytesScanned)
+		})
+	}
+}
+
+func TestNonScanCommandsCancelBlockedStdin(t *testing.T) {
+	configPath := writeTestConfig(t, "[[rules]]\nid='token'\nregex='TOKEN'\nvalidate='{\"result\":\"valid\"}'\n")
+	for _, args := range [][]string{
+		{"validate", "--rule", "token", "--config", configPath},
+		{"fingerprint"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			input := &blockedStdin{started: make(chan struct{}), release: make(chan struct{})}
+			root, _ := newTestCLI(t)
+			root.runtime.Context = ctx
+			root.SetIn(input)
+			root.SetArgs(args)
+			done := make(chan error, 1)
+			finished := make(chan struct{})
+			defer func() {
+				cancel()
+				close(input.release)
+				<-finished
+			}()
+			go func() {
+				defer close(finished)
+				done <- root.Execute()
+			}()
+			select {
+			case <-input.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("command did not start reading stdin")
+			}
+			cancel()
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("canceling context did not interrupt stdin read")
+			}
+		})
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestDirectoryMultiTargetCancellationStopsRemainingTargets(t *testing.T) {
+	configPath := writeTestConfig(t, "[[rules]]\nid='token'\nregex='SECRET_[AB]'\n")
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dirA, "a.txt"), []byte("SECRET_A\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dirB, "b.txt"), []byte("SECRET_B\n"), 0o600))
+
+	t.Run("before first target", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		root, stdout := newTestCLI(t)
+		root.runtime.Context = ctx
+		var exitCode int
+		root.runtime.exit = func(code int) { exitCode = code }
+		root.SetArgs([]string{"fs", dirA, dirB, "--config", configPath, "--no-banner", "--output=-"})
+		require.NoError(t, root.Execute())
+
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+		assert.Equal(t, "context canceled", metadata.Error)
+		assert.Equal(t, 2, exitCode)
+		assert.Empty(t, findings)
+		assert.Zero(t, metadata.BytesScanned)
+	})
+
+	t.Run("after first target", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		root, stdout := newTestCLI(t)
+		root.runtime.Context = ctx
+		root.runtime.stdout = writerFunc(func(p []byte) (int, error) {
+			n, err := stdout.Write(p)
+			if bytes.Contains(p, []byte("SECRET_A")) {
+				cancel()
+			}
+			return n, err
+		})
+		var exitCode int
+		root.runtime.exit = func(code int) { exitCode = code }
+		root.SetArgs([]string{"fs", dirA, dirB, "--config", configPath, "--no-banner", "--output=-"})
+		require.NoError(t, root.Execute())
+
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+		assert.Equal(t, "context canceled", metadata.Error)
+		assert.Equal(t, 2, exitCode)
+		require.Len(t, findings, 1)
+		assert.Equal(t, "SECRET_A", findings[0].Match.Value)
+		assert.Equal(t, map[string]any{"fs.files_scanned": float64(1)}, metadata.Source.Metadata)
+	})
+}
+
+func TestSIGTERMFinalizesIncompleteReports(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGTERM is not supported on Windows")
+	}
+	t.Parallel()
+	configPath := writeTestConfig(t, "[[rules]]\nid='test-token'\nregex='SECRET_[A-Z0-9]{10}'\n")
+	binary := os.Getenv("BETTERLEAKS_TEST_BINARY")
+	if binary == "" {
+		binary = filepath.Join(t.TempDir(), "betterleaks")
+		build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "..")
+		out, err := build.CombinedOutput()
+		require.NoErrorf(t, err, "build betterleaks binary: %s", out)
+	}
+
+	var env []string
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "BETTERLEAKS_") {
+			env = append(env, entry)
+		}
+	}
+
+	const secret = "SECRET_0123456789"
+	for _, tc := range []struct {
+		name  string
+		file  string
+		jsonl bool
+	}{
+		{name: "json", file: "report.json", jsonl: false},
+		{name: "jsonl", file: "report.jsonl", jsonl: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			reportPath := filepath.Join(dir, tc.file)
+			stderrPath := filepath.Join(dir, "stderr.log")
+			stderrFile, err := os.Create(stderrPath)
+			require.NoError(t, err)
+			defer stderrFile.Close()
+
+			cmd := exec.Command(binary, "stdin", "--config", configPath, "--no-banner", "-s", "-o", reportPath)
+			cmd.Env = env
+			stdin, err := cmd.StdinPipe()
+			require.NoError(t, err)
+			cmd.Stderr = stderrFile
+			require.NoError(t, cmd.Start())
+
+			waitCh := make(chan error, 1)
+			go func() {
+				waitCh <- cmd.Wait()
+			}()
+			waited := false
+			t.Cleanup(func() {
+				_ = stdin.Close()
+				if waited {
+					return
+				}
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				select {
+				case <-waitCh:
+				case <-time.After(5 * time.Second):
+				}
+			})
+
+			// Stream one finding with a blank line (\n\n) so the stream reader
+			// flushes the chunk immediately while stdin stays open mid-scan.
+			_, err = stdin.Write([]byte(secret + "\n\n"))
+			require.NoError(t, err)
+
+			readStderr := func() string {
+				b, _ := os.ReadFile(stderrPath)
+				return string(b)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			var partial []byte
+			for {
+				partial, _ = os.ReadFile(reportPath)
+				if bytes.Contains(partial, []byte(secret)) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("timed out waiting for streamed finding in %s; stderr:\n%s", reportPath, readStderr())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			require.NotContains(t, string(partial), `"scan"`, "report should still be open before SIGTERM")
+
+			require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+
+			var waitErr error
+			select {
+			case waitErr = <-waitCh:
+				waited = true
+			case <-time.After(10 * time.Second):
+				t.Fatalf("process did not exit after SIGTERM; stderr:\n%s", readStderr())
+			}
+
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, waitErr, &exitErr, "stderr:\n%s", readStderr())
+			assert.Equal(t, 2, exitErr.ExitCode(), "expected graceful incomplete exit code 2; stderr:\n%s", readStderr())
+
+			data, err := os.ReadFile(reportPath)
+			require.NoError(t, err)
+			var metadata report.ScanMetadata
+			var findings []report.Finding
+			if tc.jsonl {
+				metadata, findings = decodeScanJSONL(t, data)
+			} else {
+				metadata, findings = decodeScanJSON(t, data)
+			}
+			assert.Equal(t, report.ScanStateIncomplete, metadata.State)
+			assert.Equal(t, "context canceled", metadata.Error)
+			assert.Equal(t, 1, metadata.NumFindings)
+			require.Len(t, findings, 1)
+			assert.Equal(t, secret, findings[0].Match.Value)
 		})
 	}
 }
@@ -1043,4 +1286,71 @@ func TestGitMisnamedArchiveKeepsScanComplete(t *testing.T) {
 		paths = append(paths, f.Location.Path)
 	}
 	require.ElementsMatch(t, []string{"bundle.gz!sample.txt", "other.txt"}, paths)
+}
+
+func TestUTF16AcrossCommands(t *testing.T) {
+	t.Setenv("BETTERLEAKS_CONFIG", "")
+	t.Setenv("BETTERLEAKS_CONFIG_TOML", "[[rules]]\nid = 'token'\nregex = 'TOKEN_[0-9]{6}'")
+	const token = "TOKEN_123456"
+	const text = "# é\r\n$token = \"" + token + "\"\r\n"
+	encode := func(order binary.AppendByteOrder, s string) []byte {
+		var out []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			out = order.AppendUint16(out, u)
+		}
+		return out
+	}
+	files := map[string][]byte{
+		"utf8.ps1":     []byte(text),
+		"le.ps1":       encode(binary.LittleEndian, text),
+		"le-bom.ps1":   encode(binary.LittleEndian, "\ufeff"+text),
+		"be.ps1":       encode(binary.BigEndian, text),
+		"be-bom.ps1":   encode(binary.BigEndian, "\ufeff"+text),
+		"appended.env": append([]byte("# é\r\n"), encode(binary.LittleEndian, "$token = \""+token+"\"\r\n")...),
+	}
+	repo := t.TempDir()
+	gitCmdT(t, repo, "init", "-q")
+	fsArgs := []string{"fs"}
+	for name, data := range files {
+		path := filepath.Join(repo, name)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		fsArgs = append(fsArgs, path)
+	}
+	gitCmdT(t, repo, "add", ".")
+	gitCmdT(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixtures")
+
+	run := func(stdin []byte, args ...string) []report.Finding {
+		root, stdout := newTestCLI(t)
+		root.SetIn(bytes.NewReader(stdin))
+		root.SetArgs(append(args, "--validate=false", "--no-banner", "--exit-code=0", "--output=-"))
+		require.NoError(t, root.Execute())
+		metadata, findings := decodeScanJSON(t, stdout.Bytes())
+		require.Equal(t, report.ScanStateComplete, metadata.State)
+		return findings
+	}
+	want := run(files["utf8.ps1"], "stdin")
+	require.Len(t, want, 1)
+	require.Equal(t, 2, want[0].Location.StartLine)
+	requireSame := func(findings []report.Finding) {
+		t.Helper()
+		for _, f := range findings {
+			require.Equal(t, want[0].Match, f.Match, f.Location.Path)
+			require.Equal(t, want[0].Location.StartLine, f.Location.StartLine, f.Location.Path)
+			require.Equal(t, want[0].Location.StartColumn, f.Location.StartColumn, f.Location.Path)
+		}
+	}
+	for name, data := range files {
+		findings := run(data, "stdin")
+		require.Len(t, findings, 1, name)
+		requireSame(findings)
+	}
+	for _, args := range [][]string{
+		fsArgs,
+		{"git", repo},
+		{"git", repo, "--include=objects", "--exclude=history"},
+	} {
+		findings := run(nil, args...)
+		require.Len(t, findings, len(files), "%v", args)
+		requireSame(findings)
+	}
 }

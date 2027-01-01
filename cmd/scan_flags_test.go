@@ -10,12 +10,14 @@ import (
 
 	"github.com/alecthomas/kong"
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/limits"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestScanFlagsAreCommandLocal(t *testing.T) {
+	t.Parallel()
 	scanOnly := []string{
 		"exit-code",
 		"silent",
@@ -106,9 +108,28 @@ func TestScanFlagsAreCommandLocal(t *testing.T) {
 			require.False(t, nodeHasFlag(node, deprecated), "%s: %s", node.Name, deprecated)
 		}
 	}
+
+	// Verify literal struct-tag defaults and help text stay in sync with constants.
+	var configHelp string
+	for _, flag := range parser.Model.Flags {
+		if flag.Name == "config" {
+			configHelp = flag.Help
+			break
+		}
+	}
+	require.Equal(t, configDescription, configHelp)
+	fsCLI, err := parseCLIForTest(t, "fs", ".")
+	require.NoError(t, err)
+	require.Equal(t, limits.DefaultDecodeDepth, fsCLI.Directory.MaxDecodeDepth)
+	require.Equal(t, exitCodeFindings, fsCLI.Directory.ExitCode)
+	require.Equal(t, defaultAnalyzeWorkers, fsCLI.Directory.ProviderWorkers)
+	redactCLI, err := parseCLIForTest(t, "redact")
+	require.NoError(t, err)
+	require.Equal(t, limits.DefaultDecodeDepth, redactCLI.Redact.MaxDecodeDepth)
 }
 
 func TestRemovedProviderFlagsAreRejected(t *testing.T) {
+	t.Parallel()
 	for _, flag := range []string{
 		"--offline", "--offline=false", "--no-analysis", "--no-analysis=false",
 		"--validation", "--analysis", "--validation-extract-empty", "--no-validation",
@@ -117,6 +138,7 @@ func TestRemovedProviderFlagsAreRejected(t *testing.T) {
 		"--validation-env-vars=GITHUB_BASE_URL",
 	} {
 		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
 			_, err := parseCLIForTest(t, "fs", flag)
 			require.ErrorContains(t, err, "unknown flag")
 		})
@@ -136,6 +158,7 @@ func TestRootHelpKeepsScanFlagsCommandLocal(t *testing.T) {
 	})
 
 	require.Contains(t, output.String(), "Scanning Options:")
+	require.Contains(t, output.String(), "Exit codes: 0 = clean/ok, 1 = findings (or --exit-code), 2 = error/incomplete.")
 	require.Contains(t, output.String(), "-v, --validate")
 	require.Contains(t, output.String(), "-a, --analyze")
 	require.Contains(t, output.String(), "-V, --version")
@@ -528,6 +551,7 @@ func TestGitMergeOptionValidation(t *testing.T) {
 	for _, args := range [][]string{
 		{"git", "--include=merges", "--exclude=merges"},
 		{"git", "--include=merges", "--exclude=history"},
+		{"git", "--include=merge-edits", "--exclude=history"},
 	} {
 		_, err := parseCLIForTest(t, args...)
 		require.Error(t, err, "%v", args)

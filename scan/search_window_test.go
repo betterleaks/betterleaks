@@ -44,6 +44,7 @@ func TestStructuredRuleWindows(t *testing.T) {
 }
 
 func TestStructuredRuleWindowsPreserveFindings(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	require.NoError(t, err)
 	const token = "Zf3D0LXCM3EIMbgJpUNnkRtOfOueHznB"
@@ -52,6 +53,7 @@ func TestStructuredRuleWindowsPreserveFindings(t *testing.T) {
 	}
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
 		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
 			narrowed := mustNew(t, cfg, WithRegexEngine(engine))
 			original := mustNew(t, cfg, WithRegexEngine(engine))
 			clearNarrowing(original)

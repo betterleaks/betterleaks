@@ -1,4 +1,5 @@
-// Package ruletest executes rule test fixtures through the scanner.
+// Package ruletest executes rule test fixtures: detection tests through the
+// scanner, and validation tests against a mock provider.
 package ruletest
 
 import (
@@ -7,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/exprruntime"
+	"github.com/betterleaks/betterleaks/v2/internal/provider"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
 	"github.com/betterleaks/betterleaks/v2/scan"
@@ -21,13 +26,16 @@ import (
 
 // Runner isolates each rule with its required and optional components, so
 // unrelated specificity/overlap cannot hide failures. Global policy still
-// applies. Provider operations are never executed.
+// applies. Validation tests never reach a provider, and analysis and revocation
+// are never executed.
 type Runner struct {
 	cfg       *config.Config
 	engine    regexp.Engine
 	local     *exprruntime.LocalRuntime
 	prefilter exprruntime.Program
+	mu        sync.Mutex
 	scanners  map[scannerKey]*ruleScanner
+	validator *exprruntime.Runtime
 }
 
 type scannerKey struct {
@@ -36,6 +44,7 @@ type scannerKey struct {
 }
 
 type ruleScanner struct {
+	mu          sync.Mutex
 	scanner     *scan.Scanner
 	diagnostics *bytes.Buffer
 }
@@ -48,11 +57,23 @@ type Failure struct {
 
 // New prepares a runner for rules in cfg. cfg must already be validated.
 func New(cfg *config.Config, engine regexp.Engine) (*Runner, error) {
+	validator, err := exprruntime.NewWithRegexEngine(&http.Client{
+		Transport:     mockProvider{},
+		CheckRedirect: nil,
+		Jar:           nil,
+		Timeout:       0,
+	}, engine)
+	if err != nil {
+		return nil, err
+	}
 	r := &Runner{
-		cfg:      cfg,
-		engine:   engine,
-		local:    exprruntime.NewLocal(engine),
-		scanners: make(map[scannerKey]*ruleScanner),
+		cfg:       cfg,
+		engine:    engine,
+		local:     exprruntime.NewLocal(engine),
+		prefilter: nil,
+		mu:        sync.Mutex{},
+		scanners:  make(map[scannerKey]*ruleScanner),
+		validator: validator,
 	}
 	if cfg.PrefilterExpr != "" {
 		prefilter, err := r.local.CompilePrefilter(cfg.PrefilterExpr)
@@ -71,6 +92,12 @@ func (r *Runner) Run(ctx context.Context, rule config.Rule) ([]Failure, error) {
 	for _, test := range rule.Tests {
 		if err := ctx.Err(); err != nil {
 			return failures, err
+		}
+		if test.Validation != nil {
+			if err := r.validate(ctx, rule, *test.Validation); err != nil {
+				failures = append(failures, Failure{Test: test.Name, Err: err})
+			}
+			continue
 		}
 		if _, err := r.scanner(rule, test.Mode == "match"); err != nil {
 			return failures, fmt.Errorf("rule %q: %w", rule.ID, err)
@@ -96,13 +123,15 @@ func (r *Runner) Findings(ctx context.Context, rule config.Rule, test config.Rul
 	if err != nil {
 		return nil, fmt.Errorf("rule %q: %w", rule.ID, err)
 	}
-	s.diagnostics.Reset()
 	if r.prefilter != nil {
 		skip, err := r.local.EvalPrefilter(r.prefilter, test.Attributes)
 		if err != nil || skip {
 			return nil, err
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.diagnostics.Reset()
 	var actual []config.ExpectedFinding
 	_, err = s.scanner.Scan(ctx, source{test}, func(f report.Finding) error {
 		if f.RuleID != rule.ID {
@@ -133,9 +162,92 @@ func (r *Runner) Findings(ctx context.Context, rule config.Rule, test config.Rul
 	return actual, nil
 }
 
+// validate runs rule's ValidateExpr against test's response and compares the
+// result. The secret and components are placeholders: what a response means
+// rarely depends on them.
+func (r *Runner) validate(ctx context.Context, rule config.Rule, test config.ValidationTest) error {
+	program, err := r.validator.CompileValidation(rule.ValidateExpr)
+	if err != nil {
+		return err
+	}
+	components := make(map[string]any, len(rule.Components))
+	for _, component := range rule.Components {
+		components[component.RuleID] = map[string]any{"secret": "test-" + component.RuleID, "captures": map[string]string{}}
+	}
+	call := &mockCall{mu: sync.Mutex{}, response: test.Response, requests: nil}
+	callCtx := context.WithValue(ctx, mockCallKey{}, call)
+	finding := map[string]string{"rule_id": rule.ID, "secret": "test-secret"}
+	value, err := r.validator.EvalValidationWithComponents(callCtx, program, finding, nil, components, nil, exprruntime.EvalOptions{Debug: false})
+	call.mu.Lock()
+	requests := slices.Clone(call.requests)
+	call.mu.Unlock()
+	if len(requests) > 1 {
+		return fmt.Errorf("validation sent %d requests, but a validation test answers only one: %s", len(requests), strings.Join(requests, ", "))
+	}
+	if err != nil {
+		return fmt.Errorf("validation failed: %w", err)
+	}
+	result := provider.ParseResult(value.Value)
+	got := describe(string(result.Status), result.Reason)
+	if len(requests) == 0 {
+		return fmt.Errorf("validation sent no request, so the response was never used; it returned %s", got)
+	}
+	if want := describe(test.Result, test.Reason); got != want {
+		return fmt.Errorf("validation results differ for HTTP %d\n  want: %s\n   got: %s", test.Response.Status, want, got)
+	}
+	return nil
+}
+
+func describe(result, reason string) string {
+	if reason == "" {
+		return result + " with no reason"
+	}
+	return fmt.Sprintf("%s because %q", result, reason)
+}
+
+type mockCallKey struct{}
+
+type mockCall struct {
+	mu       sync.Mutex
+	response config.MockResponse
+	requests []string
+}
+
+// mockProvider answers the first request with the call's response and refuses
+// any other, so no test can reach a real provider.
+type mockProvider struct{}
+
+func (mockProvider) RoundTrip(request *http.Request) (*http.Response, error) {
+	call, ok := request.Context().Value(mockCallKey{}).(*mockCall)
+	if !ok {
+		return nil, errors.New("unexpected request")
+	}
+	call.mu.Lock()
+	call.requests = append(call.requests, request.Method+" "+request.URL.String())
+	count := len(call.requests)
+	response := call.response
+	call.mu.Unlock()
+	if count > 1 {
+		return nil, errors.New("unexpected request")
+	}
+	header := make(http.Header, len(response.Headers))
+	for name, value := range response.Headers {
+		header.Set(name, value)
+	}
+	return &http.Response{
+		StatusCode: response.Status,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(response.Body)),
+		Request:    request,
+	}, nil
+}
+
 func (r *Runner) scanner(rule config.Rule, match bool) (*ruleScanner, error) {
 	key := scannerKey{rule.ID, match}
-	if s := r.scanners[key]; s != nil {
+	r.mu.Lock()
+	s := r.scanners[key]
+	r.mu.Unlock()
+	if s != nil {
 		return s, nil
 	}
 	probe := *r.cfg
@@ -157,9 +269,15 @@ func (r *Runner) scanner(rule config.Rule, match bool) (*ruleScanner, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &ruleScanner{scanner: scanner, diagnostics: diagnostics}
-	r.scanners[key] = s
-	return s, nil
+	created := &ruleScanner{mu: sync.Mutex{}, scanner: scanner, diagnostics: diagnostics}
+	r.mu.Lock()
+	if existing := r.scanners[key]; existing != nil {
+		r.mu.Unlock()
+		return existing, nil
+	}
+	r.scanners[key] = created
+	r.mu.Unlock()
+	return created, nil
 }
 
 func compare(ruleID string, expect, actual []config.ExpectedFinding) error {

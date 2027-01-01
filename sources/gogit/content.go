@@ -8,97 +8,181 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/gitobj"
 	"github.com/betterleaks/betterleaks/v2/sources"
 	"github.com/betterleaks/betterleaks/v2/sources/filesystem"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 )
 
+type lineRun struct {
+	raw  string
+	line int
+}
+
+type byteRange struct{ start, end int }
+
+// loadDest reads a changed/merged destination entry. If it is binary (and
+// non-empty), loadDest streams any archive members to yield and returns handled=true.
+func (w *worker) loadDest(ctx context.Context, to gitobj.ChangeEntry, attrs map[string]string, yield sources.FragmentsFunc) (string, bool, error) {
+	dst, binary, err := w.content(ctx, to, true)
+	if err != nil || !binary {
+		return dst, false, err
+	}
+	if dst == "" {
+		return "", true, nil
+	}
+	return "", true, w.archive(ctx, to.Name, dst, attrs, yield)
+}
+
 func (w *worker) change(ctx context.Context, c *gitobj.Change, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
+	from, to := c.From, c.To
+	if from.Name != "" && sameContent(from.TreeEntry, to.TreeEntry) {
+		return nil
+	}
+	dst, handled, err := w.loadDest(ctx, to, attrs, yield)
+	if err != nil || handled {
+		return err
+	}
 	emit := func(raw string, line int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if cloneAttrs {
-			attrs = maps.Clone(attrs)
-			cloneAttrs = false
+			attrs, cloneAttrs = maps.Clone(attrs), false
 		}
 		return yield(sources.Fragment{Raw: raw, StartLine: line, StartColumnOffset: 0, Attributes: attrs}, nil)
 	}
-	kindChanged := c.From.Name != "" && uint32(c.From.TreeEntry.Mode)&0170000 != uint32(c.To.TreeEntry.Mode)&0170000
-	if c.From.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash && !kindChanged {
-		return nil
-	}
-	cacheable := c.From.Name != "" && !kindChanged && c.From.TreeEntry.Mode != filemode.Submodule && c.To.TreeEntry.Mode != filemode.Submodule
-	key := patchKey{c.From.TreeEntry.Hash, c.To.TreeEntry.Hash}
-	if cacheable {
-		if additions, ok := w.patches.get(key); ok {
-			for _, a := range additions {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				if err := emit(a.raw, a.line); err != nil {
-					return err
-				}
-			}
-			return ctx.Err()
-		}
-	}
-	dst, binary, err := w.content(ctx, c.To, true)
-	if err != nil {
-		return err
-	}
-	if binary {
-		if dst == "" {
-			return nil
-		}
-		return w.archive(ctx, c.To.Name, dst, attrs, yield)
-	}
-	if c.From.Name == "" || kindChanged {
+	if from.Name == "" || !sameKind(from.TreeEntry, to.TreeEntry) {
 		return emit(dst, 1)
 	}
-	src, binary, err := w.content(ctx, c.From, false)
-	if err != nil {
-		return err
-	}
-	if binary {
-		// Nothing in a binary predecessor matches a text line.
-		return emit(dst, 1)
-	}
-	if !cacheable {
-		return w.differ.additions(ctx, src, dst, emit)
-	}
-	var additions []textAddition
-	size := patchOverhead
-	err = w.differ.additions(ctx, src, dst, func(raw string, line int) error {
-		if err := emit(raw, line); err != nil {
+	src, binary, err := w.content(ctx, from, false)
+	if err != nil || binary {
+		if err != nil {
 			return err
 		}
-		if size <= maxCachedPatch {
-			size += len(raw) + 24
-			if size <= maxCachedPatch {
-				additions = append(additions, textAddition{raw, line})
-			} else {
-				additions = nil
-			}
-		}
-		return nil
-	})
-	if err == nil && size <= maxCachedPatch {
-		w.patches.put(key, additions)
+		return emit(dst, 1)
 	}
-	return err
+	return w.differ.additions(ctx, src, dst, emit)
 }
 
-// Each worker reuses its line bookkeeping, but releases unusually large diffs
-// and clears dictionary keys so scratch space never keeps old blobs alive.
+func (w *worker) mergeEdit(ctx context.Context, to gitobj.ChangeEntry, from []gitobj.ChangeEntry, attrs map[string]string, cloneAttrs bool, yield sources.FragmentsFunc) error {
+	for _, parent := range from {
+		if parent.Name != "" && sameContent(parent.TreeEntry, to.TreeEntry) {
+			return nil
+		}
+	}
+	dst, handled, err := w.loadDest(ctx, to, attrs, yield)
+	if err != nil || handled {
+		return err
+	}
+	var edits []lineRun
+	hasTextParent := false
+	for _, parent := range from {
+		if parent.Name == "" || !sameKind(parent.TreeEntry, to.TreeEntry) {
+			continue
+		}
+		src, parentBinary, err := w.content(ctx, parent, false)
+		if err != nil {
+			return err
+		}
+		if parentBinary {
+			continue
+		}
+		var added []lineRun
+		if err := w.differ.additions(ctx, src, dst, func(raw string, line int) error {
+			added = append(added, lineRun{raw: raw, line: line})
+			return nil
+		}); err != nil {
+			return err
+		}
+		if hasTextParent {
+			edits = commonAdditions(edits, added)
+		} else {
+			edits, hasTextParent = added, true
+		}
+		if len(edits) == 0 {
+			return nil
+		}
+	}
+	if !hasTextParent {
+		edits = []lineRun{{raw: dst, line: 1}}
+	}
+	if cloneAttrs {
+		attrs = maps.Clone(attrs)
+	}
+	for _, e := range edits {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := yield(sources.Fragment{Raw: e.raw, StartLine: e.line, StartColumnOffset: 0, Attributes: attrs}, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func commonAdditions(a, b []lineRun) []lineRun {
+	var common []lineRun
+	var x, y lineRun
+	var xSliced, ySliced bool
+	for {
+		if x.raw == "" {
+			if len(a) == 0 {
+				return common
+			}
+			x, a, xSliced = a[0], a[1:], false
+			continue
+		}
+		if y.raw == "" {
+			if len(b) == 0 {
+				return common
+			}
+			y, b, ySliced = b[0], b[1:], false
+			continue
+		}
+		if x.line != y.line {
+			if x.line < y.line {
+				x, xSliced = x.from(y.line), true
+			} else {
+				y, ySliced = y.from(x.line), true
+			}
+			continue
+		}
+		n, raw := min(len(x.raw), len(y.raw)), ""
+		switch {
+		case n == len(x.raw) && !xSliced:
+			raw = x.raw
+		case n == len(y.raw) && !ySliced:
+			raw = y.raw
+		default:
+			raw = strings.Clone(x.raw[:n])
+		}
+		next := x.line + strings.Count(raw, "\n")
+		common = append(common, lineRun{raw: raw, line: x.line})
+		x, xSliced = lineRun{raw: x.raw[n:], line: next}, true
+		y, ySliced = lineRun{raw: y.raw[n:], line: next}, true
+	}
+}
+
+func (a lineRun) from(line int) lineRun {
+	for a.line < line && a.raw != "" {
+		a = lineRun{raw: a.raw[lineEnd(a.raw, 0):], line: a.line + 1}
+	}
+	return a
+}
+
+func sameContent(a, b gitobj.TreeEntry) bool { return a.Hash == b.Hash && sameKind(a, b) }
+func sameKind(a, b gitobj.TreeEntry) bool    { return uint32(a.Mode)&0170000 == uint32(b.Mode)&0170000 }
+
 type lineDiffer struct {
 	lines        lineTable
-	old, current []rune
+	old, current []int32
 	positions    []int
-	starts       []int // destination line offsets
+	starts       []int
 	inOld, inNew []int32
 	classes      []byte
+	ranges       []byteRange
 	search       editSearch
 }
 
@@ -109,62 +193,45 @@ func resize[T any](s []T, n int) []T {
 	return s[:n]
 }
 
-// Like Git's xdiff, trim the lines both versions share at either end, then
-// leave lines that cannot be matches out of the quadratic edit search and map
-// matching destination lines back to their original positions. Most changes
-// touch a few lines of a large file, and generated files can replace tens of
-// thousands of lines; diffing unmatched lines wastes almost all CPU time.
-// As with Git's own preprocessing, ambiguous edit boundaries can differ from
-// an unpruned diff. We preserve exact destination contents and line numbers.
 func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(string, int) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Preprocessing runs before the edit search's timeout. Poll cancellation
-	// in batches, including pruning where each line can inspect 200 neighbors.
 	const checkEvery = 256
-	// Each end must stop at a line boundary: appending bytes to an unterminated
-	// final line replaces that line instead of introducing a new one.
 	whole := dst
 	prefix := commonLinePrefix(src, dst)
-	base := strings.Count(dst[:prefix], "\n")
 	src, dst = src[prefix:], dst[prefix:]
 	suffix := commonLineSuffix(src, dst)
 	src, dst = src[:len(src)-suffix], dst[:len(dst)-suffix]
-	add := func(raw string, line int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// Clone parts so a small queued addition cannot keep a large blob alive.
-		if len(raw) < len(whole) {
-			raw = strings.Clone(raw)
-		}
-		return emit(raw, base+line)
-	}
 	if dst == "" {
 		return nil
 	}
-	if src == "" {
-		return add(dst, 1)
+	emitWholeMiddle := func() error {
+		if prefix == 0 && suffix == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return emit(whole, 1)
+		}
+		one := [1]byteRange{{start: prefix, end: prefix + len(dst)}}
+		return emitPartialRanges(ctx, whole, one[:], emit)
 	}
-	// Bound the bookkeeping allocated for a diff independently of its input
-	// byte limit. Larger changes are scanned whole, which can only add findings.
+	if src == "" {
+		return emitWholeMiddle()
+	}
 	oldBreaks, newBreaks := strings.Count(src, "\n"), strings.Count(dst, "\n")
 	if oldBreaks+newBreaks+2 > maxDiffLines {
-		return add(dst, 1)
+		return emitWholeMiddle()
 	}
-	// Tokenize parent lines once; destination-only lines need neither IDs nor
-	// strings in the dictionary.
-	lineCount := func(text string, n int) int {
-		if len(text) > 0 && text[len(text)-1] != '\n' {
-			n++
-		}
-		return n
+	oldCount, newCount := oldBreaks, newBreaks
+	if src[len(src)-1] != '\n' {
+		oldCount++
 	}
-	oldCount, newCount := lineCount(src, oldBreaks), lineCount(dst, newBreaks)
+	if dst[len(dst)-1] != '\n' {
+		newCount++
+	}
 	if oldCount == 1 && newCount == 1 {
-		// Identical lines were removed by the prefix/suffix trim.
-		return add(dst, 1)
+		return emitWholeMiddle()
 	}
 	lines := &d.lines
 	lines.reset(oldCount)
@@ -184,145 +251,513 @@ func (d *lineDiffer) additions(ctx context.Context, src, dst string, emit func(s
 	d.old = resize(d.old, oldCount)
 	a := d.old[:0]
 	for offset := 0; offset < len(src); {
-		if len(a)%checkEvery == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if len(a)%checkEvery == 0 && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		end := strings.IndexByte(src[offset:], '\n')
-		if end < 0 {
-			end = len(src)
-		} else {
-			end += offset + 1
-		}
-		line := src[offset:end]
-		id := lines.insert(line)
+		end := lineEnd(src, offset)
+		id := lines.insert(src[offset:end])
 		oldClasses[len(a)] = lines.blank[id]
-		a = append(a, id)
-		offset = end
+		a, offset = append(a, id), end
 	}
-	// Count every line in both versions. Destination-only lines get ID 0.
-	d.inOld, d.inNew = resize(d.inOld, lines.count+1), resize(d.inNew, lines.count+1)
+	maxID := lines.count
+	d.inOld, d.inNew = resize(d.inOld, maxID+1), resize(d.inNew, maxID+1)
 	inOld, inNew := d.inOld, d.inNew
 	clear(inOld)
 	clear(inNew)
 	for _, id := range a {
 		inOld[id]++
 	}
-	d.current = resize(d.current, newCount)
-	d.starts = resize(d.starts, newCount)
+	d.current, d.starts = resize(d.current, newCount), resize(d.starts, newCount)
 	b, starts := d.current, d.starts
 	for offset, pos := 0, 0; offset < len(dst); pos++ {
-		if pos%checkEvery == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if pos%checkEvery == 0 && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		end := strings.IndexByte(dst[offset:], '\n')
-		if end < 0 {
-			end = len(dst)
-		} else {
-			end += offset + 1
-		}
-		starts[pos] = offset
+		end := lineEnd(dst, offset)
 		id := lines.find(dst[offset:end])
-		b[pos] = id
+		starts[pos], b[pos], newClasses[pos] = offset, id, lines.blank[id]
 		inNew[id]++
-		newClasses[pos] = lines.blank[id]
 		offset = end
 	}
 	classifyLines(oldClasses, a, inNew)
 	classifyLines(newClasses, b, inOld)
-	old := a[:0]
-	for i, id := range a {
-		if i%checkEvery == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
+	prune := func(ids []int32, classes []byte, keepPos *[]int) ([]int32, error) {
+		out := ids[:0]
+		for i, id := range ids {
+			if i%checkEvery == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if searchable(classes, i) {
+				out = append(out, id)
+				if keepPos != nil {
+					*keepPos = append(*keepPos, i)
+				}
 			}
 		}
-		if searchable(oldClasses, i) {
-			old = append(old, id)
-		}
+		return out, nil
 	}
-	current := b[:0]
+	old, err := prune(a, oldClasses, nil)
+	if err != nil {
+		return err
+	}
 	d.positions = resize(d.positions, newCount)
 	positions := d.positions[:0]
-	for pos, id := range b {
-		if pos%checkEvery == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		if searchable(newClasses, pos) {
-			current = append(current, id)
-			positions = append(positions, pos)
-		}
+	current, err := prune(b, newClasses, &positions)
+	if err != nil {
+		return err
 	}
-	// Release line dictionary now that tokenization/pruning finished so
-	// references to src lines are cleared before edit search or blocking yield.
 	lines.release()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	var edits []edit
+	var matched []bool
 	var complete bool
 	if len(current) > 0 {
-		edits, complete = d.search.diff(ctx, old, current, diffTimeout)
+		matched, complete = d.search.diff(ctx, old, current, maxID, diffTimeout)
 	}
-	// Drop large scratch arrays before calling potentially blocking yield().
-	// Local slices starts and positions remain valid for the emission loop.
-	dropLarge()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !complete {
-		return add(dst, 1)
+		dropLarge()
+		return emitWholeMiddle()
 	}
-	// Emit gaps between matched destination lines directly. Pruned lines in
-	// those gaps belong to the same addition as explicit insertions.
-	at, next := 0, 0
-	for _, e := range edits {
-		switch e.op {
-		case editEqual:
-			for _, pos := range positions[at : at+e.n] {
-				if next < pos {
-					if err := add(dst[starts[next]:starts[pos]], next+1); err != nil {
-						return err
-					}
-				}
-				next = pos + 1
+	ranges, next := d.ranges[:0], 0
+	for i, ok := range matched {
+		if ok {
+			if pos := positions[i]; next < pos {
+				ranges = append(ranges, byteRange{start: prefix + starts[next], end: prefix + starts[pos]})
 			}
-			at += e.n
-		case editInsert:
-			at += e.n
+			next = positions[i] + 1
 		}
 	}
 	if next < newCount {
-		return add(dst[starts[next]:], next+1)
+		ranges = append(ranges, byteRange{start: prefix + starts[next], end: prefix + len(dst)})
+	}
+	d.ranges = ranges[:0]
+	// Drop oversized diff scratch buffers before emitting so a slow consumer
+	// does not retain multi-MB diff arrays while blocked in yield.
+	dropLarge()
+	return emitPartialRanges(ctx, whole, ranges, emit)
+}
+
+func lineEnd(s string, pos int) int {
+	if nl := strings.IndexByte(s[pos:], '\n'); nl >= 0 {
+		return pos + nl + 1
+	}
+	return len(s)
+}
+
+// pemExpandWindow bounds backward/forward context scanning around a partial
+// diff hunk so rotated PEM private keys with unchanged BEGIN/END lines remain
+// detectable without unbounded scans on huge files.
+const (
+	pemExpandWindow    = 16 << 10
+	pemMaxMarkerLength = 140 // "-----BEGIN" (10) + max label/tail (125) + "-----" (5)
+)
+
+type pemMarker uint8
+
+const (
+	pemNone pemMarker = iota
+	pemBeginPrivateKey
+	pemBeginOther
+	pemEndKey
+	pemEndOther
+)
+
+type pemMarkerInfo struct {
+	kind     pemMarker
+	label    string
+	pos, end int
+}
+
+// emitPartialRanges expands partial-diff hunks that land inside or touch an
+// incomplete PEM private-key block, merges overlapping ranges, and emits each
+// range with its exact 1-based line number in whole. Both backward context and
+// forward lookahead advance monotonically so every byte of whole is scanned at
+// most a constant number of times even on dash-heavy files with many hunks.
+func emitPartialRanges(ctx context.Context, whole string, ranges []byteRange, emit func(string, int) error) error {
+	var (
+		prevPos        int
+		prev           pemMarkerInfo
+		fwdFrom, fwdTo = -1, 0
+		fwd            pemMarkerInfo
+		merged         = ranges[:0]
+	)
+	advancePrev := func(limit int) error {
+		for prevPos < limit {
+			m, err := nextPEMMarker(ctx, whole, prevPos, limit)
+			if err != nil {
+				return err
+			}
+			if m.kind == pemNone {
+				prevPos = limit
+				return nil
+			}
+			prev, prevPos = m, m.end
+		}
+		return nil
+	}
+	findForward := func(from int) (pemMarkerInfo, error) {
+		winEnd := min(len(whole), from+pemExpandWindow)
+		if fwdFrom >= 0 && from >= fwdFrom {
+			if fwd.kind != pemNone && from <= fwd.pos {
+				if fwd.end <= winEnd {
+					return fwd, nil
+				}
+				return pemMarkerInfo{}, nil //nolint:exhaustruct // Zero sentinel means no marker in window.
+			}
+			if fwd.kind == pemNone {
+				if winEnd <= fwdTo {
+					return pemMarkerInfo{}, nil //nolint:exhaustruct // Already scanned past winEnd.
+				}
+				if fwdTo > from {
+					// Back up by pemMaxMarkerLength so a marker straddling the
+					// prior window boundary is never split and missed.
+					m, err := nextPEMMarker(ctx, whole, max(from, fwdTo-pemMaxMarkerLength), winEnd)
+					if err != nil {
+						return pemMarkerInfo{}, err
+					}
+					fwdTo, fwd = winEnd, m
+					return m, nil
+				}
+			}
+		}
+		m, err := nextPEMMarker(ctx, whole, from, winEnd)
+		if err != nil {
+			return pemMarkerInfo{}, err
+		}
+		fwdFrom, fwdTo, fwd = from, winEnd, m
+		return m, nil
+	}
+
+	for i, r := range ranges {
+		if i&63 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if len(merged) > 0 && r.end <= merged[len(merged)-1].end {
+			continue
+		}
+		winStart := max(0, r.start-pemExpandWindow)
+		if prevPos < winStart {
+			prevPos = winStart
+			prev = pemMarkerInfo{} //nolint:exhaustruct // Reset stale marker outside window.
+		}
+		if err := advancePrev(r.start); err != nil {
+			return err
+		}
+		before := prev
+		if before.pos < winStart {
+			before = pemMarkerInfo{} //nolint:exhaustruct // Marker is older than pemExpandWindow.
+		}
+		var first, last pemMarkerInfo
+		for prevPos < r.end {
+			m, err := nextPEMMarker(ctx, whole, prevPos, r.end)
+			if err != nil {
+				return err
+			}
+			if m.kind == pemNone {
+				prevPos = r.end
+				break
+			}
+			if first.kind == pemNone {
+				first = m
+			}
+			last, prev, prevPos = m, m, m.end
+		}
+		lo, hi := r.start, r.end
+		if first.kind == pemNone {
+			if before.kind == pemBeginPrivateKey {
+				next, err := findForward(r.end)
+				if err != nil {
+					return err
+				}
+				if next.kind == pemEndKey && isMatchingPEMBlock(whole, before, next) {
+					lo, hi = strings.LastIndexByte(whole[:before.pos], '\n')+1, lineEnd(whole, next.end)
+				}
+			}
+		} else {
+			if first.kind == pemEndKey && before.kind == pemBeginPrivateKey && isMatchingPEMBlock(whole, before, first) {
+				lo = strings.LastIndexByte(whole[:before.pos], '\n') + 1
+			}
+			if last.kind == pemBeginPrivateKey {
+				next, err := findForward(r.end)
+				if err != nil {
+					return err
+				}
+				if next.kind == pemEndKey && isMatchingPEMBlock(whole, last, next) {
+					hi = lineEnd(whole, next.end)
+				}
+			}
+		}
+		for len(merged) > 0 && lo <= merged[len(merged)-1].end {
+			lo, hi = min(lo, merged[len(merged)-1].start), max(hi, merged[len(merged)-1].end)
+			merged = merged[:len(merged)-1]
+		}
+		merged = append(merged, byteRange{start: lo, end: hi})
+	}
+	lineNum, pos := 1, 0
+	for _, r := range merged {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lineNum += strings.Count(whole[pos:r.start], "\n")
+		pos = r.start
+		raw := whole[r.start:r.end]
+		if len(raw) < len(whole) {
+			raw = strings.Clone(raw) // Avoid retaining a large blob for a small hunk.
+		}
+		if err := emit(raw, lineNum); err != nil {
+			return err
+		}
 	}
 	return ctx.Err()
 }
 
-// lineTable assigns dense IDs to distinct parent lines in first-seen order.
-// Each slot packs the upper half of a line's hash with its ID, so probes touch
-// eight bytes and compare text only for a likely match. Lines are kept by ID,
-// which destination lookups visit in nearly parent order. Slots are reused
-// across diffs, and release clears the used ones and the lines so scratch
-// space never keeps an old blob alive.
+func nextPEMMarker(ctx context.Context, whole string, pos, limit int) (pemMarkerInfo, error) {
+	for dashes := 0; pos < limit; dashes++ {
+		if dashes&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return pemMarkerInfo{}, err
+			}
+		}
+		idx := strings.Index(whole[pos:limit], "-----")
+		if idx < 0 {
+			return pemMarkerInfo{}, nil //nolint:exhaustruct // Zero sentinel means no marker.
+		}
+		for pos += idx; pos+5 < limit && whole[pos+5] == '-'; pos++ {
+		}
+		if m := parsePEMMarker(whole, pos, limit); m.kind != pemNone {
+			return m, nil
+		}
+		pos += 5
+	}
+	return pemMarkerInfo{}, nil //nolint:exhaustruct // Zero sentinel means no marker.
+}
+
+func parsePEMMarker(s string, pos, limit int) pemMarkerInfo {
+	if pos+13 > limit {
+		return pemMarkerInfo{} //nolint:exhaustruct // Too short for any PEM marker.
+	}
+	isBegin, labelStart := strings.EqualFold(s[pos+5:pos+10], "BEGIN"), pos+10
+	if !isBegin {
+		if !strings.EqualFold(s[pos+5:pos+8], "END") {
+			return pemMarkerInfo{} //nolint:exhaustruct // Not a BEGIN/END marker.
+		}
+		labelStart = pos + 8
+	}
+	tail := s[labelStart:min(limit, labelStart+125)]
+	if nl := strings.IndexAny(tail, "\r\n"); nl >= 0 {
+		tail = tail[:nl]
+	}
+	label, _, ok := strings.Cut(tail, "-----")
+	if !ok {
+		return pemMarkerInfo{} //nolint:exhaustruct // No closing dashes on line.
+	}
+	end, priv := labelStart+len(label)+5, isPrivateKeyLabel(label)
+	var kind pemMarker
+	switch {
+	case isBegin && priv:
+		kind = pemBeginPrivateKey
+	case isBegin:
+		kind = pemBeginOther
+	case priv:
+		kind = pemEndKey
+	default:
+		kind = pemEndOther
+	}
+	return pemMarkerInfo{kind: kind, label: strings.TrimSpace(label), pos: pos, end: end}
+}
+
+func isMatchingPEMBlock(whole string, begin, end pemMarkerInfo) bool {
+	if !strings.EqualFold(begin.label, end.label) {
+		return false
+	}
+	return looksLikePEMBody(whole[begin.end:end.pos])
+}
+
+// looksLikePEMBody distinguishes real PEM/PGP key bodies (across raw files,
+// YAML/Markdown/heredocs, quoted/concatenated literals, comments, margins, and
+// single-line escaped strings) from ordinary source code sitting between
+// separate BEGIN/END string constants.
+func looksLikePEMBody(body string) bool {
+	if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+		body = body[nl+1:]
+	}
+	if nl := strings.LastIndexByte(body, '\n'); nl >= 0 {
+		// Drop the prefix on the END line itself (e.g. `> `, `key += "`, `|`).
+		body = body[:nl+1]
+	}
+	strongB64, cleanLines, otherLines := 0, 0, 0
+	hasB64Special := false
+	inHeader := true
+	for len(body) > 0 {
+		line := body
+		if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+			line, body = body[:nl], body[nl+1:]
+		} else {
+			body = ""
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			inHeader = false
+			continue
+		}
+		if inHeader && isPEMArmorHeader(line) {
+			continue
+		}
+		inHeader = false
+		strong, b64Special, clean := classifyPEMLine(line)
+		switch {
+		case strong:
+			strongB64++
+			hasB64Special = hasB64Special || b64Special
+		case clean:
+			cleanLines++
+		default:
+			otherLines++
+			if otherLines > 2 {
+				return false
+			}
+		}
+	}
+	if strongB64 > 0 {
+		return (hasB64Special || strongB64 >= 2) && otherLines*4 <= strongB64+cleanLines
+	}
+	return otherLines == 0 && cleanLines > 0
+}
+
+// classifyPEMLine inspects one trimmed body line without hardcoding language
+// wrapper syntax. A line is "strong" when a contiguous >=32-byte base64 run
+// makes up at least half its non-whitespace bytes (handling Markdown quotes,
+// YAML lists, Python b"...", PHP ".", key += "...", Scala |, and comments);
+// "clean" covers short trailing base64 lines and synthetic test fixtures with
+// a single payload token and no code punctuation.
+func classifyPEMLine(line string) (bool, bool, bool) {
+	nonSpace := 0
+	curB64, maxB64, longB64 := 0, 0, 0
+	curSpecial, maxSpecial := false, false
+	curTok, maxTok := 0, 0
+	tokens := 0
+	hasCodePunct := false
+	flushB64 := func() {
+		if curB64 >= 24 {
+			longB64 += curB64
+		}
+		curB64, curSpecial = 0, false
+	}
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == ' ' || c == '\t' || c == '\r' {
+			flushB64()
+			curTok = 0
+			continue
+		}
+		nonSpace++
+		// Break base64 runs across literal \n / \r escapes in quoted/single-line PEMs.
+		if c == '\\' && i+1 < len(line) && (line[i+1] == 'n' || line[i+1] == 'r') {
+			nonSpace++
+			flushB64()
+			curTok = 0
+			i++
+			continue
+		}
+		isB64 := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '='
+		if isB64 {
+			curB64++
+			if (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
+				curSpecial = true
+			}
+			if curB64 > maxB64 {
+				maxB64, maxSpecial = curB64, curSpecial
+			}
+		} else {
+			flushB64()
+		}
+		if isB64 || c == '_' || c == '-' {
+			if curTok == 0 {
+				tokens++
+			}
+			curTok++
+			maxTok = max(maxTok, curTok)
+		} else {
+			curTok = 0
+			if c == '{' || c == '}' || c == '(' || c == ')' || c == '[' || c == ']' {
+				hasCodePunct = true
+			}
+		}
+	}
+	flushB64()
+	if nonSpace == 0 {
+		return false, false, true
+	}
+	if maxB64 >= 32 && longB64*2 >= nonSpace {
+		return true, maxSpecial, false
+	}
+	if !hasCodePunct && maxB64 >= 16 && maxSpecial {
+		return false, false, true
+	}
+	return false, false, !hasCodePunct && tokens == 1 && maxTok >= 6 && maxTok*2 >= nonSpace
+}
+
+func isPEMArmorHeader(s string) bool {
+	// Skip leading quote/comment/margin characters before checking "Header: ...".
+	for len(s) > 0 && (s[0] == '"' || s[0] == '\'' || s[0] == '>' || s[0] == '|' || s[0] == '#' || s[0] == ';' || s[0] == '-' || s[0] == '/' || s[0] == '*' || s[0] == ' ' || s[0] == '\t') {
+		s = s[1:]
+	}
+	name, _, ok := strings.Cut(s, ":")
+	if !ok || len(name) == 0 || len(name) > 32 {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPrivateKeyLabel(label string) bool {
+	var prefix string
+	switch {
+	case len(label) >= 17 && strings.EqualFold(label[len(label)-17:], "PRIVATE KEY BLOCK"):
+		prefix = label[:len(label)-17]
+	case len(label) >= 11 && strings.EqualFold(label[len(label)-11:], "PRIVATE KEY"):
+		prefix = label[:len(label)-11]
+	default:
+		return false
+	}
+	if len(prefix) > 100 {
+		return false
+	}
+	for i := range len(prefix) {
+		c := prefix[i]
+		if c != ' ' && c != '_' && c != '-' && (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// lineTable assigns dense IDs to parent lines in first-seen order. Each slot
+// packs a 32-bit hash tag with its ID, and release clears used slots and line
+// references so scratch space never pins an old blob between diffs.
 type lineTable struct {
-	slots []uint64 // hash tag | ID; zero is free because IDs start at one
-	lines []string // by ID
-	blank []byte   // blankFlag by ID
-	used  []int32  // slot index by ID
-	mask  int
-	count int
+	slots       []uint64
+	lines       []string
+	blank       []byte
+	used        []int32
+	mask, count int
 }
 
 const lineTagMask = uint64(0xffffffff) << 32
 
 var lineSeed = maphash.MakeSeed()
 
-// reset prepares for at most n distinct lines at a load factor of one half.
 func (t *lineTable) reset(n int) {
 	size := 16
 	for size < 2*n {
@@ -331,12 +766,8 @@ func (t *lineTable) reset(n int) {
 	if len(t.slots) < size {
 		t.slots = make([]uint64, size)
 	}
-	t.mask = len(t.slots) - 1
-	t.count = 0
-	// Reserve space for every parent line. ID zero is the permanent sentinel.
-	t.lines = resize(t.lines, n+1)[:1]
-	t.blank = resize(t.blank, n+1)[:1]
-	t.used = resize(t.used, n+1)[:1]
+	t.mask, t.count = len(t.slots)-1, 0
+	t.lines, t.blank, t.used = resize(t.lines, n+1)[:1], resize(t.blank, n+1)[:1], resize(t.used, n+1)[:1]
 }
 
 func (t *lineTable) release() {
@@ -345,8 +776,7 @@ func (t *lineTable) release() {
 	}
 	t.count = 0
 	if len(t.slots) > 1<<16 {
-		// Retain only tables of moderate size between diffs.
-		*t = lineTable{} //nolint:exhaustruct // Drop every buffer.
+		*t = lineTable{} //nolint:exhaustruct // Drop oversized buffers between diffs.
 		return
 	}
 	for _, i := range t.used[1:] {
@@ -356,46 +786,38 @@ func (t *lineTable) release() {
 	t.lines, t.blank, t.used = t.lines[:0], t.blank[:0], t.used[:0]
 }
 
-// insert returns line's ID, assigning the next one to a new line.
-func (t *lineTable) insert(line string) rune {
+func (t *lineTable) insert(line string) int32 {
 	h := maphash.String(lineSeed, line)
 	tag := h & lineTagMask
 	for i := int(h) & t.mask; ; i = (i + 1) & t.mask {
-		s := t.slots[i]
-		if s == 0 {
+		if s := t.slots[i]; s == 0 {
 			t.count++
 			t.slots[i] = tag | uint64(t.count)
-			t.lines = append(t.lines, line)
-			t.blank = append(t.blank, blankFlag(line))
-			t.used = append(t.used, int32(i))
-			return rune(t.count)
-		}
-		if s&lineTagMask == tag && t.lines[uint32(s)] == line {
-			return rune(uint32(s))
+			t.lines, t.blank, t.used = append(t.lines, line), append(t.blank, blankFlag(line)), append(t.used, int32(i))
+			return int32(t.count)
+		} else if s&lineTagMask == tag && t.lines[uint32(s)] == line {
+			return int32(uint32(s))
 		}
 	}
 }
 
-// find returns line's ID, or zero for a line the parent does not contain.
-func (t *lineTable) find(line string) rune {
+func (t *lineTable) find(line string) int32 {
 	if len(t.slots) == 0 {
 		return 0
 	}
 	h := maphash.String(lineSeed, line)
 	tag := h & lineTagMask
 	for i := int(h) & t.mask; ; i = (i + 1) & t.mask {
-		s := t.slots[i]
-		if s == 0 {
+		if s := t.slots[i]; s == 0 {
 			return 0
-		}
-		if s&lineTagMask == tag && t.lines[uint32(s)] == line {
-			return rune(uint32(s))
+		} else if s&lineTagMask == tag && t.lines[uint32(s)] == line {
+			return int32(uint32(s))
 		}
 	}
 }
 
-// commonLinePrefix returns the length of the longest common prefix of a and b
-// that ends at a line boundary.
+// commonLinePrefix stops at a line boundary so appending to an unterminated
+// final line replaces that line instead of emitting only the appended tail.
 func commonLinePrefix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
 	for i+4096 <= n && a[i:i+4096] == b[i:i+4096] {
@@ -410,8 +832,6 @@ func commonLinePrefix(a, b string) int {
 	return strings.LastIndexByte(a[:i], '\n') + 1
 }
 
-// commonLineSuffix returns the length of the longest common suffix of a and b
-// that starts a line in both.
 func commonLineSuffix(a, b string) int {
 	n, i := min(len(a), len(b)), 0
 	for i+4096 <= n && a[len(a)-i-4096:len(a)-i] == b[len(b)-i-4096:len(b)-i] {
@@ -426,26 +846,20 @@ func commonLineSuffix(a, b string) int {
 	if (i == len(a) || a[len(a)-1-i] == '\n') && (i == len(b) || b[len(b)-1-i] == '\n') {
 		return i
 	}
-	// Otherwise start after the first newline the suffix shares.
 	if k := strings.IndexByte(a[len(a)-i:], '\n'); k >= 0 {
 		return i - k - 1
 	}
 	return 0
 }
 
-// Line classes, as in Git's xdl_cleanup_records: a line absent from the other
-// version, one that occurs there, and one that occurs there too often to be a
-// meaningful match, such as a blank line or a closing brace.
 const (
 	lineAbsent = iota
 	lineMatched
 	lineCommon
 )
 
-// blankFlag marks whitespace-only lines for classifyLines. Most lines have a
-// visible byte after their indentation; only non-ASCII input needs TrimSpace.
 func blankFlag(line string) byte {
-	for i := 0; i < len(line); i++ {
+	for i := range len(line) {
 		switch line[i] {
 		case ' ', '\t', '\n', '\v', '\f', '\r':
 			continue
@@ -453,24 +867,17 @@ func blankFlag(line string) byte {
 		if line[i] < utf8.RuneSelf {
 			return 0
 		}
-		return blankFlagUnicode(line)
+		if strings.TrimSpace(line) == "" {
+			return 1
+		}
+		return 0
 	}
 	return 1
 }
 
-func blankFlagUnicode(line string) byte {
-	if strings.TrimSpace(line) == "" {
-		return 1
-	}
-	return 0
-}
-
-// classifyLines replaces each line's blankFlag with its class, from its count
-// in the other version and Git's threshold of about the square root of the
-// line count. Git counts whole files; only the changed middle is tokenized
-// here, so lines that are common in any file, the blank ones, always count as
-// common when the other version has them.
-func classifyLines(classes []byte, lines []rune, other []int32) {
+// classifyLines marks lines absent from the other version, matched, or too
+// common (Git's sqrt(N) threshold, plus blank lines) to anchor edits safely.
+func classifyLines(classes []byte, lines, other []int32) {
 	limit := 1
 	for n := len(lines); n > 0; n >>= 2 {
 		limit <<= 1
@@ -488,38 +895,50 @@ func classifyLines(classes []byte, lines []rune, other []int32) {
 	}
 }
 
-// searchable reports whether line i takes part in the edit search. Like Git's
-// xdl_clean_mmatch, a common line is left out when it sits among lines absent
-// from the other version: matching it would cut a block of new lines, such as
-// a private key with a blank line, into pieces that no longer match a rule.
+// searchable matches Git's xdl_clean_mmatch: omit a common/blank line surrounded
+// by unmatched lines so it cannot split a new multiline block (such as a PEM key).
 func searchable(classes []byte, i int) bool {
 	if classes[i] != lineCommon {
 		return classes[i] == lineMatched
 	}
-	before, commonBefore := 0, 1
-	for j := i - 1; j >= max(i-100, 0) && classes[j] != lineMatched; j-- {
-		if classes[j] == lineAbsent {
-			before++
-		} else {
-			commonBefore++
+	absent, common := 0, 2
+	for _, dir := range [2][2]int{{-1, max(i-100, 0) - 1}, {1, min(i+100, len(classes)-1) + 1}} {
+		sideAbsent := 0
+		for j := i + dir[0]; j != dir[1] && classes[j] != lineMatched; j += dir[0] {
+			if classes[j] == lineAbsent {
+				sideAbsent++
+			} else {
+				common++
+			}
 		}
-	}
-	if before == 0 {
-		return true
-	}
-	after, commonAfter := 0, 1
-	for j := i + 1; j <= min(i+100, len(classes)-1) && classes[j] != lineMatched; j++ {
-		if classes[j] == lineAbsent {
-			after++
-		} else {
-			commonAfter++
+		if sideAbsent == 0 {
+			return true
 		}
+		absent += sideAbsent
 	}
-	if after == 0 {
-		return true
+	return common*4 >= common+absent
+}
+
+// decodeText classifies raw blob content as text or binary and decodes UTF-16
+// text so that it diffs by line.
+func decodeText(ctx context.Context, raw string) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
 	}
-	common := commonBefore + commonAfter
-	return common*4 >= common+before+after
+	if isBinary(raw) {
+		return raw, true, nil
+	}
+	return codec.DecodeUTF16(raw), false, nil
+}
+
+// isBinary is Git's binary check, except that NULs don't count if nearly all of
+// them pad UTF-16 text. A few can remain in such a file: a stray NUL, or
+// characters like U+4E00 that come before the first ASCII. The shortest text
+// that is recognized has eight, so one can always remain.
+func isBinary(raw string) bool {
+	raw = raw[:min(len(raw), binarySniffBytes)]
+	nuls := strings.Count(raw, "\x00")
+	return nuls > 0 && strings.Count(codec.DecodeUTF16(raw), "\x00")*8 > nuls
 }
 
 func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool) (string, bool, error) {
@@ -535,10 +954,8 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool)
 	}
 	checkArchive := isDest && w.source.MaxArchiveDepth > 0
 	skip := binarySkipPolicy{
-		path:         e.Name,
-		maxBlobBytes: maxBlob,
-		checkArchive: checkArchive,
-		enabled:      !checkArchive || w.source.BuiltinArchiveFormats,
+		path: e.Name, maxBlobBytes: maxBlob, checkArchive: checkArchive,
+		enabled: !checkArchive || w.source.BuiltinArchiveFormats,
 	}
 	obj, err := w.store.readWithOptions(e.TreeEntry.Hash, true, skip)
 	if errors.Is(err, errSkippedBinary) {
@@ -553,24 +970,18 @@ func (w *worker) content(ctx context.Context, e gitobj.ChangeEntry, isDest bool)
 	if err := w.source.checkBlobSize(e.TreeEntry.Hash, obj.Size()); err != nil {
 		return "", false, err
 	}
-	return obj.raw, strings.IndexByte(obj.raw[:min(len(obj.raw), binarySniffBytes)], 0) >= 0, nil
+	return decodeText(ctx, obj.raw)
 }
 
 func (w *worker) archive(ctx context.Context, path, raw string, attrs map[string]string, yield sources.FragmentsFunc) error {
-	if w.source.MaxArchiveDepth <= 0 {
-		return nil
-	}
-	if w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw) {
+	if w.source.MaxArchiveDepth <= 0 || (w.source.BuiltinArchiveFormats && !filesystem.MaybeBuiltinArchive(path, raw)) {
 		return nil
 	}
 	source := filesystem.File{
-		Logger:                w.source.Logger,
-		Content:               contextReader{ctx, strings.NewReader(raw)},
-		Path:                  path,
-		Attributes:            attrs,
-		Prefilter:             w.source.Prefilter,
-		MaxArchiveDepth:       w.source.MaxArchiveDepth,
-		BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
+		Logger: w.source.Logger, Content: contextReader{ctx: ctx, r: strings.NewReader(raw)},
+		Path: path, Symlink: "", DetectArchive: false, StrictArchives: false,
+		Attributes: attrs, Prefilter: w.source.Prefilter,
+		MaxArchiveDepth: w.source.MaxArchiveDepth, BuiltinArchiveFormats: w.source.BuiltinArchiveFormats,
 	}
 	return source.ArchiveFragments(ctx, yield)
 }

@@ -1563,9 +1563,13 @@ func TestJWTBase64URLHeaderDefaultConfig(t *testing.T) {
 	cfg, err := config.Default()
 	require.NoError(t, err)
 
+	headerStart := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXl"
+	headerEnd := "In0"
+	payload := "eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0"
+	signature := "ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5"
 	tests := map[string]string{
-		"hyphen":     "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXl-fn5-In0.eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0.ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5",
-		"underscore": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImZha2VrZXk_Pz8_In0.eyJzdWIiOiJmYWtldXNlciIsImlzcyI6ImV4YW1wbGUuaW52YWxpZCIsImV4cCI6MTkwMDAwMDAwMCwibm90ZSI6InNjYW4gZml4dHVyZSBvbmx5In0.ZmFrZSBzaWduYXR1cmUgZm9yIHNjYW4gdGVzdCBvbmx5",
+		"hyphen":     headerStart + "-fn5-" + headerEnd + "." + payload + "." + signature,
+		"underscore": headerStart + "_Pz8_" + headerEnd + "." + payload + "." + signature,
 	}
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
 		t.Run(engine.Version(), func(t *testing.T) {
@@ -2801,6 +2805,7 @@ func TestFromGitStaged(t *testing.T) {
 }
 
 func TestScanBinaryFiles(t *testing.T) {
+	t.Parallel()
 	cfg, err := config.Default()
 	require.NoError(t, err)
 	dir := t.TempDir()
@@ -2819,8 +2824,11 @@ func TestScanBinaryFiles(t *testing.T) {
 	}
 	for _, engine := range []regexp.Engine{regexp.Stdlib{}, re2.RE2{}} {
 		t.Run(engine.Version(), func(t *testing.T) {
+			t.Parallel()
+			scanner := mustNew(t, cfg, WithRegexEngine(engine))
 			for _, usePrefilter := range []bool{true, false} {
 				t.Run(fmt.Sprintf("prefilter=%t", usePrefilter), func(t *testing.T) {
+					t.Parallel()
 					source := &filesystem.Files{Path: dir}
 					want := []string{"program", "program.exe", "report.pdf", "data.bin"}
 					if usePrefilter {
@@ -2828,7 +2836,6 @@ func TestScanBinaryFiles(t *testing.T) {
 					} else {
 						want = []string{"program", "program.exe", "report.pdf", "image.png", "font.woff", "data.bin"}
 					}
-					scanner := mustNew(t, cfg, WithRegexEngine(engine))
 					findings, err := collectSourceFindings(t.Context(), scanner, source)
 					require.NoError(t, err)
 					var seen []string

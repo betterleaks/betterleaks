@@ -21,10 +21,12 @@ import (
 )
 
 func TestCredentialCommandArgumentParsing(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"validate", "analyze", "revoke"} {
 		for _, ruleArgs := range [][]string{{"--rule", "test-token"}, {"--rule=test-token"}} {
 			for _, secret := range []string{"fixture-secret", "rule=literal-secret", "value=with,commas=="} {
 				t.Run(command+"/"+strings.Join(ruleArgs, " ")+"/"+secret, func(t *testing.T) {
+					t.Parallel()
 					args := append([]string{command}, ruleArgs...)
 					args = append(args, "--component", "comp=part,with=equals", "--capture", "tenant=acme,inc", secret)
 					cli, err := parseCLIForTest(t, args...)
@@ -45,6 +47,7 @@ func TestCredentialCommandArgumentParsing(t *testing.T) {
 }
 
 func TestCredentialCommandUsageErrorsDoNotEchoSecrets(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"validate", "analyze", "revoke"} {
 		for _, test := range []struct {
 			name string
@@ -57,6 +60,7 @@ func TestCredentialCommandUsageErrorsDoNotEchoSecrets(t *testing.T) {
 			{"literal extra secret", []string{"--rule", "test-token", "--", "first-sensitive-token", "fixture-sensitive-token"}, "supply only one credential"},
 		} {
 			t.Run(command+"/"+test.name, func(t *testing.T) {
+				t.Parallel()
 				args := append([]string{command}, test.args...)
 				_, err := parseCLIForTest(t, args...)
 				require.ErrorContains(t, err, test.want)
@@ -72,7 +76,7 @@ func TestCredentialCommandUsageErrorsDoNotEchoSecrets(t *testing.T) {
 				var exitCode int
 				root.runtime.exit = func(code int) { exitCode = code }
 				require.NoError(t, runCLIWithErrorHandling(args, root.runtime))
-				assert.Equal(t, parseErr.ExitCode(), exitCode)
+				assert.Equal(t, exitCodeError, exitCode)
 				assert.Contains(t, stdout.String(), "Usage: betterleaks "+command)
 				assert.Contains(t, stderr.String(), test.want)
 				assert.NotContains(t, stdout.String()+stderr.String(), "sensitive-token")
@@ -702,6 +706,7 @@ revoke = '''{"result": "revoked"}'''
 
 func TestReadCredentialInputLimitsStdin(t *testing.T) {
 	_, err := readCredentialInput(
+		t.Context(),
 		strings.NewReader(strings.Repeat("x", maxCredentialInputBytes+1)),
 		&CredentialFlags{},
 	)

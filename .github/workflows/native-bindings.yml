@@ -5,24 +5,30 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/native-bindings.yml'
+      - '**/*.go'
+      - '!**/*_test.go'
       - 'bindings/**'
       - 'examples/rust/**'
       - 'examples/python/native_smoke.py'
-      - '**/*.go'
       - 'go.mod'
       - 'go.sum'
       - 'config/betterleaks.toml'
   pull_request:
     paths:
       - '.github/workflows/native-bindings.yml'
+      - '**/*.go'
+      - '!**/*_test.go'
       - 'bindings/**'
       - 'examples/rust/**'
       - 'examples/python/native_smoke.py'
-      - '**/*.go'
       - 'go.mod'
       - 'go.sum'
       - 'config/betterleaks.toml'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -64,11 +70,15 @@ jobs:
           go-version: '1.26.x'
 
       - name: Set up Rust
+        id: rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          rustup target add "$TARGET"
+          if ! command -v cargo >/dev/null 2>&1 || ! rustup target list --installed | grep -qx "$TARGET"; then
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add "$TARGET"
+          fi
+          echo "version=$(rustc --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
           linker_env="CARGO_TARGET_$(echo "$TARGET" | tr '[:lower:]-' '[:upper:]_')_LINKER"
           echo "$linker_env=$CC" >> "$GITHUB_ENV"
 
@@ -99,6 +109,21 @@ jobs:
       - name: Test shared library from Python
         run: python3 examples/python/native_smoke.py
 
+      # Restored after the Go build so the target directories cannot mark it as
+      # modified. Cargo still rebuilds our crates: build.rs tracks the library.
+      # v6.1.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            bindings/rust/target
+            examples/rust/target
+          key: cargo-${{ matrix.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles('bindings/rust/Cargo.lock', 'examples/rust/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ matrix.target }}-${{ steps.rust.outputs.version }}-
+            cargo-${{ matrix.target }}-
+
       - name: Test Rust bindings
         run: cargo test --locked --manifest-path bindings/rust/Cargo.toml --workspace --target ${{ matrix.target }}
 
@@ -127,3 +152,4 @@ jobs:
             dist/betterleaks-native-*.tar.gz
             dist/betterleaks-native-*.tar.gz.sha256
           if-no-files-found: error
+          compression-level: 0

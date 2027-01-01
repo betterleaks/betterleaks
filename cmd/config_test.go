@@ -36,9 +36,11 @@ func TestResolveConfigIgnoresImplicitAndLegacyConfigs(t *testing.T) {
 }
 
 func TestConfigCheckBuiltin(t *testing.T) {
+	t.Parallel()
 	// Exercise the same expression and regex compilation as CI.
 	for _, engine := range []string{"re2", "stdlib"} {
 		t.Run(engine, func(t *testing.T) {
+			t.Parallel()
 			root, _ := newTestCLI(t)
 			root.SetArgs([]string{"--regex-engine", engine, "config", "check", "../config/betterleaks.toml"})
 			require.NoError(t, root.Execute())
@@ -346,7 +348,9 @@ func TestConfigShowIDsBuiltinRevocation(t *testing.T) {
 		"gitlab-pat", "gitlab-pat-routable", "gitlab-pat-routable-versioned",
 		"huggingface-access-token", "huggingface-organization-api-token",
 		"posthog-personal-api-key",
-		"slack-bot-token", "slack-user-token", "twitch-api-token",
+		"slack-bot-token", "slack-user-token",
+		"stackradar-api-token",
+		"twitch-api-token",
 	}
 	require.Equal(t, strings.Join(want, "\n")+"\n", stdout.String())
 	// All built-in revocable credentials now also support validation.

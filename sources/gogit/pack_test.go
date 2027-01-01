@@ -13,7 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -47,11 +47,8 @@ func (s *objectStorage) inflate(p *objectPack, offset int64, deltas bool) (packE
 	if offset < 12 || offset >= p.end {
 		return e, errors.New("git pack offset out of bounds")
 	}
-	inflater := packInflaters.Get().(*packInflater)
-	defer func() {
-		inflater.reset()
-		packInflaters.Put(inflater)
-	}()
+	inflater := s.getInflater()
+	defer s.putInflater(inflater)
 	header, err := inflater.readHeader(p, offset, s.limit)
 	if errors.Is(err, gitpack.ErrLimit) {
 		return e, limitf("%s", err)
@@ -160,10 +157,9 @@ func TestPackedObjects(t *testing.T) {
 				gitInput(t, repo, history.Bytes(), "fast-import", "--quiet")
 				gitFixture(t, repo, "-c", "pack.writeReverseIndex=true", "-c", fmt.Sprintf("repack.useDeltaBaseOffset=%t", offsets),
 					"repack", "-adf", "--window=20", "--depth=20")
-				r, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
+				store, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
 				require.NoError(t, err)
 				defer cleanup()
-				store := r.Storer.(*objectStorage)
 				require.Len(t, store.packs, 1)
 				p := store.packs[0]
 				iter, err := p.index.Entries()
@@ -207,9 +203,9 @@ func TestPackedObjects(t *testing.T) {
 func TestPackWithoutReverseIndex(t *testing.T) {
 	repo := newHistory(t)
 	gitFixture(t, repo, "-c", "pack.writeReverseIndex=false", "repack", "-ad")
-	r, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
+	store, cleanup, err := (&Source{RepoPath: repo}).open(t.Context())
 	require.NoError(t, err)
-	require.Len(t, r.Storer.(*objectStorage).packs, 1, "packs without .rev use a compact reverse permutation")
+	require.Len(t, store.packs, 1, "packs without .rev work directly via offset-keyed cache")
 	cleanup()
 	t.Setenv("PATH", t.TempDir())
 	fs := collect(t, &Source{RepoPath: repo})
@@ -347,10 +343,12 @@ func TestEarlyBinaryBlobSkipAndArchiveParity(t *testing.T) {
 	require.True(t, foundConvertedText, "delta converting binary base to text must still be scanned")
 }
 
-func TestPackWindowsIntegration(t *testing.T) {
-	// Build a packfile larger than 8 * 4 KiB = 32 KiB with incompressible >64 KiB
-	// text/binary blobs and delta chains so PackWindows hits, evictions,
-	// cross-window headers/bodies, and >64 KiB bypass are all exercised.
+func TestPackPreadBufferIntegration(t *testing.T) {
+	// Build a packfile larger than 2 * 64 KiB with incompressible >64 KiB
+	// text/binary blobs and OFS_DELTA chains so per-worker 64 KiB pread buffer
+	// hits, backward OFS hops, cross-buffer-boundary records, >64 KiB streaming
+	// & binary sniffing, and SHA-256 OFS_DELTA base identity stamping (withID)
+	// are all exercised.
 	var history bytes.Buffer
 	makePseudo := func(seed uint64, size int, binaryHeader string) string {
 		buf := make([]byte, size)
@@ -381,85 +379,87 @@ func TestPackWindowsIntegration(t *testing.T) {
 		fmt.Fprintf(&history, "M 100644 inline big.txt\ndata %d\n%s\n", len(delta), delta)
 	}
 
-	repo := t.TempDir()
-	gitFixture(t, repo, "init", "-q", "-b", "main")
-	gitInput(t, repo, history.Bytes(), "fast-import", "--quiet")
-	gitFixture(t, repo, "-c", "pack.writeReverseIndex=true", "repack", "-adf", "--window=10", "--depth=10")
+	for _, objectFormat := range []format.ObjectFormat{format.SHA1, format.SHA256} {
+		t.Run(string(objectFormat), func(t *testing.T) {
+			repo := t.TempDir()
+			gitFixture(t, repo, "init", "-q", "-b", "main", "--object-format="+string(objectFormat))
+			gitInput(t, repo, history.Bytes(), "fast-import", "--quiet")
+			gitFixture(t, repo, "repack", "-adf", "--window=10", "--depth=10")
 
-	r, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
-	require.NoError(t, err)
-	defer cleanup()
-	store := r.Storer.(*objectStorage)
-	require.Len(t, store.packs, 1)
-	p := store.packs[0]
-	require.Greater(t, p.end, int64(8*(4<<10)), "pack must span more than 8 4 KiB windows to force evictions")
+			store, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
+			require.NoError(t, err)
+			defer cleanup()
+			require.Len(t, store.packs, 1)
+			p := store.packs[0]
+			require.Greater(t, p.end, int64(packSlotCount*packSlotSize), "pack must exceed full per-worker slot cache")
 
-	p.data = nil
-	p.windows = gitfs.NewPackWindows(p.file, p.end, 4<<10, 8)
-	if runtime.GOOS != "windows" {
-		require.NotNil(t, p.windows)
+			// Force unmapped pread path.
+			p.data = nil
+
+			iter, err := p.index.Entries()
+			require.NoError(t, err)
+			var ids []gitobj.Hash
+			for {
+				e, err := iter.Next()
+				if err == io.EOF {
+					break
+				}
+				require.NoError(t, err)
+				ids = append(ids, e.Hash)
+			}
+			require.NoError(t, iter.Close())
+			require.NotEmpty(t, ids)
+
+			var bigBinID, bigTextID gitobj.Hash
+			for _, id := range ids {
+				store.objects.Clear()
+				kind, err := store.ObjectType(id)
+				require.NoError(t, err)
+				o, err := store.read(id)
+				require.NoError(t, err)
+				require.Equal(t, id, o.Hash(), "returned object must carry exact ID")
+				require.Equal(t, o.Type(), kind)
+				h := gitobj.NewHasher(objectFormat, o.Type(), o.Size())
+				h.Write([]byte(o.raw))
+				require.Equal(t, id, h.Sum())
+				if o.raw == bigBin {
+					bigBinID = id
+				}
+				if o.raw == bigText {
+					bigTextID = id
+				}
+			}
+			require.False(t, bigBinID.IsZero())
+			require.False(t, bigTextID.IsZero())
+
+			// Keep cache warm across objects so an OFS_DELTA base cached with
+			// ZeroHash is subsequently requested directly by ID via EncodedObject
+			// and decoded (verifying SHA-256 tree/commit Hash.Size() fidelity).
+			store.objects.Clear()
+			for i := len(ids) - 1; i >= 0; i-- {
+				id := ids[i]
+				o, err := store.EncodedObject(gitobj.AnyObject, id)
+				require.NoError(t, err)
+				require.Equal(t, id, o.Hash(), "cached OFS_DELTA base must carry exact caller ID")
+				if o.Type() == gitobj.TreeObject {
+					tree, err := gitobj.DecodeTree(store, o)
+					require.NoError(t, err)
+					require.Equal(t, id, tree.Hash)
+					require.NotEmpty(t, tree.Entries)
+				}
+			}
+
+			// Exercise >64 KiB undeltified sniff (both skipped binary and kept text).
+			store.objects.Clear()
+			_, err = store.readWithOptions(bigBinID, true, binarySkipPolicy{path: "big.bin", maxBlobBytes: 1 << 20, enabled: true})
+			require.ErrorIs(t, err, errSkippedBinary)
+
+			store.objects.Clear()
+			o, err := store.readWithOptions(bigTextID, true, binarySkipPolicy{path: "big.txt", maxBlobBytes: 1 << 20, enabled: true})
+			require.NoError(t, err)
+			require.Equal(t, bigText, o.raw)
+		})
 	}
-
-	// Read every object (and repeat in reverse) to exercise hits, evictions,
-	// cross-window headers/bodies, and >64 KiB bypass mode.
-	iter, err := p.index.Entries()
-	require.NoError(t, err)
-	var ids []gitobj.Hash
-	for {
-		e, err := iter.Next()
-		if err == io.EOF {
-			break
-		}
-		require.NoError(t, err)
-		ids = append(ids, e.Hash)
-	}
-	require.NoError(t, iter.Close())
-	require.NotEmpty(t, ids)
-
-	var bigBinID, bigTextID gitobj.Hash
-	for _, id := range ids {
-		store.objects.Clear()
-		kind, err := store.ObjectType(id)
-		require.NoError(t, err)
-		o, err := store.read(id)
-		require.NoError(t, err)
-		require.Equal(t, o.Type(), kind)
-		h := gitobj.NewHasher(format.SHA1, o.Type(), o.Size())
-		h.Write([]byte(o.raw))
-		require.Equal(t, id, h.Sum())
-		if o.raw == bigBin {
-			bigBinID = id
-		}
-		if o.raw == bigText {
-			bigTextID = id
-		}
-	}
-	require.False(t, bigBinID.IsZero())
-	require.False(t, bigTextID.IsZero())
-
-	// Reverse pass exercises repeated hits and evictions across the 8-window cache.
-	for i := len(ids) - 1; i >= 0; i-- {
-		store.objects.Clear()
-		o, err := store.read(ids[i])
-		require.NoError(t, err)
-		h := gitobj.NewHasher(format.SHA1, o.Type(), o.Size())
-		h.Write([]byte(o.raw))
-		require.Equal(t, ids[i], h.Sum())
-	}
-
-	// Exercise >64 KiB undeltified sniff + bypass (both skipped binary and kept text).
-	store.objects.Clear()
-	_, err = store.readWithOptions(bigBinID, true, binarySkipPolicy{path: "big.bin", maxBlobBytes: 1 << 20, enabled: true})
-	require.ErrorIs(t, err, errSkippedBinary)
-
-	store.objects.Clear()
-	o, err := store.readWithOptions(bigTextID, true, binarySkipPolicy{path: "big.txt", maxBlobBytes: 1 << 20, enabled: true})
-	require.NoError(t, err)
-	require.Equal(t, bigText, o.raw)
-
-	// Closing PackWindows explicitly verifies zero leaked window pins.
-	require.NoError(t, p.windows.Close())
-	p.windows = nil
 }
 
 // Verify that small bases expanding through tiny repeated-copy deltas still
@@ -551,10 +551,9 @@ func TestDeltaTargetGatingAndSniffing(t *testing.T) {
 	require.NoError(t, os.WriteFile(packPath, pack.Bytes(), 0600))
 	gitFixture(t, dir, "index-pack", packPath)
 
-	idxFile, err := os.Open(filepath.Join(dir, "pack-test.idx"))
+	idxFile, err := gitfs.OpenPath(dir, "pack-test.idx", false)
 	require.NoError(t, err)
-	defer idxFile.Close()
-	idx, err := gitobj.OpenIndex(t.Context(), idxFile, nil, gitobj.NewHash(fmt.Sprintf("%x", sum)))
+	idx, err := gitobj.OpenIndex(t.Context(), idxFile, gitobj.NewHash(fmt.Sprintf("%x", sum)))
 	require.NoError(t, err)
 	defer idx.Close()
 
@@ -625,4 +624,56 @@ func TestDeltaTargetGatingAndSniffing(t *testing.T) {
 	gotLeaf, err := store.readPacked(p, leafSmallOff, leafSmallID, false, binarySkipPolicy{})
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat("A", 64), gotLeaf.raw)
+}
+
+// Git reads delta chains of any depth; repack --depth=250 is a common
+// recommendation for large repositories.
+func TestDeepDeltaChain(t *testing.T) {
+	repo := initRepo(t)
+	lines := make([]string, 400)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %03d %s\n", i, strings.Repeat("x", 40))
+	}
+	var stream bytes.Buffer
+	for i := range 300 {
+		lines[(i*7)%len(lines)] = fmt.Sprintf("edit %03d %s\n", i, strings.Repeat("y", 40))
+		content := strings.Join(lines, "")
+		if i == 0 {
+			content += "TOKEN_DEEP_ROOT\n"
+		}
+		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\ncommitter Coverage <coverage@example.test> %d +0000\ndata 3\nc%d\n", i+1, 1700000000+i, i%10)
+		if i > 0 {
+			fmt.Fprintf(&stream, "from :%d\n", i)
+		}
+		fmt.Fprintf(&stream, "M 100644 inline f.txt\ndata %d\n%s\n", len(content), content)
+	}
+	gitInput(t, repo, stream.Bytes(), "fast-import", "--quiet")
+	gitFixture(t, repo, "repack", "-adfq", "--depth=250", "--window=250")
+	packs, err := filepath.Glob(filepath.Join(repo, ".git", "objects", "pack", "*.idx"))
+	require.NoError(t, err)
+	require.Len(t, packs, 1)
+	deepest, depth := "", 0
+	for _, line := range strings.Split(gitFixture(t, repo, "verify-pack", "-v", packs[0]), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 7 && fields[1] == "blob" {
+			if d, err := strconv.Atoi(fields[5]); err == nil && d > depth {
+				deepest, depth = fields[0], d
+			}
+		}
+	}
+	require.Greater(t, depth, 128, "fixture must exceed the former recursion limit")
+	t.Setenv("PATH", t.TempDir())
+	store, cleanup, err := (&Source{RepoPath: repo, CacheMiB: 1}).open(t.Context())
+	require.NoError(t, err)
+	defer cleanup()
+	o, err := store.read(gitobj.NewHash(deepest))
+	require.NoError(t, err)
+	h := gitobj.NewHasher(format.SHA1, o.Type(), o.Size())
+	h.Write([]byte(o.raw))
+	require.Equal(t, deepest, h.Sum().String())
+	found := false
+	for _, f := range collect(t, &Source{RepoPath: repo}) {
+		found = found || strings.Contains(f.Raw, "TOKEN_DEEP_ROOT")
+	}
+	require.True(t, found)
 }

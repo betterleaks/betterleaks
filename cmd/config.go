@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	ahocorasick "github.com/rrethy/ahocorasick"
 
@@ -138,29 +141,65 @@ func (cmd *ConfigCheckCmd) Run(cli *CLI, runtime *commandRuntime) error {
 // keeps unrelated specificity/overlap from hiding failures in a provider rule.
 // Global policy still applies. Provider operations are compiled by validateConfig
 // but are never executed by this detection-only runner.
-func runConfigRuleTests(runtime *commandRuntime, resolved *resolvedConfig) (total, failed int, err error) {
-	runner, err := ruletest.New(resolved.cfg, runtime.regexEngine())
+func runConfigRuleTests(rt *commandRuntime, resolved *resolvedConfig) (int, int, error) {
+	runner, err := ruletest.New(resolved.cfg, rt.regexEngine())
 	if err != nil {
-		return total, failed, err
+		return 0, 0, err
 	}
+	var rules []configpkg.Rule
 	for _, rule := range resolved.cfg.Rules {
-		if len(rule.Tests) == 0 {
-			continue
+		if len(rule.Tests) > 0 {
+			rules = append(rules, rule)
 		}
-		failures, err := runner.Run(runtime.logContext(), rule)
+	}
+	if len(rules) == 0 {
+		return 0, 0, nil
+	}
+
+	type ruleResult struct {
+		failures []ruletest.Failure
+		err      error
+	}
+	results := make([]ruleResult, len(rules))
+	workers := min(len(rules), max(1, runtime.GOMAXPROCS(0)))
+	ctx := rt.logContext()
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= len(rules) || ctx.Err() != nil {
+					return
+				}
+				failures, runErr := runner.Run(ctx, rules[idx])
+				results[idx] = ruleResult{failures: failures, err: runErr}
+			}
+		}()
+	}
+	wg.Wait()
+
+	total, failed := 0, 0
+	for i, rule := range rules {
+		res := results[i]
 		total += len(rule.Tests)
-		failed += len(failures)
-		for _, failure := range failures {
-			if _, err := fmt.Fprintf(runtime.stderr, "FAIL: %s: rule %q test %q: %v\n", resolved.source, rule.ID, failure.Test, failure.Err); err != nil {
-				return total, failed, err
+		failed += len(res.failures)
+		for _, failure := range res.failures {
+			if _, writeErr := fmt.Fprintf(rt.stderr, "FAIL: %s: rule %q test %q: %v\n", resolved.source, rule.ID, failure.Test, failure.Err); writeErr != nil {
+				return total, failed, writeErr
 			}
 		}
-		if err != nil {
-			if ctxErr := runtime.logContext().Err(); ctxErr != nil {
+		if res.err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
 				return total, failed, ctxErr
 			}
-			return total, failed, fmt.Errorf("%s: %w", resolved.source, err)
+			return total, failed, fmt.Errorf("%s: %w", resolved.source, res.err)
 		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return total, failed, ctxErr
 	}
 	return total, failed, nil
 }
