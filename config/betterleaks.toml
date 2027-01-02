@@ -1274,6 +1274,101 @@ entropy(finding["secret"]) <= 2.5
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
+# azure-devops-organization
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "azure-devops-organization"
+description = "Azure DevOps organization used for PAT validation"
+regex = '''(?i)\bhttps://dev\.azure\.com(?::443)?/([a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?)(?:$|[/\s?#"'])'''
+confidence = "high"
+keywords = ["dev.azure.com"]
+skipReport = true
+
+# ──────────────────────────────────────────────────────────────────────────────
+# azure-devops-personal-access-token.1
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "azure-devops-personal-access-token.1"
+description = "Azure DevOps personal access token (52 characters)"
+regex = '''(?i:\b(?:azure[_-]?devops|ado)[_-][a-z0-9_-]{0,32}(?:pat|token|secret)\b[\t ]*["']?[\t ]*(?:=|:)[\t ]*["']?)([a-z2-7]{52})(?:$|[^A-Za-z0-9_+/%=-])'''
+confidence = "medium"
+keywords = [
+    "azure",
+    "ado",
+]
+validate = '''
+let organization = components["azure-devops-organization"].secret;
+!(organization matches "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$") ? {
+  "result": "unknown",
+  "reason": "Invalid Azure DevOps organization name"
+} : (
+  let r = http.get("https://dev.azure.com/" + organization + "/_apis/connectionData", {
+    "Authorization": "Basic " + base64.encode(bytes(":" + finding["secret"])),
+    "Accept": "application/json",
+    "X-TFS-FedAuthRedirect": "Suppress"
+  });
+  let user = type(r.json) == "map" ? r.json?.authenticatedUser : nil;
+  r.status == 200 && type(user) == "map" && type(user?.id) == "string" &&
+    lower(user.id) not in [
+      "",
+      "00000000-0000-0000-0000-000000000000",
+      "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    ] ? {
+      "result": "valid",
+      "metadata": {
+        "organization": organization,
+        "user_id": user.id
+      }
+    } : r.status == 401 ? {"result": "invalid"} : validate.unknown(r)
+)
+'''
+components = [
+    { id = "azure-devops-organization", within = "8L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
+# azure-devops-personal-access-token.2
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "azure-devops-personal-access-token.2"
+description = "Azure DevOps personal access token (84 characters)"
+regex = '''\b([A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4})(?:$|[^A-Za-z0-9_+/%=-])'''
+confidence = "high"
+keywords = ["azdo"]
+validate = '''
+let organization = components["azure-devops-organization"]?.secret ?? "";
+organization == "" ? {
+  "result": "unknown",
+  "reason": "Azure DevOps organization is required for validation"
+} : !(organization matches "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$") ? {
+  "result": "unknown",
+  "reason": "Invalid Azure DevOps organization name"
+} : (
+  let r = http.get("https://dev.azure.com/" + organization + "/_apis/connectionData", {
+    "Authorization": "Basic " + base64.encode(bytes(":" + finding["secret"])),
+    "Accept": "application/json",
+    "X-TFS-FedAuthRedirect": "Suppress"
+  });
+  let user = type(r.json) == "map" ? r.json?.authenticatedUser : nil;
+  r.status == 200 && type(user) == "map" && type(user?.id) == "string" &&
+    lower(user.id) not in [
+      "",
+      "00000000-0000-0000-0000-000000000000",
+      "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    ] ? {
+      "result": "valid",
+      "metadata": {
+        "organization": organization,
+        "user_id": user.id
+      }
+    } : r.status == 401 ? {"result": "invalid"} : validate.unknown(r)
+)
+'''
+components = [
+    { id = "azure-devops-organization", optional = true, within = "8L" },
+]
+
+# ──────────────────────────────────────────────────────────────────────────────
 # azure-servicebus-connection-string
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]

@@ -666,3 +666,160 @@ func TestHuggingFaceFineGrainedAnalysis(t *testing.T) {
 		})
 	}
 }
+
+func TestAzureDevopsValidation(t *testing.T) {
+	for _, expression := range []string{azureDevopsValidate1, azureDevopsValidate2} {
+		for _, test := range []struct {
+			name         string
+			organization string
+			status       int
+			body         string
+			want         report.ValidationStatus
+			requests     int
+		}{
+			{
+				name:         "authenticated",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":{"id":"user-123"}}`,
+				want:         report.ValidationStatusValid,
+				requests:     1,
+			},
+			{
+				name:         "unauthorized",
+				organization: "build-team",
+				status:       401,
+				body:         `{}`,
+				want:         report.ValidationStatusInvalid,
+				requests:     1,
+			},
+			{
+				name:         "forbidden",
+				organization: "build-team",
+				status:       403,
+				body:         `{}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "rate limited",
+				organization: "build-team",
+				status:       429,
+				body:         `{}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "malformed",
+				organization: "build-team",
+				status:       200,
+				body:         `not json`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "missing user",
+				organization: "build-team",
+				status:       200,
+				body:         `{}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "wrong user type",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":[]}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "wrong id type",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":{"id":3}}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "empty id",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":{"id":""}}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "zero id",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":{"id":"00000000-0000-0000-0000-000000000000"}}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "anonymous",
+				organization: "build-team",
+				status:       200,
+				body:         `{"authenticatedUser":{"id":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"}}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     1,
+			},
+			{
+				name:         "unsafe organization",
+				organization: "../other",
+				status:       200,
+				body:         `{}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     0,
+			},
+			{
+				name:         "missing organization",
+				organization: "",
+				status:       200,
+				body:         `{}`,
+				want:         report.ValidationStatusUnknown,
+				requests:     0,
+			},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				requests := 0
+				runtime, err := exprruntime.New(&http.Client{Transport: analysisFixtureTransport(func(request *http.Request) (*http.Response, error) {
+					requests++
+					assert.Equal(t, "GET", request.Method)
+					assert.Equal(t, "https://dev.azure.com/build-team/_apis/connectionData", request.URL.String())
+					username, password, ok := request.BasicAuth()
+					assert.True(t, ok)
+					assert.Empty(t, username)
+					assert.Equal(t, "fixture-secret", password)
+					assert.Equal(t, "application/json", request.Header.Get("Accept"))
+					assert.Equal(t, "Suppress", request.Header.Get("X-TFS-FedAuthRedirect"))
+					return &http.Response{
+						StatusCode: test.status,
+						Body:       io.NopCloser(strings.NewReader(test.body)),
+					}, nil
+				})})
+				require.NoError(t, err)
+				program, err := runtime.CompileValidation(expression)
+				require.NoError(t, err)
+				value, err := runtime.EvalValidationWithComponents(t.Context(), program,
+					map[string]string{
+						"secret": "fixture-secret",
+					}, nil,
+					map[string]any{
+						"azure-devops-organization": map[string]any{
+							"secret": test.organization,
+						},
+					}, nil, exprruntime.EvalOptions{})
+				require.NoError(t, err)
+				result := provider.ParseResult(value.Value)
+				assert.Equal(t, test.want, result.Status)
+				assert.Equal(t, test.requests, requests)
+				if test.want == report.ValidationStatusValid {
+					assert.Equal(t, "build-team", result.Metadata["organization"])
+					assert.Equal(t, "user-123", result.Metadata["user_id"])
+				}
+			})
+		}
+	}
+}
