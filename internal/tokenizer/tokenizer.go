@@ -10,7 +10,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/dlclark/regexp2"
+	"github.com/dlclark/regexp2/v2"
 )
 
 const (
@@ -143,9 +143,9 @@ func (c *Counter) Count(text string) int {
 	for match != nil {
 		var piece string
 		if ascii {
-			piece = text[match.Index : match.Index+match.Length]
+			piece = text[match.RuneIndex : match.RuneIndex+match.RuneLength]
 		} else {
-			piece = string(runes[match.Index : match.Index+match.Length])
+			piece = string(runes[match.RuneIndex : match.RuneIndex+match.RuneLength])
 		}
 		if _, ok := c.ranks[piece]; ok {
 			count++
